@@ -8,6 +8,10 @@ use std::{
 };
 use uuid::Uuid;
 
+mod grep;
+mod paging;
+pub use paging::NoteReadOptions;
+
 #[derive(Clone, Debug)]
 pub struct NoteStore {
     home: PathBuf,
@@ -299,14 +303,11 @@ impl NoteStore {
         Ok(NotePage { items, next_cursor })
     }
 
-    pub fn read(
+    fn open_body(
         &self,
         session: &str,
         note_ref: &str,
-        start: Option<usize>,
-        end: Option<usize>,
-        max_bytes: usize,
-    ) -> io::Result<NoteRead> {
+    ) -> io::Result<(BufReader<File>, Header, u64)> {
         let dir = self.directory(session, false)?;
         let prefix = format!("note:{session}:");
         let id = note_ref.strip_prefix(&prefix).ok_or_else(|| {
@@ -317,9 +318,21 @@ impl NoteStore {
         })?;
         let path = dir.join(format!("{}.md", component(id)?));
         check_type(&path, false)?;
-        let mut reader = BufReader::new(File::open(&path)?);
+        let mut reader = BufReader::new(File::open(path)?);
         let meta = header(&mut reader)?;
         let size = reader.get_ref().metadata()?.len() - reader.stream_position()?;
+        Ok((reader, meta, size))
+    }
+
+    pub fn read(
+        &self,
+        session: &str,
+        note_ref: &str,
+        start: Option<usize>,
+        end: Option<usize>,
+        max_bytes: usize,
+    ) -> io::Result<NoteRead> {
+        let (mut reader, meta, size) = self.open_body(session, note_ref)?;
         if start == Some(0) || end == Some(0) || start.zip(end).is_some_and(|(a, b)| a > b) {
             return Err(invalid("invalid inclusive Note line range"));
         }

@@ -64,7 +64,7 @@ loom-harness 提供可组合的上下文与 Agent 管理能力。外部应用决
 
 Agent 可用 `write_note(description, body)` 在当前 Session 新建 Markdown Note，保存于实例 HOME。超出存储阈值的工具文本由宿主自动保存为 Note，原回执保留预览和稳定的 `note_ref`。Session 历史和结果 Event 可以引用同一份正文版本，换 worker 后仍可按原引用回读。图片及二进制附件继续按原有附件契约处理。
 
-`search_notes(keyword?, cursor?, limit?)` 在当前 Session 中按描述做字面子串检索，省略关键词时按创建时间倒序列出有权读取的 Note，只返回元数据。`read_note(note_ref, start_line?, end_line?)` 默认读完整正文，也可只指定起始行、结束行或两者。行号从正文第 1 行起算，包含两端，文件头不占行号。如果请求范围超过本次模型预算，返回超限及正文大小、总行数，调用方可缩小范围。此次读取不会再次自动生成 Note。[写入、检索与读取契约](../../../spec/reference/contracts.md#notes)
+`search_notes(keyword?, cursor?, limit?)` 按描述查找当前 Session 可见的 Note，只返回元数据。取得 `note_ref` 后，模型可用 `read_note` 按页阅读，或用 `grep` 在正文查找字面文本并取得命中附近的原文。普通页默认最多 100 行，搜索页默认最多 10 处命中，两者的正文预算均至多 8 KiB。游标可在同一长行中接着读或搜。显式全文或指定结束行的精确读取受宿主预算约束，超限时返回正文大小和总行数。行号从正文第 1 行起算。读取沿用原引用。[写入、检索与读取契约](../../../spec/reference/contracts.md#notes)
 
 ### Rust 核心与 Lua 插件
 

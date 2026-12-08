@@ -47,13 +47,20 @@ Tool 和 Toolset 的具体登记字段、Code Mode 脚本语言、扩展点名�
 | --- | --- |
 | `write_note(description, body)` | 在当前 Session 新建一篇 Note，描述必填，正文完整保存，成功后返回 `note_ref`。 |
 | `search_notes(keyword?, cursor?, limit?)` | 在当前 Session 可见且有权读取的 Note 中分页检索。省略关键词或传空串时按 `created_at` 从新到旧列出。传入关键词时，仅对 `description` 做区分大小写的字面子串匹配（`grep -F`），命中项沿用相同排序。返回引用、描述、创建时间和正文总行数。总行数在保存时统计并写入文件头，列出 Note 只需读取文件头。 |
-| `read_note(note_ref, start_line?, end_line?)` | 省略行号时返回完整正文。行号从 1 开始，起止行均包含。仅给起始行就读到文末，仅给结束行就从首行读起。YAML 头和两个分隔符均不占正文行号。 |
+| `read_note(note_ref, start_line?, limit?, grep?, cursor?, end_line?, full?)` | 读取一篇 Note 的正文。默认取一页，指定 `grep` 时定位命中片段，提供 `full: true` 或 `end_line` 时精确读取。正文行号从 1 开始，YAML 头和两个分隔符均不占行号。 |
+
+| 读取方式 | 范围与返回 |
+| --- | --- |
+| 分页阅读 | `start_line` 指定首行，省略时从第 1 行起。正整数 `limit` 限制每页行数，默认 100。每页 `body` 的 UTF-8 大小还受 8 KiB 和宿主读取预算中较小者约束。到达字节上限时可以在一行内部按完整 UTF-8 字符切页，顺序拼接返回的正文可还原原文。 |
+| 正文检索 | `grep` 指定区分大小写的单行字面文本，关键词最多 512 个 UTF-8 字节且须能放入本页。宿主从 `start_line` 起扫描正文，按出现顺序返回 `matches`。此时 `limit` 表示最大命中数，默认 10，每页最多 100 个命中。每个非重叠命中返回所在正文行 `line`、行内 UTF-8 字节列 `column_bytes`（均从 1 起）及命中附近的 `snippet`。单行内可以有多个命中，超长行也只返回附近文本。一页片段共用同一字节预算。没有命中时返回空列表。 |
+| 续页 | 阅读和检索均返回 `truncated` 与 `next_cursor`。有下一页时仅传原 `note_ref` 和不透明的 `cursor`，沿用原模式、关键词及页大小。结束时 `truncated` 为 `false`，`next_cursor` 为 `null`。共享同一 HOME 的新 worker 可以继续读取；每次调用仍检查调用方对该 Note 的访问权。 |
+| 精确读取 | `full: true` 读取全文；`end_line` 配合可选的 `start_line` 读取首尾均包含的完整行区间，省略起始行时从第 1 行起。这两种请求各自独立，均受宿主 `LOOM_NOTE_READ_BUDGET` 约束（默认 64 KiB）。超限时返回 `over_budget: true`、`body: null`、`size_bytes`、正文 `line_count` 及 `next_cursor`，调用方可用该游标改为分页读取。 |
 
 自动保存按工具结果的内容块处理。宿主接纳超出存储阈值的文本结果时，流式保存完整正文，取工具名、作业号和状态等已知信息生成可检索的描述。分块返回的结果保持原有顺序和类型，图片、二进制附件沿用已有产物读取入口。若上游只交付了部分日志，描述及预览应标明已留存的范围。正文可读后，宿主在提交原 ToolCall 结果时一并固定内容块与 `note_ref` 的关联，并登记待发布的结果 Event。相同回执重投或换 worker 恢复时复用该引用。自动保存属于接收结果的步骤，无需模型另调 `write_note`。
 
 **从历史回看。** 上层可从 `GET /api/sessions/{id}/context/items` 找到原始消息或工具回执，也可通过 `GET /api/events` 找到结果 Event 后用 `GET /api/events/{event_id}` 打开。短原文可内联。已自动写入 Note 的结果在两个入口都能沿同一 ToolCall 和内容块取到状态、预览和同一 `note_ref`。调用详情仍可提供授权下载。宿主在每次查询和回读时核验权限，分支继承引用后同样适用。保留期内，该引用始终读回已接纳的那份原文。压缩历史、裁剪预览、同名笔记或再次推理均不改写它。
 
-**模型本轮看到的内容。** `context.build` 按本轮预算选择全文或预览，`ModelCall` 记录实际采用的表示。这与按字节决定是否写 Note 分别判断。模型已获回读工具时可以按引用继续阅读。成功的 `read_note` 必须返回请求的全部文本或完整行区间。若本次模型输入容不下所请求的内容，应明确返回超限、正文大小和总行数，供调用方缩小范围。该读取结果不会再次触发自动写 Note。[大结果的接纳与回读](../../goal-shaping/archive/loom-agent/2026-11-23-initial/tools.md#large-tool-results)
+**模型本轮看到的内容。** `context.build` 按本轮预算选择全文或预览，`ModelCall` 记录实际采用的表示。这与按字节决定是否写 Note 分别判断。模型可从 `note_ref` 分页阅读，或通过 `grep` 直接定位需要的正文。宿主扫描的原文保留在存储中，模型本次收到所请求的页面、命中片段或精确读取结果。读取结果不会再次触发自动写 Note。[大结果的接纳与回读](../../goal-shaping/archive/loom-agent/2026-11-23-initial/tools.md#large-tool-results)
 
 ### 输入框推荐
 

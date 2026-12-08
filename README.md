@@ -90,7 +90,7 @@ Run 在受理事务中把同一 Agent 当前的基础事件固定为 `Run.system
 
 ## 工具回执和推荐权限
 
-单个 HTTP JSON 请求体上限为 12 MiB。文本工具结果默认超过 8 KiB 就写入 HOME 下的 Note，可用 `LOOM_NOTE_THRESHOLD` 调整。读 Note 的模型单次正文预算由 `LOOM_NOTE_READ_BUDGET` 设置，默认 64 KiB；超出时返回正文大小与行数，调用方可缩小行号范围。
+单个 HTTP JSON 请求体上限为 12 MiB。文本工具结果默认超过 8 KiB 就写入 HOME 下的 Note，可用 `LOOM_NOTE_THRESHOLD` 调整。模型调用 `read_note` 默认取前 100 行、最多 8 KiB，可用 `next_cursor` 续页。已知关键词时用 `grep` 在正文里定位，每页默认 10 处命中。显式请求全文（`full: true`）或精确行区间受 `LOOM_NOTE_READ_BUDGET` 限制，默认 64 KiB。[Note 工具契约](docs/spec/reference/contracts.md#notes)
 
 CI 通过 `POST /api/tool-calls/{id}/results` 提交回执，使用来源凭据并携带 `Idempotency-Key`。同一租户有多个 CI 来源时，在 `LOOM_AUTH_JSON` 的来源身份上设置 `source: true` 和 `source_id`，并在对应的 MCP 连接或导入的工具上设置相同的 `receipt_source`。宿主在派发时固定该绑定，其他来源即使知道调用 ID 和作业号也无法完成等待。无来源名称的凭据适用于采用租户级回执权限的旧连接。
 

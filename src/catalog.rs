@@ -77,13 +77,24 @@ fn builtin(name: &str) -> Value {
     if name == "ask_user" {
         return json!({"id":name,"description":"Ask the current user for missing information and wait for their reply.","input_schema":{"type":"object","properties":{"question":{"type":"string","minLength":1}},"required":["question"],"additionalProperties":false},"direct":true,"source":"builtin","requires_approval":false,"revision":"1"});
     }
+    if name == "read_note" {
+        return json!({
+            "id":name, "source":"builtin", "direct":false, "requires_approval":false, "revision":"2",
+            "description":"Read a page (100 lines, up to 8 KiB) or grep the Note body for case-sensitive literal text (10 matches). Continue with only note_ref and next_cursor as cursor. Use full=true for the entire Note or end_line for an exact inclusive range.",
+            "input_schema":{"type":"object","required":["note_ref"],"additionalProperties":false,
+                "properties":{
+                    "note_ref":{"type":"string"},
+                    "start_line":{"type":"integer","minimum":1},
+                    "end_line":{"type":"integer","minimum":1},
+                    "limit":{"type":"integer","minimum":1,"description":"Maximum lines or grep matches in a page."},
+                    "grep":{"type":"string","minLength":1},
+                    "cursor":{"type":"string","minLength":1},
+                    "full":{"type":"boolean"}
+                }}
+        });
+    }
     let keys: &[(&str, &str)] = match name {
         "write_note" => &[("description", "string"), ("body", "string")],
-        "read_note" => &[
-            ("note_ref", "string"),
-            ("start_line", "integer"),
-            ("end_line", "integer"),
-        ],
         "search_notes" => &[
             ("keyword", "string"),
             ("cursor", "string"),

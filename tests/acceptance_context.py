@@ -922,6 +922,10 @@ class ContextAcceptance(unittest.TestCase):
             ],
             "line2",
         )
+        matches = self.note_call(
+            "read_note", note_ref=second["note_ref"], grep="line", start_line=2
+        )["matches"]
+        self.assertEqual([(m["line"], m["column_bytes"]) for m in matches], [(2, 1)])
         unrelated = self.session()
         self.assertIn(
             "outside this Session",
@@ -947,6 +951,62 @@ class ContextAcceptance(unittest.TestCase):
             ),
         )
 
+    def test_c12_note_grep_and_page_inside_one_long_utf8_line(self):
+        needle = "错误.[42]"
+        body = json.dumps(
+            {"log": "界" * 3301 + needle + "甲" * 180 + needle + "乙" * 150},
+            ensure_ascii=False,
+        )
+        note = self.note_call("write_note", description="CI output", body=body)
+        ref = note["note_ref"]
+        self.assertEqual(note["line_count"], 1)
+        self.assertEqual(self.note_call("search_notes", keyword=needle)["items"], [])
+
+        page = self.note_call("read_note", note_ref=ref)
+        parts = [page["body"]]
+        self.assertTrue(page["truncated"])
+        self.assertNotIn(needle, page["body"])
+        while page["next_cursor"]:
+            page = self.note_call("read_note", note_ref=ref, cursor=page["next_cursor"])
+            self.assertTrue(page["body"])
+            parts.append(page["body"])
+            self.assertLessEqual(len(parts), 4)
+        self.assertFalse(page["truncated"])
+        self.assertTrue(all(len(part.encode()) <= 6000 for part in parts))
+        self.assertEqual("".join(parts), body)
+
+        hit = self.note_call("read_note", note_ref=ref, grep=needle, limit=1)
+        self.assertTrue(hit["truncated"])
+        cursor = hit["next_cursor"]
+        self.assertIn(
+            "outside this Session",
+            self.note_call(
+                "read_note",
+                sid=self.session(),
+                expected_status="failed",
+                note_ref=ref,
+                cursor=cursor,
+            ),
+        )
+        self.app.stop()
+        self.app.start()
+        next_hit = self.note_call("read_note", note_ref=ref, cursor=cursor)
+        for result, occurrence in [
+            (hit, body.index(needle)),
+            (next_hit, body.rindex(needle)),
+        ]:
+            self.assertEqual(len(result["matches"]), 1)
+            match = result["matches"][0]
+            self.assertEqual(match["line"], 1)
+            self.assertEqual(match["column_bytes"], len(body[:occurrence].encode()) + 1)
+            self.assertIn(needle, match["snippet"])
+            self.assertLess(len(match["snippet"].encode()), 6000)
+        self.assertFalse(next_hit["truncated"])
+        self.assertIsNone(next_hit["next_cursor"])
+        missing = self.note_call("read_note", note_ref=ref, grep="CI output")
+        self.assertEqual(missing["matches"], [])
+        self.assertIsNone(missing["next_cursor"])
+
     def test_c13_log_from_history_event_and_restarted_worker(self):
         run, call = self.start_ci()
         lines = ["E421" if i == 280 else f"log-{i:03d}" for i in range(1, 301)]
@@ -959,11 +1019,23 @@ class ContextAcceptance(unittest.TestCase):
         ref = record["note_ref"]
         event = self.app.api("GET", "events/" + record["event_id"])
         self.assertIn(ref, json.dumps(event))
+        first = self.note_call("read_note", note_ref=ref)
+        self.assertEqual(first["body"].splitlines(), lines[:100])
+        self.assertTrue(first["truncated"])
         self.app.stop()
         self.app.start()
         meta = self.note_call("search_notes", keyword="发布验收")["items"]
         self.assertEqual([m["note_ref"] for m in meta], [ref])
-        self.assertEqual(self.note_call("read_note", note_ref=ref)["body"], log)
+        second = self.note_call("read_note", note_ref=ref, cursor=first["next_cursor"])
+        third = self.note_call("read_note", note_ref=ref, cursor=second["next_cursor"])
+        self.assertEqual(first["body"] + second["body"] + third["body"], log)
+        self.assertIsNone(third["next_cursor"])
+        self.assertFalse(third["truncated"])
+        self.assertEqual(
+            self.note_call("read_note", note_ref=ref, full=True)["body"], log
+        )
+        subset = self.note_call("read_note", note_ref=ref, start_line=279, limit=2)
+        self.assertEqual(subset["body"], "log-279\nE421\n")
         self.assertEqual(
             self.note_call("read_note", note_ref=ref, start_line=280, end_line=280)[
                 "body"
@@ -981,7 +1053,7 @@ class ContextAcceptance(unittest.TestCase):
         self.app.stop()
         self.app.env["LOOM_NOTE_READ_BUDGET"] = "32"
         self.app.start()
-        large = self.note_call("read_note", note_ref=ref)
+        large = self.note_call("read_note", note_ref=ref, full=True)
         self.assertTrue(large["over_budget"])
         self.assertEqual(large["line_count"], 300)
         self.assertEqual(large["size_bytes"], len(log.encode()))

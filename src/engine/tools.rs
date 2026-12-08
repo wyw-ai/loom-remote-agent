@@ -1,5 +1,6 @@
 use super::*;
 use crate::catalog::ToolScope;
+use crate::context::NoteReadOptions;
 use mlua::{HookTriggers, Lua, LuaSerdeExt, Table, VmState};
 use std::sync::{
     Arc,
@@ -33,13 +34,12 @@ fn pending(id: &str) -> Value {
     json!({"waiting_for":[id]})
 }
 
-fn referenced_note(
+async fn referenced_note(
     app: &App,
     owner: &str,
     sid: &str,
     reference: &str,
-    start: Option<usize>,
-    end: Option<usize>,
+    options: NoteReadOptions,
 ) -> Result<Value> {
     let mut parts = reference.split(':');
     let source = parts
@@ -71,13 +71,15 @@ fn referenced_note(
             bail!("Note is outside this Session")
         }
     }
-    Ok(json!(app.notes.read(
-        source,
-        reference,
-        start,
-        end,
-        app.cfg.note_budget
-    )?))
+    let notes = app.notes.clone();
+    let source = source.to_owned();
+    let reference = reference.to_owned();
+    let budget = app.cfg.note_budget;
+    // A literal search can scan the whole file even when it returns a single short snippet.
+    Ok(
+        tokio::task::spawn_blocking(move || notes.read_tool(&source, &reference, &options, budget))
+            .await??,
+    )
 }
 
 pub async fn top(
@@ -295,12 +297,16 @@ async fn invoke(app: &App, w: &Work, dir: &[Value], call: &Value) -> Result<Valu
             }
             "write_note"=>Ok(json!(app.notes.write_once(sid,s(call,"id")?,s(args,"description")?,s(args,"body")?)?)),
             "search_notes"=>Ok(json!(app.notes.search(sid,args["keyword"].as_str(),args["cursor"].as_str(),args["limit"].as_u64().unwrap_or(20) as usize)?)),
-            "read_note"=>referenced_note(app,owner,sid,s(args,"note_ref")?,args["start_line"].as_u64().map(|v|v as usize),args["end_line"].as_u64().map(|v|v as usize)),
+            "read_note"=>{
+                let options: NoteReadOptions = serde_json::from_value(args.clone())?;
+                referenced_note(app,owner,sid,s(args,"note_ref")?,options).await
+            }
             _=>{
                 let mut ctx=json!({"agent_id":agent,"session_id":sid,"run_id":w.run["id"],"tool_call_id":call["id"]});
                 if let Some(r)=args["note_ref"].as_str(){
                     app.catalog.authorize(owner,false,agent,"read_note",&snapshot).map_err(anyhow::Error::msg)?;
-                    ctx["note"]=referenced_note(app,owner,sid,r,None,None)?;
+                    // Existing Lua plugins receive the exact text (within the configured read budget).
+                    ctx["note"]=referenced_note(app,owner,sid,r,NoteReadOptions{full:true,..Default::default()}).await?;
                 }
                 let cid=s(call,"id")?;
                 let tracked=tool["effectful"]==true || tool["source"]=="mcp" || matches!(id,"plugins.install"|"plugins.set_enabled"|"settings.update"|"agents.update");
