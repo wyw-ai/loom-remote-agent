@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Remote Agent subscription.match v1 (proposed SSE data)",
+  "description": "The SSE id field carries the resume cursor outside this JSON object. The subscription's authorization and projection further constrain projection.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "subscription_id",
+    "subscription_revision",
+    "match_id",
+    "event_id",
+    "event_type",
+    "projection"
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "subscription_id": { "$ref": "#/$defs/id" },
+    "subscription_revision": { "$ref": "#/$defs/id" },
+    "match_id": { "$ref": "#/$defs/id" },
+    "event_id": { "$ref": "#/$defs/id" },
+    "event_type": { "type": "string", "minLength": 1 },
+    "projection": { "type": "object" }
+  },
+  "$defs": {
+    "id": { "type": "string", "minLength": 1 }
+  }
+}

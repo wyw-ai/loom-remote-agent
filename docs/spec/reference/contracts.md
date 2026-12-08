@@ -1,6 +1,6 @@
 # 对外接口与插件契约
 
-本页给出首版设计中集成方可以据以开发的行为要求，以及需要在接口定版时核实的细节。当前仓库交付的是设计。归档中的 REST 方法、工具名、事件名和 Rust 组件名为评审方案，尚无可供客户端联调的运行版本。
+本页保留首版设计中的集成要求和候选接口。运行中的宿主公布 `GET /api/openapi.json`。实现已发布的事件类型、实际字段与后续设计的区别见[事件目录与监听契约](event-catalog.md)。
 
 ## 资源管理和事件投递
 
@@ -123,6 +123,6 @@ Tool 和 Toolset 的具体登记字段、Code Mode 脚本语言、扩展点名�
 | 哪些能力由官方提供，分包是否已定 | [官方插件](../../goal-shaping/archive/loom-agent/2026-11-23-initial/overview.md#official-plugins) |
 | 哪些位置支持注册、增强、替换或订阅 | [扩展点](../../goal-shaping/archive/loom-agent/2026-11-23-initial/overview.md#extension-points) |
 | 原生工具、Code Mode 脚本接口和管理工具分别有哪些 | [官方工具](../../goal-shaping/archive/loom-agent/2026-11-23-initial/overview.md#official-tools) |
-| 各事件代表什么事实，由谁发布和消费 | [32 个候选事件名及用途](../../goal-shaping/archive/loom-agent/2026-11-23-initial/overview.md#official-events) |
+| 各事件代表什么事实，由谁发布和消费 | [现行字段、消费者与本期新增契约](event-catalog.md)；[早期候选名及用途](../../goal-shaping/archive/loom-agent/2026-11-23-initial/overview.md#official-events)供追溯设计。 |
 | 哪个插件订阅什么，为何有些插件由工具或扩展点直接调用 | [插件订阅与原因](../../goal-shaping/archive/loom-agent/2026-11-23-initial/overview.md#plugin-subscriptions) |
 | Rust 宿主的哪个逻辑位置处理入箱、等待、模型、工具和最终答复 | [宿主消费位置与原因](../../goal-shaping/archive/loom-agent/2026-11-23-initial/overview.md#host-subscriptions) |
