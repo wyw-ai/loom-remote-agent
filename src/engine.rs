@@ -550,44 +550,42 @@ async fn step(app: &App, w: &Work) -> Result<()> {
         let key = format!("model:{step}:{}:{name}", inputs.len());
         let previous = prior_calls.iter().find(|c| c["call_key"] == key);
         let limit = context::context_limit(agent) as usize;
-        let mut covered = Vec::new();
-        let mut covered_events = Vec::new();
-        let mut compaction_revision = Value::Null;
-        let before_bytes = context::input_bytes(&messages);
-        if previous.is_none() && before_bytes > limit {
-            let mut request = json!({"call_key":format!("compact:{key}"),"model":name,"provider_model":provider.model,
-                "reason":"compaction","ctx_snapshot":{"limit_bytes":limit,"used_bytes":before_bytes,"before_bytes":before_bytes}});
-            let (revision, plan) = compaction::plan(app, w, &request, &messages)?;
-            let (start, end) = plan.range;
-            request["compaction_revision"] = revision.clone();
-            request["range"] = json!([start, end]);
-            let shortened =
-                compaction::run(app, w, provider, request, &plan, &messages, limit).await?;
-            compaction_revision = revision;
-            covered_events.extend(
-                messages[start..end]
-                    .iter()
-                    .filter_map(|m| m.get("source_event_id").cloned()),
-            );
-            covered.push((start, end));
-            messages = shortened;
-        }
         let call = if let Some(old) = previous {
             old.clone()
         } else {
+            let before_bytes = context::input_bytes(&messages);
+            let request = json!({"call_key":format!("compact:{key}"),"model":name,"provider_model":provider.model,
+                "reason":"compaction","ctx_snapshot":{"limit_bytes":limit,"used_bytes":before_bytes,"before_bytes":before_bytes}});
+            let view =
+                compaction::prepare(app, w, provider, request, &messages, before_bytes, limit)
+                    .await?;
+            let mut covered = Vec::new();
+            let mut covered_events = Vec::new();
+            let mut checkpoint_ids = Vec::new();
+            if let Some(view) = &view {
+                for (start, end, id) in view.checkpoints() {
+                    covered.push((start, end));
+                    covered_events.extend(
+                        messages[start..end]
+                            .iter()
+                            .filter_map(|m| m.get("source_event_id")),
+                    );
+                    checkpoint_ids.push(id);
+                }
+            }
+            let effective = view.as_ref().map_or(&messages, |v| &v.messages);
             let offered_directory = if progress {
                 &[][..]
             } else {
                 directory.as_slice()
             };
-            let used_bytes = if covered.is_empty() {
-                before_bytes
-            } else {
-                context::input_bytes(&messages)
-            };
-            let req = json!({"call_key":key,"model":name,"provider_model":provider.model,"reason":reason,"messages":messages,
+            let used_bytes = view
+                .as_ref()
+                .map_or(before_bytes, |v| context::input_bytes(&v.messages));
+            let req = json!({"call_key":key,"model":name,"provider_model":provider.model,"reason":reason,"messages":effective,
                 "ctx_snapshot":{"limit_bytes":limit,"used_bytes":used_bytes,"before_bytes":(!covered.is_empty()).then_some(before_bytes)},
-                "compressed_ranges":covered,"compressed_events":covered_events,"compaction_revision":compaction_revision,"tools":schema,"tool_directory":offered_directory,"goal_policy":policy,"status":"pending"});
+                "compressed_ranges":covered,"compressed_events":covered_events,"compaction_call_ids":checkpoint_ids,
+                "compaction_revision":view.as_ref().map(|v| &v.revision),"tools":schema,"tool_directory":offered_directory,"goal_policy":policy,"status":"pending"});
             app.db.record_call(w, "model_call", req)?
         };
         if call["status"] == "completed" {

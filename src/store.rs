@@ -282,6 +282,8 @@ impl Store {
             CREATE TABLE IF NOT EXISTS history(seq INTEGER PRIMARY KEY,owner TEXT NOT NULL,session TEXT NOT NULL,
               origin TEXT NOT NULL,doc TEXT NOT NULL,UNIQUE(owner,session,origin));
             CREATE INDEX IF NOT EXISTS history_session_order ON history(owner,session,seq);
+            CREATE INDEX IF NOT EXISTS session_compactions ON objects(owner,json_extract(doc,'$.session_id'),seq)
+              WHERE kind='compaction_call' AND json_extract(doc,'$.status')='completed';
             CREATE INDEX IF NOT EXISTS console_recent_objects ON objects(owner,kind,seq)
               WHERE kind='session' OR kind='run';
             CREATE INDEX IF NOT EXISTS console_run_status ON objects(owner,json_extract(doc,'$.status'))
@@ -393,6 +395,25 @@ impl Store {
             add_session_previews(c, owner, &mut sessions)?;
             Ok(Value::Array(sessions))
         })
+    }
+    pub fn session_compactions(
+        &self,
+        owner: &str,
+        sid: &str,
+        model: &str,
+        provider_model: &str,
+        run_id: &str,
+        call_key: &str,
+    ) -> Result<Vec<Value>> {
+        self.read(|c| fetch_many(c,
+            "SELECT doc FROM (
+               SELECT seq,doc FROM objects WHERE kind='compaction_call' AND json_extract(doc,'$.status')='completed'
+                 AND owner=?1 AND json_extract(doc,'$.session_id')=?2 AND doc->>'model'=?3 AND doc->>'provider_model'=?4
+               UNION ALL
+               SELECT seq,doc FROM objects WHERE kind='compaction_call' AND owner=?1 AND parent=?5
+                 AND doc->>'call_key'=?6 AND doc->>'status'<>'completed'
+             ) ORDER BY seq",
+            params![owner,sid,model,provider_model,run_id,call_key]))
     }
     pub fn history(&self, owner: &str, sid: &str) -> Result<Value> {
         self.read(|c| {

@@ -5,9 +5,11 @@ Run after cargo build: python tests/acceptance_context.py -v
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import sqlite3
 from threading import Event, Thread
 import unittest
 from urllib.error import HTTPError
@@ -339,6 +341,71 @@ class ContextAcceptance(unittest.TestCase):
         self.app.start()
         self.assertEqual(self.app.api("GET", path)["context"], final["context"])
 
+    def test_compaction_reuses_history_across_tool_steps_and_runs(self):
+        self.app.api("PATCH", "agents/agent", {"context_bytes": 8000})
+        for text in ("first", "ARCHIVE-ONE " * 2000, "previous update"):
+            self.app.send(self.sid, text, action="attach")
+        summary_inputs, business_inputs = [], []
+
+        def respond(payload):
+            messages = payload["messages"]
+            if "Summarize" in messages[0]["content"]:
+                summary_inputs.append(messages[1]["content"])
+                response = answer(f"archive digest {len(summary_inputs)}")
+                prompt_tokens = 100
+            else:
+                business_inputs.append(messages)
+                step = len(business_inputs)
+                if step <= 2:
+                    response = tool("code_exec", {"code": f'return "receipt-{step}"'})
+                else:
+                    response = answer("review complete")
+                prompt_tokens = 10
+            response["usage"] = {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": 1,
+                "total_tokens": prompt_tokens + 1,
+            }
+            return response
+
+        self.provider.respond = respond
+        first_run = self.run_wait("check twice")
+        self.assertEqual(len(business_inputs), 3)
+        for step in (1, 2):
+            receipt = business_inputs[step][-1]
+            self.assertEqual(receipt["role"], "tool")
+            self.assertIn(f"receipt-{step}", receipt["content"])
+        self.app.stop()
+        self.app.start()
+        next_run = self.run_wait("review again")
+        self.assertEqual(
+            len(summary_inputs), 1, "unchanged history was summarized again"
+        )
+        self.assertIn("ARCHIVE-ONE", summary_inputs[0])
+        self.assertEqual(len(business_inputs), 4)
+        first = business_inputs[0]
+        summary_pos = next(
+            i for i, m in enumerate(first) if "archive digest 1" in m["content"]
+        )
+        for messages in business_inputs:
+            self.assertNotIn("ARCHIVE-ONE", str(messages))
+            self.assertEqual(messages[: summary_pos + 1], first[: summary_pos + 1])
+        self.assertIn("review again", business_inputs[-1][-1]["content"])
+        usage = self.app.api("GET", f"sessions/{self.sid}/usage")
+        self.assertEqual(usage["context"]["compactions"], 1)
+        self.assertEqual(usage["tokens"]["total"], 101 + 4 * 11)
+        for run, count in [(first_run, 4), (next_run, 1)]:
+            run_usage = self.app.api("GET", f"runs/{run['id']}/usage")
+            self.assertEqual(run_usage["calls"]["total"], count)
+
+        self.app.send(self.sid, "ARCHIVE-TWO " * 2000, action="attach")
+        self.run_wait("review new evidence")
+        self.assertEqual(len(summary_inputs), 2)
+        self.assertIn("ARCHIVE-TWO", summary_inputs[1])
+        self.assertNotIn("ARCHIVE-ONE", summary_inputs[1])
+        self.assertIn("archive digest 2", str(business_inputs[-1]))
+        self.assertIn("review new evidence", business_inputs[-1][-1]["content"])
+
     def test_c03_c08_compress_evidence_and_fail_when_required_input_cannot_fit(self):
         self.app.api(
             "POST", "agents", {"id": "small", "context_bytes": 900, "tools": []}
@@ -616,6 +683,81 @@ class ContextAcceptance(unittest.TestCase):
             continuation=pending["id"],
             actual_attempts=len(wire_attempts),
         )
+
+    def test_pending_compaction_resumes_after_sibling_commits_same_source(self):
+        self.app.stop()
+        self.app.env.update(LOOM_WORKERS="2", LOOM_WORK_LEASE_SECONDS="2")
+        self.app.start()
+        # Both Runs select the same archive but keep their own current question.
+        selector = """return function(loom)
+          loom.register_context(function(ctx, input)
+            local m = input.messages
+            return {m[1], m[2], m[#m]}
+          end)
+        end"""
+        self.app.api(
+            "POST", "plugins/archive/versions", {"version": "1", "code": selector},
+            token="admin-token",
+        )
+        self.app.api(
+            "POST", "plugins",
+            {"id": "archive", "package": "archive", "version": "1", "enabled": True,
+             "allowed_agents": ["agent"]}, token="admin-token",
+        )
+        self.app.api(
+            "PATCH", "agents/agent", {"context_bytes": 8000, "context_plugin": "archive"}
+        )
+        for text in ("start", "ARCHIVE " * 2000):
+            self.app.send(self.sid, text, action="attach")
+        entered, release = Event(), Event()
+        inputs = []
+
+        def respond(payload):
+            messages = payload["messages"]
+            if "Summarize" not in messages[0]["content"]:
+                return answer("done")
+            inputs.append(messages)
+            attempt = len(inputs)
+            if attempt == 1:
+                entered.set()
+                if not release.wait(20):
+                    raise TimeoutError("blocked summary was not released")
+            return answer(f"digest {attempt}")
+
+        def receipt(run_id):
+            with closing(sqlite3.connect(self.app.home / "state" / "loom.db")) as db:
+                rows = db.execute(
+                    "SELECT doc FROM objects WHERE kind='compaction_call' AND parent=?",
+                    (run_id,),
+                ).fetchall()
+            self.assertEqual(len(rows), 1)
+            return json.loads(rows[0][0])
+
+        self.provider.respond = respond
+        run_id = self.app.send(self.sid, "first request")["run_id"]
+        try:
+            self.assertTrue(entered.wait(5))
+            pending = receipt(run_id)
+            self.assertEqual(pending["status"], "pending")
+            sibling = self.run_wait("second request")
+            other = receipt(sibling["id"])
+            self.assertEqual(other["status"], "completed")
+            self.assertEqual(other["input_hash"], pending["input_hash"])
+            self.assertNotEqual(other["id"], pending["id"])
+            self.app.stop()
+        finally:
+            release.set()
+        self.app.start()
+        resumed = self.app.wait(run_id, timeout=15)
+        self.assertEqual(resumed["status"], "completed", resumed.get("error"))
+        saved = receipt(run_id)
+        self.assertEqual(saved["id"], pending["id"])
+        self.assertEqual(saved["status"], "completed")
+        self.assertEqual(saved["provider_attempts"], 2)
+        self.assertEqual(inputs, [inputs[0]] * 3)
+        call = self.calls(resumed)[0]
+        self.assertEqual(call["compaction_call_ids"], [pending["id"]])
+        self.assertIn("digest 3", str(call["messages"]))
 
     def test_c07_repeated_receipt_resumes_goal_once(self):
         g = {"objective": "analyze T42", "completion_condition": "analyze failure"}

@@ -109,11 +109,32 @@ pub fn input_bytes(messages: &[Value]) -> usize {
             .sum::<usize>()
 }
 
-fn compressible_range(messages: &[Value]) -> Option<(usize, usize)> {
-    let last_user = messages
+fn protected_positions(messages: &[Value]) -> (Option<usize>, Option<usize>) {
+    let last = messages
         .iter()
         .rposition(|m| m["role"] == "user" && m["source"] != "goal");
-    let first_user = messages.iter().position(|m| m["role"] == "user");
+    (messages.iter().position(|m| m["role"] == "user"), last)
+}
+
+fn protected(messages: &[Value], i: usize, users: (Option<usize>, Option<usize>)) -> bool {
+    let m = &messages[i];
+    i == messages.len() - 1
+        || Some(i) == users.0
+        || Some(i) == users.1
+        || m["role"] == "system"
+        || m["source"] == "goal"
+        || m["context_protected"] == true
+}
+
+/// A saved range already had balanced tool pairs. Its exact material must also
+/// match before reuse, and evidence that is protected *now* must stay visible.
+pub fn can_replay_range(messages: &[Value], (start, end): (usize, usize)) -> bool {
+    let users = protected_positions(messages);
+    start < end && end <= messages.len() && !(start..end).any(|i| protected(messages, i, users))
+}
+
+fn compressible_range(messages: &[Value]) -> Option<(usize, usize)> {
+    let users = protected_positions(messages);
     let mut pending = HashSet::new();
     let mut best = None;
     let mut run_start = 0;
@@ -121,13 +142,7 @@ fn compressible_range(messages: &[Value]) -> Option<(usize, usize)> {
     let mut run_size = 0;
     for (i, m) in messages.iter().enumerate() {
         let role = m["role"].as_str();
-        let protected = i == messages.len() - 1
-            || Some(i) == last_user
-            || Some(i) == first_user
-            || role == Some("system")
-            || m["source"] == "goal"
-            || m["context_protected"] == true;
-        if protected {
+        if protected(messages, i, users) {
             run_start = i + 1;
             run_size = 0;
             pending.clear();
@@ -169,7 +184,14 @@ pub fn plan_compaction(messages: &[Value], prompt: &str) -> Result<CompactionPla
     }
     let (start, end) = compressible_range(messages)
         .ok_or_else(|| ModelError::invalid("required model input exceeds its budget"))?;
-    let material: Vec<_> = messages[start..end]
+    Ok(CompactionPlan {
+        input: compaction_input(&messages[start..end], prompt),
+        range: (start, end),
+    })
+}
+
+pub fn compaction_input(messages: &[Value], prompt: &str) -> [Value; 2] {
+    let material: Vec<_> = messages
         .iter()
         .map(|m| {
             let mut item = text_view(m).into_owned();
@@ -179,14 +201,14 @@ pub fn plan_compaction(messages: &[Value], prompt: &str) -> Result<CompactionPla
             item
         })
         .collect();
-    let input = [
+    [
         json!({"role":"system","content":prompt}),
         json!({"role":"user","content":serde_json::to_string(&material).unwrap()}),
-    ];
-    Ok(CompactionPlan {
-        input,
-        range: (start, end),
-    })
+    ]
+}
+
+pub fn summary_message(summary: &str) -> Value {
+    json!({"role":"assistant","source":"compaction","content":format!("此前历史摘要：{summary}")})
 }
 
 pub fn apply_compaction(
@@ -196,7 +218,7 @@ pub fn apply_compaction(
     max_input_bytes: usize,
 ) -> Result<Vec<Value>, ModelError> {
     let mut output = messages.to_vec();
-    output.splice(start..end,[json!({"role":"assistant","source":"compaction","content":format!("此前历史摘要：{summary}")})]);
+    output.splice(start..end, [summary_message(summary)]);
     if input_bytes(&output) > max_input_bytes {
         return Err(ModelError::invalid(
             "compacted model input still exceeds its budget",
