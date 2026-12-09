@@ -272,6 +272,7 @@ impl Store {
                     "reply",
                     "response",
                     "error",
+                    "partial_result",
                     "stop_reason",
                 ]
                 .iter()
@@ -293,6 +294,19 @@ impl Store {
                 )?;
             }
             Ok(run)
+        })
+    }
+    /// Recover the exact inference for this step without loading previous prompts.
+    pub fn model_call_by_key(&self, owner: &str, run_id: &str, key: &str) -> Result<Option<Value>> {
+        self.read(|c| {
+            let id: Option<String> = c
+                .query_row(
+                    "SELECT resource FROM requests WHERE owner=? AND op=? AND key=?",
+                    params![owner, format!("record:{run_id}:model_call"), key],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            id.map(|id| load(c, owner, "model_call", &id)).transpose()
         })
     }
     pub fn record_call(&self, work: &Work, kind: &str, mut body: Value) -> Result<Value> {

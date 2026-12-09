@@ -111,6 +111,8 @@ pub(super) fn deliver_in(
             }
         }
         "start_run" => {
+            crate::config::validate_max_rounds(&body["goal"]["max_rounds"])
+                .map_err(|e| StoreError::Invalid(format!("goal.{e}")))?;
             let s = sid.ok_or_else(|| StoreError::Invalid("missing session".into()))?;
             let agent = bound
                 .or(asked_agent)
@@ -120,7 +122,7 @@ pub(super) fn deliver_in(
                 c,
                 owner,
                 agent,
-                body["agent_snapshot"].get("_max_rounds"),
+                body["agent_snapshot"]["_max_rounds"].as_u64(),
             )?;
             let rid = id("run");
             let run = create(

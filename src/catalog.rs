@@ -282,6 +282,8 @@ impl Catalog {
         self.save("agent", key, a, expect, Some(&p))
     }
     fn validate_agent(&self, a: &Value) -> R<()> {
+        crate::config::validate_max_rounds(&a["max_rounds"])
+            .map_err(|e| format!("invalid: {e}"))?;
         if let Some(e) = a.get("extensions") {
             for (inst, config) in e.as_object().ok_or("invalid: extensions object")? {
                 let src = self.package_for(&self.get("plugin", id(inst)?)?)?;

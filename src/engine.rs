@@ -341,16 +341,19 @@ async fn step(app: &App, w: &Work) -> Result<()> {
     let agent = &run["agent_snapshot"];
     let step = run["step"].as_u64().unwrap_or_default();
     let mut goal = goal_input(run);
-    let round = run["round"].as_u64().unwrap_or(0) as usize;
-    let limit = agent["_max_rounds"]
-        .as_u64()
-        .unwrap_or(app.cfg.max_rounds as u64);
-    let budget = run["goal"]["max_rounds"]
-        .as_u64()
-        .unwrap_or(limit)
-        .min(limit) as usize;
+    let round = run["round"].as_u64().unwrap_or(0);
+    // A null snapshot explicitly pins an unlimited Run across worker restarts.
+    let limit = agent
+        .get("_max_rounds")
+        .map_or(app.cfg.max_rounds, Value::as_u64);
+    let budget = limit
+        .into_iter()
+        .chain(run["goal"]["max_rounds"].as_u64())
+        .min();
+    let exhausted = budget.is_some_and(|n| round >= n);
+    let final_round = budget.is_some_and(|n| n.checked_sub(1) == Some(round));
     let policy = if goal.is_some() {
-        app.catalog.goal_strategy(&json!({"completed":run["goal_completed"]==true,"cancelled":false,"budget_exhausted":round>=budget,"unrecoverable":false,"waiting":false})).map_err(anyhow::Error::msg)?
+        app.catalog.goal_strategy(&json!({"completed":run["goal_completed"]==true,"cancelled":false,"budget_exhausted":exhausted,"unrecoverable":false,"waiting":false})).map_err(anyhow::Error::msg)?
     } else {
         None
     };
@@ -374,7 +377,7 @@ async fn step(app: &App, w: &Work) -> Result<()> {
             transcript.push(receipt);
         }
     }
-    if round >= budget {
+    if exhausted {
         let partial = run
             .get("progress")
             .filter(|p| !p.is_null())
@@ -388,12 +391,18 @@ async fn step(app: &App, w: &Work) -> Result<()> {
         app.db.finish(w,"failed",json!({"stop_reason":"model round budget exhausted","partial_result":partial,"transcript":transcript}))?;
         return Ok(());
     }
+    if progress && final_round {
+        // The async operation still owns its tool receipt. Reserve the last
+        // inference for reporting that receipt once the Run wakes again.
+        app.db.finish(w, "waiting", json!({"progress_message":"正在等待已发起的工具返回结果。收到回执后会用最后一轮汇报进展和卡点。"}))?;
+        return Ok(());
+    }
     let directory = app
         .catalog
         .tools(owner, false, agent_id)
         .map_err(anyhow::Error::msg)?;
     let mut directory = objects(&directory);
-    let schema = if progress {
+    let schema = if progress || final_round {
         vec![]
     } else {
         schemas(&directory, goal.is_some() && run["goal_completed"] != true)
@@ -504,8 +513,13 @@ async fn step(app: &App, w: &Work) -> Result<()> {
     } else if run["result_schema"].is_object() {
         sections.push(format!("Return the final answer as a JSON value matching this schema. Intermediate tool results retain their own types.\n{}",run["result_schema"]));
     }
-    let continuation =
-        !progress && run["next_reason"] == "goal" && run["wake_reason"] != "tool_result";
+    if final_round {
+        sections.push("This is the final model round allowed for this Run. Give the user a final answer now, using only the evidence already available. If the request is complete, give the result. Otherwise, state what was completed, the specific blocker or remaining work, and the next concrete step. Take the latest tool results and errors into account. Use the user's language and honor any required output schema.".into());
+    }
+    let continuation = !progress
+        && !final_round
+        && run["next_reason"] == "goal"
+        && run["wake_reason"] != "tool_result";
     let prompt = policy
         .as_ref()
         .and_then(|p| p["instruction"].as_str())
@@ -525,8 +539,9 @@ async fn step(app: &App, w: &Work) -> Result<()> {
     }
     let mut last_error = String::from("no compatible model");
     let mut accepted = None;
-    let prior_calls = objects(&app.db.list(owner, "model_call", Some(rid))?);
-    let reason = if progress {
+    let reason = if final_round {
+        "round_limit_summary"
+    } else if progress {
         "progress"
     } else if continuation {
         "goal"
@@ -548,10 +563,10 @@ async fn step(app: &App, w: &Work) -> Result<()> {
             continue;
         }
         let key = format!("model:{step}:{}:{name}", inputs.len());
-        let previous = prior_calls.iter().find(|c| c["call_key"] == key);
+        let previous = app.db.model_call_by_key(owner, rid, &key)?;
         let limit = context::context_limit(agent) as usize;
         let call = if let Some(old) = previous {
-            old.clone()
+            old
         } else {
             let before_bytes = context::input_bytes(&messages);
             let request = json!({"call_key":format!("compact:{key}"),"model":name,"provider_model":provider.model,
@@ -574,7 +589,7 @@ async fn step(app: &App, w: &Work) -> Result<()> {
                 }
             }
             let effective = view.as_ref().map_or(&messages, |v| &v.messages);
-            let offered_directory = if progress {
+            let offered_directory = if progress || final_round {
                 &[][..]
             } else {
                 directory.as_slice()
@@ -654,6 +669,9 @@ async fn step(app: &App, w: &Work) -> Result<()> {
     let message = accepted.ok_or_else(|| anyhow!(last_error))?;
     let requests = objects(&message["tool_calls"]);
     let answer = message["content"].as_str().unwrap_or("").to_owned();
+    if final_round && (!requests.is_empty() || answer.trim().is_empty()) {
+        bail!("final round requires a text response with no tool calls")
+    }
     if progress {
         let patch = if requests.is_empty() && !answer.trim().is_empty() {
             json!({"progress_message":answer,"progress":answer,"round":round+1})
@@ -666,6 +684,10 @@ async fn step(app: &App, w: &Work) -> Result<()> {
     if requests.is_empty() {
         if answer.trim().is_empty() {
             bail!("empty final response")
+        }
+        if final_round && goal.is_some() && run["goal_completed"] != true {
+            app.db.finish(w, "failed", json!({"round":round+1,"stop_reason":"model round budget exhausted","partial_result":answer,"pending_batch":null}))?;
+            return Ok(());
         }
         let continue_goal=goal.is_some() && run["goal_completed"]!=true && app.catalog.goal_strategy(&json!({"completed":false,"cancelled":false,"waiting":false,"budget_exhausted":false,"unrecoverable":false})).map_err(anyhow::Error::msg)?.is_some_and(|p|p["decision"]=="continue");
         if continue_goal {

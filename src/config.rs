@@ -1,7 +1,7 @@
 use crate::context::ModelRoute;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
-use std::{collections::BTreeMap, env, path::PathBuf};
+use std::{collections::BTreeMap, env, num::NonZeroU64, path::PathBuf};
 
 #[derive(Clone, Deserialize)]
 pub struct Identity {
@@ -45,7 +45,7 @@ pub struct Config {
     pub tokens: BTreeMap<String, Identity>,
     pub models: BTreeMap<String, Provider>,
     pub default_model: Option<String>,
-    pub max_rounds: usize,
+    pub max_rounds: Option<u64>,
     pub note_threshold: usize,
     pub note_budget: usize,
     pub notification_targets: Vec<String>,
@@ -90,6 +90,14 @@ fn number(key: &str, default: usize) -> Result<usize> {
         bail!("{key} must be positive")
     }
     Ok(n)
+}
+
+pub(crate) fn validate_max_rounds(value: &serde_json::Value) -> Result<(), &'static str> {
+    if value.is_null() || value.as_u64().is_some_and(|n| n > 0) {
+        Ok(())
+    } else {
+        Err("max_rounds must be a positive integer or null")
+    }
 }
 
 impl Config {
@@ -163,7 +171,15 @@ impl Config {
             )?,
             workers: number("LOOM_WORKERS", 1)?,
             lease_seconds: i64::try_from(number("LOOM_WORK_LEASE_SECONDS", 45)?)?.clamp(2, 3600),
-            max_rounds: number("LOOM_MAX_ROUNDS", 24)?,
+            max_rounds: env::var_os("LOOM_MAX_ROUNDS")
+                .map(|value| {
+                    value
+                        .to_str()
+                        .and_then(|s| s.parse::<NonZeroU64>().ok())
+                        .map(NonZeroU64::get)
+                        .context("LOOM_MAX_ROUNDS must be a positive integer")
+                })
+                .transpose()?,
             note_threshold: number("LOOM_NOTE_THRESHOLD", 8192)?,
             note_budget: number("LOOM_NOTE_READ_BUDGET", 65536)?,
             notification_targets: serde_json::from_str(&value("LOOM_NOTIFICATION_TARGETS", "[]"))?,

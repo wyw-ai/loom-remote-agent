@@ -71,7 +71,7 @@ pub(super) fn agent_for_run(
     c: &Connection,
     owner: &str,
     agent_id: &str,
-    max_rounds: Option<&Value>,
+    server_max_rounds: Option<u64>,
 ) -> Result<(Value, String)> {
     // An API handler or a dispatch can have prepared its intent before a
     // concurrent Agent update. Capture the effective spec and head together.
@@ -82,9 +82,12 @@ pub(super) fn agent_for_run(
         params![agent_id, owner], |row| Ok((row.get(0)?, row.get(1)?))
     ).optional()?.ok_or(StoreError::NotFound)?;
     let mut snapshot: Value = serde_json::from_str(&document)?;
-    if let Some(limit) = max_rounds {
-        snapshot["_max_rounds"] = limit.clone();
-    }
+    snapshot["_max_rounds"] = json!(
+        server_max_rounds
+            .into_iter()
+            .chain(snapshot["max_rounds"].as_u64())
+            .min()
+    );
     Ok((snapshot, event_id))
 }
 
@@ -169,7 +172,12 @@ mod tests {
             .unwrap();
         stale["_max_rounds"] = json!(5);
         let current = catalog
-            .patch_agent("u", false, "reader", json!({"system_prompt":"new"}))
+            .patch_agent(
+                "u",
+                false,
+                "reader",
+                json!({"system_prompt":"new","max_rounds":3}),
+            )
             .unwrap();
         let input = store
             .post_event("u", json!({"content":"go"}), None)
@@ -193,7 +201,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(run["agent_revision"], current["revision"]);
-        assert_eq!(run["agent_snapshot"]["_max_rounds"], 5);
+        assert_eq!(run["agent_snapshot"]["_max_rounds"], 3);
         assert_eq!(run["agent_snapshot"]["system_prompt"], event["content"]);
         assert_eq!(event["content"], "new");
     }

@@ -43,6 +43,8 @@ line_count: 1
 
 下列三个 YAML 文档分别保存到注释所指的路径。发布 Agent 可以按稳定 ID 引用单个 Tool 或整个 Toolset。示例选择两个单独的工具。若希望多个 Agent 共用同一份成员表，可改为绑定[混合工具集](tool-sources.md#mixed-toolset)。工具能否出现在本轮模型请求，以及调用时能否真正派发，均受当前授权约束。
 
+普通交办和 Goal 默认均可执行任意轮推理。要为一个 Agent 设定每个 Run 最多调用主模型的轮数，可在 `agent.yaml` 顶层设置 `max_rounds: 80`，或向 `PATCH /api/agents/{id}` 提交 `{"max_rounds":80}`。提交 `{"max_rounds":null}` 可清除该 Agent 的设置。服务级上限由正整数环境变量 `LOOM_MAX_ROUNDS` 配置，移除该变量并重启服务即可清除。一次 Goal 还可以通过交办的 `goal.max_rounds` 指定上限。创建 Run 时取各项已设置上限中的最小值，上限包含最后一轮收尾。后续修改配置从下一个 Run 生效。
+
 ```yaml
 # agents/release/agent.yaml
 apiVersion: loom/v1alpha1

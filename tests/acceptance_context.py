@@ -579,6 +579,48 @@ class ContextAcceptance(unittest.TestCase):
             child_run=child_run["id"],
         )
 
+    def test_default_run_can_work_past_twenty_four_model_rounds(self):
+        def respond(request):
+            receipts = [m for m in request["messages"] if m["role"] == "tool"]
+            if len(receipts) < 25:
+                return tool("code_exec", {"code": f"return {len(receipts) + 1}"})
+            return answer("all twenty-five checks complete")
+
+        self.provider.respond = respond
+        rid = self.app.send(self.sid, "run twenty-five checks")["run_id"]
+        run = self.app.wait(rid, timeout=40)
+        self.assertEqual(run["status"], "completed", run.get("stop_reason"))
+        self.assertEqual(run["output"], "all twenty-five checks complete")
+        self.assertEqual(len(self.calls(run)), 26)
+        self.assertEqual(len(self.calls(run, "tool")), 25)
+
+    def test_agent_limit_reserves_last_round_for_observed_progress_and_blocker(self):
+        self.app.api("PATCH", "agents/agent", {"max_rounds": 3})
+        report = "已读 47 条记录。后续检查缺少 Lua 代码。下一步用 code 字段重试。"
+
+        def respond(request):
+            receipts = [m for m in request["messages"] if m["role"] == "tool"]
+            if not receipts:
+                return tool("code_exec", {"code": 'return "read-47-records"'})
+            if len(receipts) == 1:
+                return tool("code_exec", {"return": "mistyped field"})
+            self.assertFalse(request.get("tools"))
+            self.assertIn("read-47-records", receipts[0]["content"])
+            self.assertIn("requires Lua code", receipts[1]["content"])
+            return answer(report)
+
+        self.provider.respond = respond
+        rid = self.app.send(self.sid, "inspect records")["run_id"]
+        run = self.app.wait(rid)
+        self.assertEqual(run["status"], "completed")
+        self.assertEqual(run["output"], report)
+        self.assertEqual(
+            [call["reason"] for call in self.calls(run)],
+            ["input", "tool_result", "round_limit_summary"],
+        )
+        self.assertEqual([c["status"] for c in self.calls(run, "tool")], ["completed", "failed"])
+        self.assertEqual(self.history()[-1]["content"], report)
+
     def test_c05_c06_goal_continuation_budget_and_wait_cancel(self):
         goal = {
             "objective": "migrate twenty",
@@ -610,7 +652,13 @@ class ContextAcceptance(unittest.TestCase):
             "continue", goal={**goal, "max_rounds": 2}, status="failed"
         )
         self.assertIn("budget", stopped["stop_reason"])
-        self.assertEqual(len(self.calls(stopped)), 2)
+        limited_calls = self.calls(stopped)
+        self.assertEqual(len(limited_calls), 2)
+        self.assertFalse(limited_calls[-1]["tools"])
+        self.assertEqual(limited_calls[-1]["reason"], "round_limit_summary")
+        self.assertEqual(stopped["partial_result"], "still working")
+        self.assertFalse(stopped.get("goal_completed"))
+        self.assertEqual(self.history()[-1]["content"], "still working")
         waiting, call = self.start_ci(goal=goal)
         self.app.send(self.sid, "cancel", action="request_cancel", run_id=waiting["id"])
         self.receipt(call, "late report")

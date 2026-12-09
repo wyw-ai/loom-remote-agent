@@ -22,7 +22,7 @@ fn open_app(home: &Path, endpoint: &str) -> App {
         tokens: BTreeMap::new(),
         models: BTreeMap::from([("fixture".into(), provider)]),
         default_model: Some("fixture".into()),
-        max_rounds: 4,
+        max_rounds: Some(4),
         note_threshold: 16384,
         note_budget: 65536,
         notification_targets: Vec::new(),

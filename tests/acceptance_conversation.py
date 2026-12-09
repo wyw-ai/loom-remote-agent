@@ -386,14 +386,20 @@ class ControlledConversation(unittest.TestCase):
         self.assertEqual([c["tool_id"] for c in self.calls(a)].count("home.ci"), 1)
 
     def test_a06_repeated_read_only_call_hits_total_budget(self):
-        from acceptance_context import tool
+        from acceptance_context import answer, tool
 
-        self.provider.respond = lambda _: tool(
-            "code_exec", {"code": "return tools.call('home.ci', {job='read-only'})"}
-        )
+        final_report = "Two reports received. The deployment check is pending."
+
+        def inspect_or_report(request):
+            if request.get("tools"):
+                return tool("code_exec", {"code": "return tools.call('home.ci', {job='read-only'})"})
+            self.assertIn("report received", str(request["messages"]))
+            return answer(final_report)
+
+        self.provider.respond = inspect_or_report
         r = self.send("Repeat inspection")
         processed = set()
-        for index in range(3):
+        for index in range(2):
             import time
 
             deadline = time.monotonic() + 10
@@ -414,13 +420,21 @@ class ControlledConversation(unittest.TestCase):
             if index == 1:
                 self.app.stop()
                 self.app.start()
+                self.app.send(self.sid, "What are you waiting for?", action="add_input",
+                              run_id=r, respond_now=True)
+                waiting = self.app.wait(r, ("waiting", "failed"))
+                self.assertEqual(waiting["status"], "waiting")
+                self.assertEqual(len(self.calls(r, "model")), 2)
             for _ in range(2):
                 self.finish_ci(call, {"result": "report received"})
         result = self.app.wait(r)
-        self.assertEqual(result["status"], "failed")
-        self.assertIn("budget", result["stop_reason"])
-        self.assertIn("report received", str(result["partial_result"]))
-        self.assertEqual(len(self.calls(r, "model")), 3)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["output"], final_report)
+        calls = self.calls(r, "model")
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[-1]["reason"], "round_limit_summary")
+        self.assertFalse(calls[-1]["tools"])
+        self.assertEqual([c["tool_id"] for c in self.calls(r)].count("home.ci"), 2)
         self.app.stop()
         self.app.start()
         self.assertEqual(len(self.calls(r, "model")), 3)
