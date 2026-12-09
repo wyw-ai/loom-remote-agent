@@ -1,6 +1,6 @@
 # loom-harness 设计共识
 
-loom-harness 的目标是让大模型通过工具操作受控端。第一期交付一个可通过 API 使用的云端 Agent 服务，由宿主管理 Agent、Session、Run、事件和每轮模型输入。
+Loom Remote Agent 的整体目标是管理 Agent 与上下文。宿主管理 Agent、Session、Run、事件和每轮模型输入。操作受控端所需的工具统一通过 OI 接入与执行，具体执行环境归 OI 管理。下文保留第一期的交付设计。[长期目标与现有实现差距](../../../spec/goals/project.md)
 
 后续开发以[项目规范](../../../spec/README.md)为入口。[首轮设计归档](../../archive/loom-agent/2026-11-23-initial/overview.md)保存了 2026-11-23 的方案和时序图，2026-11-24 的[普通交办与 Goal 续跑设计](../../archive/loom-agent/2026-11-24-goal-continuation/design.md)补充了交付前的判断。
 

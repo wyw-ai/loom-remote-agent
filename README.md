@@ -1,6 +1,8 @@
 # Loom Remote Agent
 
-云端 Agent 服务，以 Session 保存连续对话，以 Run 承接一次交办。HTTP 客户端可以创建 Agent、提交消息、查询模型与工具调用，重连后读回原结果。[首版范围与验收标准](docs/spec/goals/v1.md) · [按用户身份验收](docs/acceptance/README.md)
+Loom Remote Agent 的项目目标是管理 Agent 和上下文，所有工具调用统一通过 OI 接入与执行。具体设备、应用和工作区的绑定归 OI。[项目目标、职责边界与迁移差距](docs/spec/goals/project.md)
+
+服务以 Session 保存连续对话，以 Run 承接一次交办。HTTP 客户端可以创建 Agent、提交消息、查询模型与工具调用，重连后读回原结果。[首版范围与验收标准](docs/spec/goals/v1.md) · [按用户身份验收](docs/acceptance/README.md)
 
 ## 本机运行
 

@@ -1,6 +1,6 @@
-# loom-harness 规范
+# Loom Remote Agent 规范
 
-loom-harness 是一个云端 Agent 与上下文管理服务。外部应用可定义 Agent、向 Agent 或 Session 投递交办，并在异步工具返回后取回同一项工作的结果。Rust 宿主维护执行状态，Lua 插件扩展推理、工具和上下文行为。
+从[项目目标与职责边界](goals/project.md)开始。Remote Agent 管理 Agent、对话、推理和上下文，所有工具调用与执行统一接入 OI。设计新功能时以该目标为准。首版范围和参考契约也记载了已有实现，供兼容和迁移时查阅。
 
 首次阅读可从[整体设计总览](../design-review.md)入手，沿一项交办查看领域模型、REST、插件、工具、事件与订阅，再对照 HOME 中的目录和 YAML。服务的启动方式见[仓库首页](../../README.md)。运行中的实例通过 `GET /api/openapi.json` 列出当前身份可使用的入口，各项验收的实跑范围见[一期验证记录](../acceptance/results-v1.md)。
 

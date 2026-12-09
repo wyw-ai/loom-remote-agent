@@ -1,6 +1,6 @@
 # 云端执行架构
 
-本页描述首版运行目标和职责边界。宿主默认通过 SQLite 本地总线分发已提交的事实，部署方也可选择 Redis Streams。
+本页描述首版运行架构。宿主默认通过 SQLite 本地总线分发已提交的事实，部署方也可选择 Redis Streams。下文的 worker 负责推进 Run；工具的执行环境和接入路径遵循[项目目标与职责边界](../goals/project.md)。
 
 <a id="worker-pool"></a>
 
