@@ -10,9 +10,11 @@ const PUBLIC: &[(&str, &str)] = &[
     ("agents", "get post"),
     ("agents/{id}", "get patch"),
     ("agents/{id}/tools", "get"),
+    ("agents/{id}/workspaces", "get"),
     ("sessions", "get post"),
-    ("sessions/{id}", "get"),
+    ("sessions/{id}", "get patch"),
     ("sessions/{id}/runs", "get"),
+    ("sessions/{id}/control", "post"),
     ("sessions/{id}/usage", "get"),
     ("sessions/{id}/context/items", "get"),
     ("sessions/{id}/context/previews", "post"),
@@ -130,6 +132,12 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                         {"name":"include","in":"query","schema":{"type":"string","enum":["preview"]},"description":"Include first_user_preview for untitled sessions with user text. The first message is flattened to at most 48 Unicode characters."}
                     ]);
                 }
+                if path == "agents/{id}/tools" {
+                    op["parameters"] = json!([
+                        {"name":"instance","in":"query","schema":{"type":"string"},"description":"OI connection for an authorized Workspace. Supply together with workspace_ref."},
+                        {"name":"workspace_ref","in":"query","schema":{"type":"string"},"description":"Project reference for projecting tool names and invocation modes."}
+                    ]);
+                }
             }
             if path == "runs/{id}/stream" {
                 op = json!({
@@ -151,8 +159,40 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                 op["requestBody"] =
                     json!({"content":{"application/json":{"schema":{"type":"object"}}}});
             }
+            if matches!(
+                (path, method),
+                ("sessions", "post")
+                    | ("sessions/{id}", "patch")
+                    | ("sessions/{id}/branches", "post")
+            ) {
+                op["requestBody"]["content"]["application/json"]["schema"]["properties"]["workspace"] =
+                    json!({"$ref":"#/components/schemas/WorkspaceSelection"});
+            }
+            if matches!(
+                (path, method),
+                ("agents", "post") | ("agents/{id}", "patch")
+            ) {
+                op["requestBody"]["content"]["application/json"]["schema"]["properties"]["default_workspace"] =
+                    json!({"$ref":"#/components/schemas/WorkspaceSelection"});
+            }
+            if path == "agents/{id}/workspaces" {
+                op["summary"] = json!(
+                    "List project Workspaces available through this Agent's granted OI Services"
+                );
+            }
+            if path == "sessions/{id}" && method == "patch" {
+                op["summary"] = json!("Select a Workspace for future Runs or clear the selection");
+                op["requestBody"]["required"] = json!(true);
+                let schema = &mut op["requestBody"]["content"]["application/json"]["schema"];
+                schema["required"] = json!(["workspace"]);
+                schema["additionalProperties"] = json!(false);
+            }
             entry[method] = op;
         }
     }
-    json!({"openapi":"3.1.0","info":{"title":"Loom Harness","version":env!("CARGO_PKG_VERSION")},"security":[{"bearer":[]}],"components":{"securitySchemes":{"bearer":{"type":"http","scheme":"bearer"}}},"paths":paths})
+    let workspace = json!({"oneOf":[{"type":"null"},{"type":"object","additionalProperties":false,
+        "required":["instance","workspace_ref"],"properties":{"instance":{"type":"string","minLength":1},
+        "workspace_ref":{"type":"string","minLength":1}}}]});
+    json!({"openapi":"3.1.0","info":{"title":"Loom Harness","version":env!("CARGO_PKG_VERSION")},"security":[{"bearer":[]}],
+        "components":{"securitySchemes":{"bearer":{"type":"http","scheme":"bearer"}},"schemas":{"WorkspaceSelection":workspace}},"paths":paths})
 }

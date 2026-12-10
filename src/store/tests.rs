@@ -44,6 +44,88 @@ fn setup(store: &Store) -> (String, String, Work) {
 }
 
 #[test]
+fn identical_agent_defaults_and_session_switches_are_pinned_on_run_admission() {
+    let store = Store::open(":memory:").unwrap();
+    let a = json!({"instance":"office","workspace_ref":"project-a"});
+    let b = json!({"instance":"office","workspace_ref":"project-b"});
+    store.tx(|c| {
+        let agent = json!({"id":"reader","owner":"u","revision":"1","default_workspace":a});
+        c.execute("INSERT INTO catalog_versions VALUES('agent','reader','1',?)", [agent.to_string()])?;
+        c.execute("INSERT INTO catalog_current VALUES('agent','reader','1'),('settings','office','rev1')", [])?;
+        record_agent_prompt(c, &agent)
+    }).unwrap();
+    let explicit = store
+        .create_session("u", json!({"agent_id":"reader"}))
+        .unwrap();
+    assert_eq!(explicit["workspace"], a);
+    let empty = store
+        .create_session("u", json!({"agent_id":"reader","workspace":null}))
+        .unwrap();
+    assert!(empty["workspace"].is_null());
+    let event = store
+        .post_event("u", json!({"type":"message","text":"work"}), None)
+        .unwrap();
+    let eid = event["id"].as_str().unwrap();
+    let start = |target: Value| {
+        let delivery = store
+            .deliver(
+                "u",
+                eid,
+                json!({"action":"start_run","target":target}),
+                None,
+            )
+            .unwrap();
+        store
+            .get("u", "run", delivery["run_id"].as_str().unwrap())
+            .unwrap()
+    };
+    let first = start(json!({"agent_id":"reader"}));
+    let sid = first["session_id"].as_str().unwrap();
+    assert_eq!(store.get("u", "session", sid).unwrap()["workspace"], a);
+    assert_eq!(first["workspace"]["settings_revision"], "rev1");
+    assert_eq!(first["workspace"]["workspace_ref"], "project-a");
+    let branched = store.branch("u", sid, 1, json!({})).unwrap();
+    assert_eq!(branched["workspace"], a);
+    store.select_workspace("u", sid, &b).unwrap();
+    store
+        .tx(|c| {
+            c.execute(
+                "UPDATE catalog_current SET rev='rev2' WHERE kind='settings' AND id='office'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let next = start(json!({"session_id":sid}));
+    assert_eq!(next["workspace"]["settings_revision"], "rev2");
+    assert_eq!(next["workspace"]["workspace_ref"], "project-b");
+    assert_eq!(
+        store
+            .get("u", "run", first["id"].as_str().unwrap())
+            .unwrap()["workspace"],
+        first["workspace"]
+    );
+    assert!(store.select_workspace("other", sid, &Value::Null).is_err());
+    store
+        .tx(|c| {
+            c.execute(
+                "DELETE FROM catalog_current WHERE kind='settings' AND id='office'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let offline = start(json!({"session_id":sid}));
+    assert_eq!(offline["workspace"]["workspace_ref"], "project-b");
+    assert_eq!(
+        offline["workspace"].get("settings_revision"),
+        Some(&Value::Null)
+    );
+    store.select_workspace("u", sid, &Value::Null).unwrap();
+    assert!(start(json!({"session_id":sid}))["workspace"].is_null());
+}
+
+#[test]
 fn retries_and_tenant_reads_do_not_duplicate_runs_or_history() {
     let s = Store::open(":memory:").unwrap();
     let (sid, rid, _) = setup(&s);
@@ -391,6 +473,36 @@ fn cancellation_fences_worker_and_late_receipt_only_updates_call() {
     .unwrap();
     assert!(s.claim("two", 120).unwrap().is_none());
     assert_eq!(s.get("u", "run", &rid).unwrap()["status"], "cancelled");
+}
+
+#[test]
+fn stopping_an_inflight_reply_prevents_a_late_retry() {
+    let store = Store::open(":memory:").unwrap();
+    let (sid, rid, work) = setup(&store);
+    let reply = store
+        .prepare_reply(&work, json!({"target":"test","content":"done"}))
+        .unwrap();
+    let pending = store.claim_reply("sender", 60).unwrap().unwrap();
+    store
+        .control_session(
+            "u",
+            &sid,
+            &json!({"action":"stop","run_id":rid}),
+            "stop",
+            None,
+        )
+        .unwrap();
+    assert!(!store.reply_is_active(&pending).unwrap());
+    store
+        .settle_reply(&pending, "retry", json!("recipient unavailable"))
+        .unwrap();
+    assert!(store.claim_reply("again", 60).unwrap().is_none());
+    assert_eq!(
+        store
+            .get("u", "reply", reply["id"].as_str().unwrap())
+            .unwrap()["status"],
+        "unknown"
+    );
 }
 
 #[test]

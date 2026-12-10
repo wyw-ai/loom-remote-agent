@@ -4,26 +4,6 @@ use std::time::{Duration, Instant};
 
 const PACKAGE: &str = "internal-tools";
 
-pub(super) fn check_names(tools: &[Value]) -> R<()> {
-    if !tools.iter().any(|tool| tool["source"] == "oi") {
-        return Ok(());
-    }
-    let mut names = BTreeMap::from([
-        ("code_exec".to_string(), "harness"),
-        ("goal_complete".to_string(), "harness"),
-    ]);
-    for tool in tools.iter().filter(|t| t["direct"] == true) {
-        let id = string(tool, "id")?;
-        let name = crate::engine::model_name(tool, id);
-        if let Some(previous) = names.insert(name.clone(), id) {
-            return Err(format!(
-                "conflict: model tool {name} is published by {previous} and {id}"
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn connection(settings: &Value, service: &str, reference: &str) -> R<Value> {
     let mut url = reqwest::Url::parse(string(settings, "base_url")?).map_err(err)?;
     if !matches!(url.scheme(), "http" | "https")
@@ -113,7 +93,6 @@ impl Catalog {
                 || !name
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-                || matches!(name, "code_exec" | "goal_complete")
             {
                 return Err(format!(
                     "invalid: Service {sid} published unsupported model function name {name}"
@@ -129,8 +108,8 @@ impl Catalog {
             jsonschema::validator_for(schema).map_err(err)?;
             let binding = json!({"transport":"mcp","instance":instance,"service":sid,"member":name,"source":source});
             tools.push(json!({"id":format!("{set}.{name}"), "source":"oi","instance":instance,"toolset":set,
-                "binding":binding,"local_id":name,"model_name":name,"input_schema":schema,
-                "description":remote["description"].as_str().unwrap_or(name),"direct":true,"effectful":true,
+                "binding":binding,"local_id":name,"model_name":oi_workspace::service_name(settings, sid, name)?,"input_schema":schema,
+                "description":remote["description"].as_str().unwrap_or(name),"direct":false,"effectful":true,
                 "instance_revision":inst["revision"],"settings_revision":settings["revision"]}));
         }
         if !actions.is_empty() {

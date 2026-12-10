@@ -416,6 +416,9 @@ async fn send_reply(app: &App, work: &Work) -> Result<()> {
         )?;
         return Ok(());
     }
+    if !app.db.reply_is_active(work)? {
+        return Ok(());
+    }
     let sent = client
         .post(target)
         .header("Idempotency-Key", id)

@@ -48,20 +48,22 @@ pub fn remove(home: &Path, owner: &str, id: &str) -> Result<()> {
 }
 pub fn resolve(home: &Path, owner: &str, messages: &mut [Value]) -> Result<()> {
     for message in messages {
+        let mut source_attachments = serde_json::Map::new();
         if let Some(parts) = message["content"].as_array_mut() {
-            for part in parts {
+            for (index, part) in parts.iter_mut().enumerate() {
                 if part["type"] == "attachment" {
-                    *part = read(
-                        home,
-                        owner,
-                        part["attachment_id"]
-                            .as_str()
-                            .context("missing attachment_id")?,
-                    )?;
+                    let id = part["attachment_id"]
+                        .as_str()
+                        .context("missing attachment_id")?;
+                    source_attachments.insert(index.to_string(), json!(id));
+                    *part = read(home, owner, id)?;
                 } else if part["type"] == "image_url" {
                     bail!("upload the image and reference its attachment_id")
                 }
             }
+        }
+        if !source_attachments.is_empty() {
+            message["source_attachments"] = Value::Object(source_attachments);
         }
     }
     Ok(())

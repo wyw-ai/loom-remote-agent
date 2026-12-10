@@ -4,6 +4,8 @@ window.createLoomShell = function createLoomShell(client) {
   const dialog = el('quick-dialog'), input = el('quick-query'), results = el('quick-results');
   const nav = el('desk-nav');
   let generation = 0, tools = [], sessions = [], actions = [], selected = 0;
+  const toolName = t => t.model_name || (t.source === 'oi' && t.binding?.member) || t.id;
+  const toolDetail = t => ((t.source === 'oi' && !t.direct) ? 'Code Mode · ' : '') + (t.description || t.id);
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   el('quick-open').querySelector('kbd').textContent = mac ? '⌘ K' : 'Ctrl K';
 
@@ -40,18 +42,21 @@ window.createLoomShell = function createLoomShell(client) {
     for(const a of client.listAgents())
       add('切换 Agent',a.name || a.id,a.id,()=>client.openAgent(a.id));
     if(query) for(const t of tools) {
-      const name=t.model_name || t.id;
+      const name=toolName(t);
       if(!name) continue;
-      add('当前 Agent 的工具',name,t.description || t.id,async ()=>{
+      add('当前 Agent 的工具',name,toolDetail(t),async ()=>{
         const agent=el('agent-select').value;
         const granted=await client.listTools();
         if (el('agent-select').value!==agent) return;
-        const current=granted?.find(item=>item.id===t.id && (item.model_name || item.id)===name);
+        const current=granted?.find(item=>item.id===t.id && toolName(item)===name);
         if(!current) throw new Error('当前 Agent 的工具已变化，请重新选择。');
         const hint=current.webui?.suggestion;
         const label=typeof hint?.label==='string' && hint.label.trim();
         const prompt=typeof hint?.prompt==='string' && hint.prompt.trim();
-        await client.draft(label && label.length<=64 && prompt && prompt.length<=1200 ? prompt : '请告诉我 '+name+' 能做什么，以及它需要哪些参数。',agent);
+        const fallback = current.source === 'oi' && !current.direct ?
+          '请用 search_tools 查找 '+name+'，说明如何通过 Code Mode 调用它。' :
+          '请告诉我 '+name+' 能做什么，以及它需要哪些参数。';
+        await client.draft(label && label.length<=64 && prompt && prompt.length<=1200 ? prompt : fallback,agent);
       });
     }
     return items;
@@ -160,8 +165,8 @@ window.createLoomShell = function createLoomShell(client) {
       try {available=await client.listTools() || [];} catch { if(version===stamp) hidePicker();return; }
       if(version!==stamp||prompt.value.slice(0,prompt.selectionStart)!==before||document.activeElement!==prompt)return;
       for(const t of available) {
-        const name=t.model_name || t.id;
-        if(name)rows.push({label:name,meta:t.description||'',insert:name+' '});
+        const name=toolName(t);
+        if(name)rows.push({label:name,meta:toolDetail(t),insert:name+' '});
       }
     }
     range={start:end-match[2].length-1,end};position=0;

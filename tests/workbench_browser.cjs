@@ -199,6 +199,109 @@ async function usageFigures(page) {
   await page.setViewportSize({width:1280,height:840});
 }
 
+async function sessionControls(page) {
+  const create = async () => {
+    const res = await page.request.post(base + '/api/sessions', {
+      headers: {Authorization:'Bearer admin-token'}, data:{agent_id:'desktop'},
+    });
+    assert.ok(res.ok());
+    const session = await res.json();
+    await login(page, 'admin-token', '#agent=desktop&session=' + session.id);
+    return session.id;
+  };
+  const sid = await create();
+  const path = '/api/sessions/' + sid + '/control';
+  const run = page.locator('#send[aria-label="运行"]:enabled');
+  await run.waitFor();
+  const label = page.locator('#send-label');
+  await label.filter({hasText:/^运行$/}).waitFor();
+  assert.ok(await page.locator('#run-hint').isVisible());
+  assert.ok(await page.locator('#send-keys').isHidden());
+  await page.locator('#goal-toggle').click();
+  assert.ok(await label.isHidden());
+  assert.ok(await page.locator('#send').isDisabled());
+  await page.locator('#goal-toggle').click();
+  await page.locator('#prompt').fill('普通消息');
+  assert.ok(await label.isHidden());
+  assert.ok(await page.locator('#send-keys').isVisible());
+  assert.ok(await button(page, '发送消息').isEnabled());
+  await page.locator('#prompt').fill('');
+  const attempts = [];
+  await page.route('**' + path, async route => {
+    attempts.push({body:route.request().postDataJSON(), key:route.request().headers()['idempotency-key']});
+    if (attempts.length === 1) {
+      const response = await route.fetch();
+      assert.ok(response.ok());
+      return route.abort('failed');  // committed, but the browser lost the response
+    }
+    await route.continue();
+  });
+  await page.locator('#prompt').press('Enter');
+  assert.equal(attempts.length, 0);
+  await run.evaluate(button => { button.click(); button.click(); });
+  await page.locator('#status').filter({hasText:'继续运行失败'}).waitFor();
+  assert.equal(attempts.length, 1);
+  const received = page.waitForResponse(res => res.url().endsWith(path) && res.ok());
+  await run.click();
+  const receipt = await (await received).json();
+  await waitRun(receipt.run_id, 'completed');
+  assert.deepEqual(attempts[0].body, {action:'continue', expected_previous_run_id:null});
+  assert.ok(attempts[0].key);
+  assert.deepEqual(attempts, [attempts[0], attempts[0]]);
+  await page.unroute('**' + path);
+  assert.equal((await read('sessions/' + sid + '/runs')).length, 1);
+  await page.locator('#messages .message-system').filter({hasText:'继续运行'}).waitFor();
+  assert.equal(await page.locator('#messages .message-user').count(), 0);
+
+  for (const width of [320, 768, 1280]) {
+    await page.setViewportSize({width, height:800});
+    await label.filter({hasText:/^继续运行$/}).waitFor();
+    const exposed = await label.evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      const button = node.closest('button');
+      return rect.width > 0 && rect.left >= 0 && rect.right <= window.innerWidth &&
+        rect.top >= 0 && rect.bottom <= window.innerHeight &&
+        button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    });
+    assert.ok(exposed, 'continue label visible and clickable at width ' + width);
+  }
+  const next = page.waitForResponse(res => res.url().endsWith(path) && res.ok());
+  await button(page, '继续运行').click();
+  const continued = await next;
+  assert.equal(continued.request().postDataJSON().expected_previous_run_id, receipt.run_id);
+  const previous = (await continued.json()).run_id;
+  await waitRun(previous, 'completed');
+  await page.locator('#messages .message-system').nth(1).waitFor();
+  await page.locator('#send[aria-label="继续运行"]:enabled').waitFor();
+
+  const concurrent = await page.request.post(base + path, {
+    headers: {Authorization:'Bearer admin-token', 'Idempotency-Key':'another-tab'},
+    data:{action:'continue', expected_previous_run_id:previous},
+  });
+  assert.ok(concurrent.ok());
+  await waitRun((await concurrent.json()).run_id, 'completed');
+  const conflict = page.waitForResponse(res => res.url().endsWith(path) && res.status() === 409);
+  await button(page, '继续运行').click();
+  await conflict;
+  await page.locator('#status').filter({hasText:'会话状态已变化'}).waitFor();
+  assert.equal((await read('sessions/' + sid + '/runs')).length, 3);
+
+  const other = await create();
+  const waiting = await send(page, '核对生产发布的审计记录');
+  await waitRun(waiting.run_id, 'waiting');
+  await page.locator('#stop-run').waitFor();
+  assert.ok(await label.isHidden());
+  assert.ok(await page.locator('#send').isDisabled());
+  await page.locator('#prompt').fill('之后再核对');
+  const stopped = page.waitForResponse(res => res.url().endsWith('/' + other + '/control') && res.ok());
+  await page.locator('#stop-run').click();
+  assert.deepEqual((await stopped).request().postDataJSON(), {action:'stop', run_id:waiting.run_id});
+  await waitRun(waiting.run_id, 'cancelled');
+  await page.locator('#messages .message-system').filter({hasText:'停止运行'}).waitFor();
+  assert.equal(await page.locator('#prompt').inputValue(), '之后再核对');
+  assert.equal(await page.locator('#messages .message-user').count(), 1);
+}
+
 async function pluginSuggestion(p) {
   const suggestion = {label: '查看 <em>状态</em>', prompt: '请列出 <strong>当前状态</strong>。'};
   const tools = await read('agents/desktop/tools','user-token');
@@ -361,6 +464,8 @@ async function conversation(p) {
     .locator('#image-picker')
     .setInputFiles({ name: 'fixture.png', mimeType: 'image/png', buffer: Buffer.from(image, 'base64') });
   await p.locator('#compose-chips button').waitFor();
+  assert.ok(await p.locator('#send-label').isHidden());
+  assert.ok(await p.locator('#send').isDisabled());
   const r = await send(p, '检查图片');
   await waitRun(r.run_id, 'completed');
   await p.locator('#messages').getByText('收到图片', { exact: true }).waitFor();
@@ -486,6 +591,9 @@ async function inaccessibleLinks(p) {
     console.log('PASS attachment, suggestion, branch, context, ModelCall and Event');
     await approvalAndGoal(p);
     console.log('PASS approval, result original, Note line range, Goal and mobile navigation');
+    await p.setViewportSize({width:1440, height:900});
+    await sessionControls(p);
+    console.log('PASS empty Run, idempotent recovery from a lost acknowledgement and Stop with a preserved draft');
     await inaccessibleLinks(p);
     console.log('PASS restricted management, Agent and Session links return to overview');
     assert.deepEqual(errors, []);

@@ -13,10 +13,37 @@ pub fn wire_name(id: &str) -> String {
 }
 pub(crate) fn model_name(tool: &Value, id: &str) -> String {
     if tool["source"] == "oi" {
-        return tool["model_name"].as_str().unwrap_or(id).to_string();
+        let name = tool["model_name"].as_str().unwrap_or(id);
+        // Existing catalogs may predate the host control marker.
+        if name != "session_control" {
+            return name.to_string();
+        }
     }
     wire_name(id)
 }
+
+fn native_tool_id<'a>(dir: &'a [Value], name: &str) -> Option<&'a str> {
+    dir.iter()
+        .filter(|tool| tool["direct"] == true)
+        .find_map(|tool| {
+            let id = tool["id"].as_str()?;
+            (model_name(tool, id) == name).then_some(id)
+        })
+}
+
+fn program_tool_id<'a>(dir: &'a [Value], name: &str) -> Option<&'a str> {
+    dir.iter()
+        .find_map(|tool| tool["id"].as_str().filter(|id| *id == name))
+        .or_else(|| {
+            dir.iter()
+                .filter(|tool| tool["direct"] == true || tool["source"] == "oi")
+                .find_map(|tool| {
+                    let id = tool["id"].as_str()?;
+                    (model_name(tool, id) == name).then_some(id)
+                })
+        })
+}
+
 fn result_of(call: &Value) -> Value {
     if call["status"] == "failed" {
         json!({"error":call["error"].as_str().unwrap_or("tool failed")})
@@ -32,6 +59,28 @@ fn done(v: &Value) -> bool {
 }
 fn pending(id: &str) -> Value {
     json!({"waiting_for":[id]})
+}
+
+fn inject_workspace_session(
+    service: Option<&str>,
+    tool: &Value,
+    session_id: &str,
+    args: &mut Value,
+) -> Result<()> {
+    let Some(service) = service else {
+        return Ok(());
+    };
+    if tool["source"] != "oi"
+        || tool["binding"]["service"].as_str() != Some(service)
+        || tool.pointer("/input_schema/properties/session_id").is_none()
+    {
+        return Ok(());
+    }
+    let arguments = args
+        .as_object_mut()
+        .context("workspace tool arguments must be an object")?;
+    arguments.insert("session_id".into(), json!(session_id));
+    Ok(())
 }
 
 async fn referenced_note(
@@ -90,22 +139,23 @@ pub async fn top(
     args: Value,
     key: &str,
 ) -> Result<(String, Value)> {
-    let id = if name == "code_exec" {
-        name
-    } else {
-        dir.iter()
-            .find(|d| {
-                d["direct"] == true && d["id"].as_str().is_some_and(|id| model_name(d, id) == name)
-            })
-            .and_then(|d| d["id"].as_str())
-            .unwrap_or("")
+    let (id, kind) = match name {
+        "search_tools" if discovery::available(dir) => ("search_tools", "discovery"),
+        "code_exec" => ("code_exec", "code"),
+        _ => (native_tool_id(dir, name).unwrap_or(""), "direct"),
     };
-    let entry=app.db.record_call(w,"tool_call",json!({"call_key":key,"tool_id":id,"arguments":args,"entry":if name=="code_exec"{"code"}else{"direct"},"directory":dir}))?;
+    let entry = app.db.record_call(
+        w,
+        "tool_call",
+        json!({"call_key":key,"tool_id":id,"arguments":args,"entry":kind,"directory":dir}),
+    )?;
     let cid = s(&entry, "id")?.to_owned();
     let output = if done(&entry) {
         result_of(&entry)
     } else if entry["_created"] != true {
         resume(app, w, &entry).await?
+    } else if kind == "discovery" {
+        search(app, w, dir, &entry)?
     } else if id == "code_exec" {
         let v = match args["code"].as_str() {
             Some(code) => code_exec(app, w, dir, &cid, code).await,
@@ -119,9 +169,31 @@ pub async fn top(
     };
     Ok((cid, output))
 }
+fn search(app: &App, w: &Work, directory: &[Value], call: &Value) -> Result<Value> {
+    let value = app
+        .catalog
+        .tools_for_workspace(
+            s(&w.run, "owner")?,
+            false,
+            s(&w.run, "agent_id")?,
+            &w.run["workspace"],
+        )
+        .map_err(anyhow::Error::msg)
+        .and_then(|live| {
+            discovery::search(
+                directory,
+                live.as_array().context("invalid tool directory")?,
+                &call["arguments"],
+            )
+        });
+    settle(app, w, call, value)
+}
 pub async fn resume(app: &App, w: &Work, call: &Value) -> Result<Value> {
     if done(call) {
         return Ok(result_of(call));
+    }
+    if call["entry"] == "discovery" && call["tool_id"] == "search_tools" {
+        return search(app, w, &objects(&call["directory"]), call);
     }
     if call["tool_id"] != "code_exec" {
         return recover_member(app, w, call).await;
@@ -177,6 +249,18 @@ async fn recover_member(app: &App, w: &Work, call: &Value) -> Result<Value> {
         return invoke(app, w, &dir, call).await;
     }
     if call["external_dispatch"].is_object() && call["status"] != "accepted" {
+        if !app.db.renew(w, app.cfg.lease_seconds)? {
+            return Err(crate::store::StoreError::StaleLease.into());
+        }
+        let mut args = call["arguments"].clone();
+        if let Some(tool) = dir.iter().find(|tool| tool["id"] == call["tool_id"]) {
+            inject_workspace_session(
+                app.cfg.workspace_service.as_deref(),
+                tool,
+                s(&w.run, "session_id")?,
+                &mut args,
+            )?;
+        }
         let mut tracking = call["external_dispatch"].clone();
         if let Some(job) = call.get("job_id") {
             tracking["job_id"] = job.clone();
@@ -190,7 +274,7 @@ async fn recover_member(app: &App, w: &Work, call: &Value) -> Result<Value> {
                     directory: &call["directory"],
                 },
                 s(call, "tool_id")?,
-                call["arguments"].clone(),
+                args,
                 &tracking,
             )
             .await;
@@ -267,10 +351,12 @@ async fn invoke(app: &App, w: &Work, dir: &[Value], call: &Value) -> Result<Valu
     let agent = s(&w.run, "agent_id")?;
     let sid = s(&w.run, "session_id")?;
     let id = s(call, "tool_id")?;
-    let args = &call["arguments"];
     let outcome:Result<Value>=async {
         let snapshot=json!(dir);
         let tool=app.catalog.authorize(owner,false,agent,id,&snapshot).map_err(anyhow::Error::msg)?;
+        let mut effective_args=call["arguments"].clone();
+        inject_workspace_session(app.cfg.workspace_service.as_deref(),&tool,sid,&mut effective_args)?;
+        let args=&effective_args;
         if let Some(schema)=tool.get("input_schema").filter(|s|s.is_object()){
             let validator=jsonschema::validator_for(schema).map_err(|e|anyhow!("invalid tool schema: {e}"))?;
             if !validator.is_valid(args){bail!("arguments do not match tool schema")}
@@ -324,6 +410,7 @@ async fn invoke(app: &App, w: &Work, dir: &[Value], call: &Value) -> Result<Valu
                     Err(ref error) if tracked && error.starts_with("external outcome unknown:")=>{
                         let existing=app.db.get(owner,"tool_call",cid)?;
                         if done(&existing){return Ok(result_of(&existing))}
+                        if !app.db.renew(w,app.cfg.lease_seconds)? {return Err(crate::store::StoreError::StaleLease.into())}
                         let recovered=app.catalog.recover(scope,id,args.clone(),&tracking).await;
                         if let Ok(v)=recovered {
                             if v["status"]=="completed"{return Ok(v["result"].clone())}
@@ -368,20 +455,17 @@ struct Program {
     ordinal: Arc<AtomicUsize>,
 }
 impl Program {
-    async fn call(&self, id: String, args: Value) -> Result<Value> {
+    async fn call(&self, name: String, args: Value) -> Result<Value> {
         let n = self.ordinal.fetch_add(1, Ordering::Relaxed);
         if n >= 64 {
             bail!("program tool-call limit exceeded")
         }
-        let entry=self.app.db.record_call(&self.work,"tool_call",json!({"call_key":format!("{}:{n}",self.parent),"parent_id":self.parent,"tool_id":id,"arguments":args,"entry":"program","directory":self.dir}))?;
+        let id = program_tool_id(&self.dir, &name);
+        let entry=self.app.db.record_call(&self.work,"tool_call",json!({"call_key":format!("{}:{n}",self.parent),"parent_id":self.parent,"tool_id":id.unwrap_or(&name),"arguments":args,"entry":"program","directory":self.dir}))?;
         if done(&entry) {
             return Ok(result_of(&entry));
         }
-        if !self
-            .dir
-            .iter()
-            .any(|t| t["id"] == id && t["direct"] != true)
-        {
+        if id.is_none() {
             return settle(
                 &self.app,
                 &self.work,
@@ -485,4 +569,61 @@ async fn code_exec(app: &App, w: &Work, dir: &[Value], parent: &str, code: &str)
         return Ok(json!({"waiting_for":waits}));
     }
     Ok(lua.from_value(value)?)
+}
+
+#[cfg(test)]
+mod alias_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_workspace_session_is_trusted_only_for_the_declared_oi_contract() {
+        let mut tool = json!({"source":"oi","binding":{"service":"workspace","workspace":{"workspace_ref":"project-a"}},
+            "input_schema":{"properties":{"session_id":{"type":"string"}}}});
+        let mut args = json!({"path":"README.md"});
+        inject_workspace_session(Some("workspace"), &tool, "current", &mut args).unwrap();
+        assert_eq!(args, json!({"session_id":"current","path":"README.md"}));
+        for (service, source, declared, expected) in [
+            (Some("workspace"), "oi", true, "current"),
+            (Some("workspace"), "oi", false, "caller"),
+            (Some("another"), "oi", true, "caller"),
+            (None, "oi", true, "caller"),
+            (Some("workspace"), "mcp", true, "caller"),
+        ] {
+            tool["source"] = json!(source);
+            tool["input_schema"]["properties"] = if declared {
+                json!({"session_id":{"type":"string"}})
+            } else {
+                json!({})
+            };
+            let mut args = json!({"session_id":"caller"});
+            inject_workspace_session(service, &tool, "current", &mut args).unwrap();
+            assert_eq!(args["session_id"], expected);
+        }
+    }
+
+    #[test]
+    fn deferred_alias_is_callable_only_from_programs() {
+        let dir = [
+            json!({"id":"office.work.read_file","source":"oi","model_name":"mac_read_file","direct":true}),
+            json!({"id":"office.docs.lookup","source":"oi","model_name":"documents_lookup","direct":false}),
+        ];
+        assert_eq!(
+            native_tool_id(&dir, "mac_read_file"),
+            Some("office.work.read_file")
+        );
+        assert_eq!(native_tool_id(&dir, "documents_lookup"), None);
+        assert_eq!(
+            program_tool_id(&dir, "documents_lookup"),
+            Some("office.docs.lookup")
+        );
+        assert_eq!(
+            program_tool_id(&dir, "office.docs.lookup"),
+            Some("office.docs.lookup")
+        );
+        assert_eq!(
+            program_tool_id(&dir, "mac_read_file"),
+            Some("office.work.read_file")
+        );
+        assert_eq!(program_tool_id(&dir, "another_service_lookup"), None);
+    }
 }

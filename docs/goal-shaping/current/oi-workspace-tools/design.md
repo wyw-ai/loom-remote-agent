@@ -1,6 +1,6 @@
 # OI Service 自动成为 Agent 可选的 Toolset
 
-**2026-11-24 已确认本期目标和验收范围，插件实施及跨仓联验待开展。**
+2026-11-24 确认的 MCP 接入方案及首轮联验见[首轮目标与记录](../../../spec/goals/oi-workspace-tools.md)。当前设计采用原生 HTTP 连接多个 OIS，按 Host 自动准备工作区 Service，再由 Session 选择 Workspace。[当前目标与 Mac 双项目验收](../../../spec/goals/oi-http-workspaces.md) · [接入规范](../../../spec/reference/oi-http-workspaces.md)
 
 本次 harness 的目标是提供对接 OI 的官方内部工具插件。部署者接入一个 OIS，插件自动发现获准访问的 Service，把每个 Service 登记为一个 Toolset，把各 Service 发布的成员登记为 Tool。调用方通过 Agent API 或 `agent.yaml` 绑定对应 Toolset；Agent 启动沿用已有集合展开、鉴权和模型工具装配流程。
 

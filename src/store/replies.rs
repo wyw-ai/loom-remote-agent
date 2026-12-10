@@ -76,6 +76,11 @@ impl Store {
         self.tx(|c|{
             let reply_id=field(&work.run,"id")?;
             let owner=field(&work.run,"owner")?;
+            let rid=field(&work.run,"run_id")?;
+            let mut run=load(c,owner,"run",rid)?;
+            // A late acknowledgement can settle the original delivery, but a
+            // stopped Run cannot authorize another outbound attempt.
+            let status=if terminal(&run["status"]) && status=="retry" { "unknown" } else { status };
             let updated=c.execute("UPDATE replyq SET token=NULL,worker=NULL,expires=NULL,ready=?
                WHERE reply_id=? AND token=? AND expires>unixepoch()",params![status=="retry",reply_id,work.token])?;
             if updated==0{return Err(StoreError::StaleLease)}
@@ -83,8 +88,6 @@ impl Store {
             reply["status"]=json!(status);
             reply["outcome"]=detail;
             save(c,"reply",&reply)?;
-            let rid=field(&reply,"run_id")?;
-            let mut run=load(c,owner,"run",rid)?;
             run["delivery_status"]=json!(status);
             run["version"]=json!(run["version"].as_u64().unwrap_or(0)+1);
             if !terminal(&run["status"]){
@@ -108,5 +111,12 @@ impl Store {
             save(c,"run",&run)?;
             Ok(reply)
         })
+    }
+
+    pub fn reply_is_active(&self, work: &Work) -> Result<bool> {
+        self.read(|c| Ok(c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM replyq WHERE reply_id=?1 AND token=?2 AND ready=1 AND expires>unixepoch())",
+            params![field(&work.run,"id")?,work.token], |row|row.get(0)
+        )?))
     }
 }

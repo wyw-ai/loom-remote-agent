@@ -1,5 +1,7 @@
 # 内部工具插件的目标与验收
 
+后续目标为 RA 直接通过 HTTP 接入多个 OIS，按 Host 自动准备工作区 Service，按 Session 选择 Workspace，并在标准安装中随装本机 OIC。以同一台 Mac 两个项目的 Shell 写入、文件读取与目录隔离验收。下述实跑记录仅覆盖先前的 MCP 版本。[HTTP 与工作区目标](oi-http-workspaces.md) · [调用契约与验收证据](../reference/oi-http-workspaces.md)
+
 **本期已在 Windows 通过双仓联合验收。** 基线为 harness `main@39de0f9` 与 OI 的 Service beta `212b970`。本期建设对接 OI 的官方内部工具插件，通过 MCP 接入 OI 发布的工具，提供与传输方式无关的工具身份。已有通用 MCP 客户端、Toolset 装配和 OI 的 Service 发布接口构成实现基础。[当前目标](../../goal-shaping/current/oi-workspace-tools/design.md) · [封板快照](../../goal-shaping/archive/oi-workspace-tools/2026-11-24-service-toolsets/design.md) · [配置与同步契约](../reference/oi-workspace-tools.md)
 
 ## 服务端操作与验证入口

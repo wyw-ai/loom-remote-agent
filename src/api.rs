@@ -36,6 +36,22 @@ fn bad(msg: impl Into<String>) -> ApiError {
 fn deny() -> ApiError {
     ApiError(StatusCode::FORBIDDEN, "permission denied".into())
 }
+fn validate_session_workspace(
+    app: &App,
+    owner: &str,
+    agent_id: Option<&str>,
+    workspace: &Value,
+) -> Result<(), ApiError> {
+    crate::catalog::validate_workspace_selector(workspace).map_err(catalog_err)?;
+    if workspace.is_null() {
+        return Ok(());
+    }
+    let agent = agent_id.ok_or_else(|| bad("selecting a Workspace requires a Session Agent"))?;
+    app.catalog
+        .tools_for_workspace(owner, false, agent, workspace)
+        .map_err(catalog_err)?;
+    Ok(())
+}
 fn catalog_err(s: String) -> ApiError {
     let v = s.to_lowercase();
     let code = if v.contains("forbidden") || v.contains("permission") || v.contains("authorized") {
@@ -245,14 +261,42 @@ async fn route(
             .catalog
             .patch_agent(o, who.admin, id, body)
             .map_err(catalog_err),
-        ("GET", ["agents", id, "tools"]) => {
-            app.catalog.tools(o, who.admin, id).map_err(catalog_err)
-        }
+        ("GET", ["agents", id, "tools"]) => match (q.get("instance"), q.get("workspace_ref")) {
+            (None, None) => app.catalog.tools(o, who.admin, id).map_err(catalog_err),
+            (Some(instance), Some(reference)) => {
+                let selection = json!({"instance":instance,"workspace_ref":reference});
+                crate::catalog::validate_workspace_selector(&selection).map_err(catalog_err)?;
+                app.catalog
+                    .tools_for_workspace(o, who.admin, id, &selection)
+                    .map_err(catalog_err)
+            }
+            _ => Err(bad("supply instance and workspace_ref together")),
+        },
+        ("GET", ["agents", id, "workspaces"]) => app
+            .catalog
+            .workspaces_for(o, who.admin, id)
+            .map_err(catalog_err),
         ("POST", ["sessions"]) => {
             if let Some(a) = body["agent_id"].as_str() {
                 app.catalog.get_agent(o, false, a).map_err(catalog_err)?;
             }
+            validate_session_workspace(app, o, body["agent_id"].as_str(), &body["workspace"])?;
             Ok(db.create_session(o, body)?)
+        }
+        ("PATCH", ["sessions", sid]) => {
+            let session = db.get(o, "session", sid)?;
+            let workspace = body
+                .get("workspace")
+                .filter(|_| body.as_object().is_some_and(|b| b.len() == 1))
+                .ok_or_else(|| bad("Session PATCH expects only workspace (selection or null)"))?;
+            validate_session_workspace(app, o, session["agent_id"].as_str(), workspace)?;
+            Ok(db.select_workspace(o, sid, workspace)?)
+        }
+        ("POST", ["sessions", sid, "control"]) => {
+            let key = key.ok_or_else(|| bad("session control requires Idempotency-Key"))?;
+            let result = db.control_session(o, sid, &body, key, app.cfg.max_rounds)?;
+            app.ready.notify_one();
+            Ok(result)
         }
         ("POST", ["events"]) => {
             if body.get("type").and_then(Value::as_str).is_some_and(|t| {
@@ -367,6 +411,14 @@ async fn route(
         }
         ("GET", ["sessions", s, "context", "items"]) => Ok(db.history(o, s)?),
         ("POST", ["sessions", s, "branches"]) => {
+            let source = db.get(o, "session", s)?;
+            let agent = body["agent_id"]
+                .as_str()
+                .or_else(|| source["agent_id"].as_str());
+            if let Some(a) = body["agent_id"].as_str() {
+                app.catalog.get_agent(o, false, a).map_err(catalog_err)?;
+            }
+            validate_session_workspace(app, o, agent, &body["workspace"])?;
             let at = body["at"]
                 .as_u64()
                 .or_else(|| body["at"].as_str()?.parse().ok())

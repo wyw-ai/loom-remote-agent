@@ -26,6 +26,7 @@ fn open_app(home: &Path, endpoint: &str) -> App {
         note_threshold: 16384,
         note_budget: 65536,
         notification_targets: Vec::new(),
+        workspace_service: None,
     };
     App {
         cfg: Arc::new(cfg),
@@ -166,4 +167,65 @@ async fn restart_after_outer_registration_runs_the_first_child_once() {
 #[tokio::test]
 async fn restart_after_first_child_registration_completes_that_child_once() {
     recover_initial_tool_registration(true).await;
+}
+
+#[test]
+fn run_tool_selection_survives_refresh_and_reopen() {
+    let home = tempfile::tempdir().unwrap();
+    let app = open_app(home.path(), "http://127.0.0.1");
+    let agent = app
+        .catalog
+        .create_agent(
+            "u",
+            false,
+            json!({"id":"a","template":"standard","model":"fixture"}),
+        )
+        .unwrap();
+    let session = app.db.create_session("u", json!({"agent_id":"a"})).unwrap();
+    let event = app
+        .db
+        .post_event("u", json!({"content":"read"}), None)
+        .unwrap();
+    let delivery = app.db.deliver("u", event["id"].as_str().unwrap(),
+        json!({"action":"start_run","target":{"session_id":session["id"]},"agent_snapshot":agent}), None).unwrap();
+    let job = app.db.claim("test-worker", 10).unwrap().unwrap();
+    let run = delivery["run_id"].as_str().unwrap();
+    app.db
+        .record_call(
+            &job,
+            "model_call",
+            json!({"reason":"progress","tool_directory":[]}),
+        )
+        .unwrap();
+    assert!(app.db.run_tool_directory("u", run).unwrap().is_none());
+    app.db
+        .record_call(
+            &job,
+            "model_call",
+            json!({"reason":"input","status":"failed","tool_directory":[{"id":"failed_provider"}]}),
+        )
+        .unwrap();
+    assert!(app.db.run_tool_directory("u", run).unwrap().is_none());
+    let first = vec![json!({"id":"office.workspace.read_file","revision":"one"})];
+    app.db
+        .record_call(
+            &job,
+            "model_call",
+            json!({"reason":"input","status":"completed","tool_directory":first}),
+        )
+        .unwrap();
+    app.db.record_call(&job, "model_call", json!({"reason":"tool_result","tool_directory":[{"id":"office.workspace.read_file","revision":"two"}]})).unwrap();
+    drop(app);
+    let reopened = open_app(home.path(), "http://127.0.0.1");
+    assert_eq!(
+        reopened.db.run_tool_directory("u", run).unwrap(),
+        Some(first)
+    );
+    assert!(
+        reopened
+            .db
+            .run_tool_directory("other", run)
+            .unwrap()
+            .is_none()
+    );
 }

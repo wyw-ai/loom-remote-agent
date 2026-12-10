@@ -111,6 +111,31 @@ pub(super) fn wire_message(message: &Value) -> Value {
     wire
 }
 
+fn request_messages(route: &ModelRoute, messages: &[Value], tools: &[Value]) -> Vec<Value> {
+    let deepseek_tools = !tools.is_empty()
+        && route
+            .model
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .starts_with("deepseek-");
+    messages
+        .iter()
+        .map(|message| {
+            let mut wire = wire_message(message);
+            // Host summaries, Session history and control markers can have no model
+            // reasoning. DeepSeek requires the string even then on tool-enabled turns.
+            // Normalize only on the wire so saved checkpoints and their hashes still replay.
+            if deepseek_tools && wire["role"] == "assistant" && wire["reasoning_content"].is_null()
+            {
+                wire["reasoning_content"] = json!("");
+            }
+            wire
+        })
+        .collect()
+}
+
 /// Convert attachment bytes already resolved under the caller's authorization.
 /// Model providers need the bytes (or a readable URL), not a HOME file path.
 pub fn image_part(mime: &str, content: &[u8]) -> Result<Value, ModelError> {
@@ -150,7 +175,7 @@ pub async fn complete_streaming(
     mut on_text: impl FnMut(&str),
 ) -> Result<ModelReply, ModelError> {
     let url = endpoint(route, route.api_key_env.is_some())?;
-    let mut payload = json!({"model": route.model, "messages": messages.iter().map(wire_message).collect::<Vec<_>>(), "stream": true, "stream_options":{"include_usage":true}});
+    let mut payload = json!({"model": route.model, "messages": request_messages(route, messages, tools), "stream": true, "stream_options":{"include_usage":true}});
     if !tools.is_empty() {
         payload["tools"] = json!(tools);
     }
@@ -334,6 +359,39 @@ pub async fn suggest(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deepseek_tool_request_replays_old_summaries_and_keeps_provider_fields() {
+        let mut route = ModelRoute {
+            model: "deepseek-flash".into(),
+            base_url: String::new(),
+            api_key_env: None,
+        };
+        let messages = [
+            json!({"role":"user","content":"question"}),
+            crate::context::summary_message("progress"),
+            json!({"role":"assistant","content":null,"reasoning_content":"opaque-provider-field","tool_calls":[{"id":"c1"}]}),
+            json!({"role":"tool","tool_call_id":"c1","content":"ok"}),
+        ];
+        let tools = [json!({"type":"function"})];
+        let wire = request_messages(&route, &messages, &tools);
+        assert_eq!(wire[1]["reasoning_content"], "");
+        assert_eq!(wire[2]["reasoning_content"], "opaque-provider-field");
+        assert!(wire[0].get("reasoning_content").is_none());
+        assert!(wire[3].get("reasoning_content").is_none());
+        assert!(wire[1].get("source").is_none());
+        assert!(
+            request_messages(&route, &messages, &[])[1]
+                .get("reasoning_content")
+                .is_none()
+        );
+        route.model = "another-model".into();
+        assert!(
+            request_messages(&route, &messages, &tools)[1]
+                .get("reasoning_content")
+                .is_none()
+        );
+        assert!(messages[1].get("reasoning_content").is_none());
+    }
     #[test]
     fn preserves_tool_pair_and_provider_continuation() {
         let message = json!({"role":"assistant","content":null,"reasoning_content":"provider replay data","tool_calls":[{"type":"function","id":"abc","function":{"name":"get","arguments":"{\"x\":2}"}}]});

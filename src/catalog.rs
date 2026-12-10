@@ -3,6 +3,7 @@ mod bundled;
 pub(crate) mod lua;
 mod mcp;
 mod oi;
+mod oi_workspace;
 mod resources;
 mod store;
 mod workbench;
@@ -25,6 +26,7 @@ pub struct ToolScope<'a> {
     pub directory: &'a Value,
 }
 pub use lua::evaluate_dispatch_rule;
+pub use oi_workspace::validate_workspace_selector;
 #[derive(Clone)]
 pub struct Catalog {
     home: Arc<PathBuf>,
@@ -293,7 +295,13 @@ impl Catalog {
                 schema(s, config)?;
             }
         }
-        self.selected_tools(a).map(|_| ())
+        self.selected_tools(a)?;
+        let default_workspace = &a["default_workspace"];
+        if !default_workspace.is_null() {
+            validate_workspace_selector(default_workspace)?;
+            self.workspace_directory(a, default_workspace)?;
+        }
+        Ok(())
     }
     fn package_for(&self, i: &Value) -> R<Value> {
         self.get(
@@ -301,7 +309,7 @@ impl Catalog {
             &format!("{}/{}", string(i, "package")?, string(i, "version")?),
         )
     }
-    fn available(&self, a: &Value) -> R<(ToolDefinitions, Toolsets)> {
+    fn available(&self, a: &Value, include_oi: bool) -> R<(ToolDefinitions, Toolsets)> {
         let mut tools = BTreeMap::new();
         let mut sets = BTreeMap::new();
         let grants = &a["grants"];
@@ -322,6 +330,9 @@ impl Catalog {
             sets.insert(set.to_owned(), members);
         }
         for src in self.all("tool")? {
+            if !include_oi && src["source"] == "oi" {
+                continue;
+            }
             let name = string(&src, "id")?;
             let own_plugin = src["source"] == "plugin"
                 && src["instance"]
@@ -365,6 +376,9 @@ impl Catalog {
             tools.insert(name.into(), d);
         }
         for set in self.all("toolset")? {
+            if !include_oi && set["source"] == "oi" {
+                continue;
+            }
             if self.source_enabled(&set)? {
                 sets.insert(
                     string(&set, "id")?.into(),
@@ -382,7 +396,10 @@ impl Catalog {
         self.selected_tools(&a)
     }
     fn selected_tools(&self, a: &Value) -> R<Value> {
-        let (mut tools, sets) = self.available(a)?;
+        self.workspace_directory(a, &Value::Null)
+    }
+    fn selected_members(&self, a: &Value, include_oi: bool) -> R<Vec<Value>> {
+        let (mut tools, sets) = self.available(a, include_oi)?;
         let mut chosen = BTreeSet::new();
         for b in array(&a["tools"]) {
             if let Some(t) = b["tool"].as_str().or(b.as_str()) {
@@ -394,12 +411,10 @@ impl Catalog {
                 chosen.extend(m.iter().cloned());
             }
         }
-        let selected: Vec<_> = chosen
+        Ok(chosen
             .into_iter()
             .filter_map(|n| tools.remove(&n))
-            .collect();
-        oi::check_names(&selected)?;
-        Ok(json!(selected))
+            .collect())
     }
     pub fn authorize(
         &self,
@@ -417,11 +432,15 @@ impl Catalog {
             None
         }
         .ok_or("forbidden: tool absent from model snapshot")?;
-        let now = self.tools(owner, admin, agent_id)?;
+        let now = if old["source"] == "oi" {
+            self.tools_for_workspace(owner, admin, agent_id, &old["binding"]["workspace"])?
+        } else {
+            self.tools_with_pinned_oi(owner, admin, agent_id, &[])?
+        };
         let curr = array(&now)
             .find(|t| t["id"] == name)
             .ok_or("forbidden: tool binding revoked")?;
-        if curr["revision"] != old["revision"]
+        if (curr["revision"] != old["revision"] && !self.oi_presentation_upgrade(old, curr)?)
             || curr["settings_revision"] != old["settings_revision"]
             || curr["agent_config_revision"] != old["agent_config_revision"]
         {

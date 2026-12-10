@@ -6,6 +6,7 @@
 
 | 读者要解决的问题 | 从哪里开始 |
 | --- | --- |
+| Workspace 的 11 个工具怎样命名和装配？普通 OI Service 怎样搜索、经 Code Mode 调用？ | [当前目标与 Mac 双项目验收](goals/oi-http-workspaces.md) · [配置、模型名与搜索接口](reference/oi-http-workspaces.md#tool-exposure) · [原生 HTTP 接入目标](reference/oi-http-workspaces.md) |
 | 完整 WebUI 覆盖哪些管理操作？如何核对界面、聊天和真实运行操作的是同一份资源？ | [WebUI 封板目标与验收](goals/webui.md) · [目标归档](../goal-shaping/archive/webui/2026-11-24-product-scope/design.md)。[工作台入口与运行说明](../../README.md#浏览器工作台)。 |
 | 如何通过内部工具插件自动发现 OI Service，再通过 API 或 Agent spec 绑定相应 Toolset？ | [封板目标与验收](goals/oi-workspace-tools.md) · [配置、工具命名与同步](reference/oi-workspace-tools.md) · [目标归档](../goal-shaping/archive/oi-workspace-tools/2026-11-24-service-toolsets/design.md)。[浏览器与双仓联验](../../tests/oi_workspace_e2e.py)。 |
 | 如何编写 Agent spec、添加独立 Tool，或配置同一插件实例的多个连接？ | [HOME 资源规范](reference/home.md)和[配置生效与恢复的验收](goals/v1.md#home-acceptance) |

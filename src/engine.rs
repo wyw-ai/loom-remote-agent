@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 mod compaction;
+mod discovery;
+mod model_request;
 #[cfg(test)]
 mod recovery_tests;
 mod tools;
@@ -20,7 +22,10 @@ fn tool_images(result: &mut Value) -> Vec<Value> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let mut images = Vec::new();
     if let Some(blocks) = result["content"].as_array_mut() {
-        for block in blocks.iter_mut().filter(|b| b["type"] == "image") {
+        for block in blocks
+            .iter_mut()
+            .filter(|b| b["type"] == "image" && b.get("attached").is_none())
+        {
             let part = block["data"]
                 .as_str()
                 .and_then(|data| STANDARD.decode(data).ok())
@@ -89,35 +94,146 @@ pub fn chat_history(v: &Value) -> Vec<Value> {
 }
 
 fn stored_history(v: &Value) -> Vec<Value> {
-    objects(v)
-        .into_iter()
-        .filter_map(|m| {
-            let role = m["role"].as_str()?;
-            if !matches!(role, "user" | "assistant" | "tool") {
-                return None;
+    let mut history = Vec::new();
+    for m in objects(v) {
+        if m["role"] == "control" {
+            if let Some(pair) = control_messages(&m["event"], false) {
+                history.extend(pair);
             }
-            let content = if m["content"].is_string() || m["content"].is_array() {
-                m["content"].clone()
+            continue;
+        }
+        let Some(role) = m["role"].as_str() else {
+            continue;
+        };
+        if !matches!(role, "user" | "assistant" | "tool") {
+            continue;
+        }
+        let content = if m["content"].is_string() || m["content"].is_array() {
+            m["content"].clone()
+        } else {
+            json!(m["content"].to_string())
+        };
+        // A historic tool receipt can outlive the ModelCall that issued it.
+        // Render it as source material unless the provider-native pair is present.
+        let mut message = if role == "tool" {
+            if m["content"]["content"]
+                .as_array()
+                .is_some_and(|bs| bs.iter().any(|b| b["type"] == "image"))
+            {
+                json!({"role":"user","source":"tool_evidence","content":m["content"].to_string()})
             } else {
-                json!(m["content"].to_string())
-            };
-            // A historic tool receipt can outlive the ModelCall that issued it.
-            // Render it as source material unless the provider-native pair is present.
-            let mut message = if role == "tool" {
-                if m["content"]["content"].as_array().is_some_and(|bs|bs.iter().any(|b|b["type"]=="image")) {
-                    json!({"role":"user","source":"tool_evidence","content":m["content"].to_string()})
-                } else {
-                    json!({"role":"user","content":format!("Stored tool result: {content}")})
+                json!({"role":"user","content":format!("Stored tool result: {content}")})
+            }
+        } else {
+            json!({"role":role,"content":content})
+        };
+        if let Some(event) = m.get("event_id") {
+            message["source_event_id"] = event.clone();
+        }
+        history.push(message);
+    }
+    history
+}
+
+/// A host control is evidence of an action already taken, never a callable model tool.
+fn control_messages(event: &Value, protect: bool) -> Option<[Value; 2]> {
+    if event["source"] != "loom" || event["type"] != "run.control" {
+        return None;
+    }
+    let action = event["action"].as_str()?;
+    let outcome = match action {
+        "continue" => {
+            "The host has already started this turn. Continue the original task using the conversation, recorded results and existing authorizations. session_control is a record of a button press; do not call it. Use a listed tool if work remains, or answer directly."
+        }
+        "stop" => {
+            "The host has already stopped that Run. Previously issued external operations may have taken effect. This receipt records a button press; do not repeat it."
+        }
+        _ => return None,
+    };
+    let id = event["id"].as_str()?;
+    let mut arguments = json!({"action":action});
+    if let Some(reason) = event["reason"].as_str() {
+        arguments["reason"] = json!(reason);
+    }
+    Some([
+        json!({"role":"assistant","content":null,"reasoning_content":"","source_event_id":id,
+            "context_protected":protect,"tool_calls":[{"id":id,"type":"function",
+            "function":{"name":"session_control","arguments":arguments.to_string()}}]}),
+        json!({"role":"tool","tool_call_id":id,"source_event_id":id,"context_protected":protect,
+            "content":json!({"run_id":event["run_id"],"action":action,"outcome":outcome}).to_string()}),
+    ])
+}
+
+fn run_history(
+    app: &App,
+    owner: &str,
+    run: &Value,
+    mut base: Vec<Value>,
+) -> Result<(Vec<Value>, Vec<Value>)> {
+    if run["input"]["type"] != "run.control" || run["input"]["source"] != "loom" {
+        return Ok((vec![], stored_history(&Value::Array(base))));
+    }
+    // A Run failure stored for display is not something the assistant told the user.
+    base.retain(|m| m["role"] != "assistant" || m["status"] != "failed");
+    let checkpoint = &run["continuation_checkpoint"];
+    let Some(call_id) = checkpoint["model_call_id"].as_str() else {
+        return Ok((vec![], stored_history(&Value::Array(base))));
+    };
+    // Custom selectors receive the canonical Session history exactly once; e.g.
+    // a selector may append instructions or redact everything except the latest item.
+    let agent = app
+        .catalog
+        .get_agent(owner, false, s(run, "agent_id")?)
+        .map_err(anyhow::Error::msg)?;
+    if agent["context_plugin"].is_string() {
+        return Ok((vec![], stored_history(&Value::Array(base))));
+    }
+    let frozen = app.db.get(owner, "model_call", call_id)?;
+    let mut history = objects(&frozen["messages"]);
+    history.retain(|m| m["role"] != "system" && m["source"] != "goal");
+    for message in &mut history {
+        message.as_object_mut().unwrap().remove("context_protected");
+        if message["source"] != "tool_evidence" && message["content"].is_array() {
+            let refs = message["source_attachments"].clone();
+            for (index, part) in message["content"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .enumerate()
+            {
+                if part["type"] == "image_url" {
+                    let Some(id) = refs[index.to_string()].as_str() else {
+                        // Legacy provider evidence lacks the original attachment ID.
+                        // Rebuild from the Session so the current owner's access is checked.
+                        return Ok((vec![], stored_history(&Value::Array(base))));
+                    };
+                    *part = json!({"type":"attachment","attachment_id":id});
                 }
-            } else {
-                json!({"role":role,"content":content})
-            };
-            if let Some(event) = m.get("event_id") {
-                message["source_event_id"] = event.clone();
             }
-            Some(message)
+            crate::attachments::resolve(&app.cfg.home, owner, std::slice::from_mut(message))?;
+        }
+    }
+    let prior_run = &checkpoint["run_id"];
+    let inputs = objects(&checkpoint["input_ids"]);
+    let extras = base
+        .into_iter()
+        .skip_while(|m| &m["run_id"] != prior_run)
+        .filter(|m| {
+            if &m["run_id"] != prior_run {
+                return true;
+            }
+            match m["role"].as_str() {
+                // Previously queued input, e.g. a message received during inference,
+                // and the host Stop marker may not be in the frozen request yet.
+                Some("user" | "control") => !inputs.contains(&m["event_id"]),
+                Some("assistant") => m["status"] == "progress",
+                _ => false,
+            }
         })
-        .collect()
+        .collect();
+    let mut fresh = objects(&checkpoint["tail"]);
+    fresh.extend(stored_history(&Value::Array(extras)));
+    Ok((history, fresh))
 }
 fn externalize(app: &App, call: &Value, part: usize, text: &str) -> Result<Value> {
     let description = format!(
@@ -237,18 +353,33 @@ fn schemas(catalog: &[Value], goal: bool) -> Vec<Value> {
     for tool in catalog {
         if tool["direct"] == true {
             if let Some(id) = tool["id"].as_str() {
+                let name = tools::model_name(tool, id);
                 tools.push(function(
-                    &tools::model_name(tool, id),
+                    &name,
                     tool["description"].as_str().unwrap_or(""),
                     tool["input_schema"].clone(),
                 ));
+                if tool["source"] != "oi" {
+                    members.push(json!({"id":id,"native":name}));
+                }
             }
-        } else {
+        } else if tool["source"] != "oi" {
             members.push(json!({"id":tool["id"],"description":tool["description"],"parameters":tool["input_schema"]}));
         }
     }
-    if !members.is_empty() {
-        tools.push(function("code_exec",&format!("Run a Lua program. Use return tools.call('id', {{key=value}}), or return tools.parallel({{{{id='tool',args={{}}}}}}). Return values become the tool result. Available operations: {}",json!(members)),
+    let has_oi = discovery::available(catalog);
+    if has_oi {
+        tools.push(discovery::schema());
+    }
+    if !catalog.is_empty() {
+        let mut description = "Run a Lua program. Use return tools.call('name', {key=value}), or return tools.parallel({{id='name',args={}}}). Use the tool ID or its function name with the same parameters. Exact IDs take precedence. Return values become the tool result.".to_owned();
+        if has_oi {
+            description.push_str(" Use search_tools to discover additional OI Service operations and their signatures.");
+        }
+        if !members.is_empty() {
+            description.push_str(&format!(" Available operations: {}", json!(members)));
+        }
+        tools.push(function("code_exec",&description,
             json!({"type":"object","properties":{"code":{"type":"string"}},"required":["code"],"additionalProperties":false})));
     }
     if goal {
@@ -288,16 +419,48 @@ fn select_context(
     {
         bail!("unsupported role from context plugin")
     }
-    Ok(messages.clone())
+    // A selector may keep only the last item. Host control records are an
+    // indivisible assistant/tool pair on the provider wire.
+    let pairs: std::collections::HashMap<_, _> = history
+        .windows(2)
+        .filter_map(|pair| {
+            let id = pair[0]["source_event_id"].as_str()?;
+            (pair[0]["tool_calls"][0]["function"]["name"] == "session_control"
+                && pair[1]["role"] == "tool"
+                && pair[1]["tool_call_id"] == id)
+                .then_some((id, pair))
+        })
+        .collect();
+    if pairs.is_empty() {
+        return Ok(messages.clone());
+    }
+    let mut restored = Vec::with_capacity(messages.len());
+    let mut seen = std::collections::HashSet::new();
+    for message in messages {
+        if let Some(id) = message["tool_call_id"]
+            .as_str()
+            .or_else(|| message["tool_calls"][0]["id"].as_str())
+            && let Some(pair) = pairs.get(id)
+        {
+            if seen.insert(id) {
+                restored.extend_from_slice(pair);
+            }
+        } else {
+            restored.push(message.clone());
+        }
+    }
+    Ok(restored)
 }
 fn sections_for(
     app: &App,
     owner: &str,
     agent_id: &str,
     directory: &[Value],
+    workspace: &Value,
 ) -> Result<Vec<String>> {
     let mut sections = directory
         .iter()
+        .filter(|t| t["source"] != "oi" || t["direct"] == true)
         .filter_map(|t| t["section"].as_str().map(str::to_owned))
         .collect::<Vec<_>>();
     sections.extend(
@@ -307,6 +470,11 @@ fn sections_for(
             .iter()
             .filter_map(|section| section["text"].as_str().map(str::to_owned)),
     );
+    if let Some(section) = discovery::workspace_hint(directory) {
+        sections.push(section);
+    } else if let Some(reference) = workspace["workspace_ref"].as_str() {
+        sections.push(format!("Selected workspace {} is unavailable for this Run. Conversation can continue; workspace operations cannot be executed.", json!(reference)));
+    }
     Ok(sections)
 }
 pub fn preview(app: &App, owner: &str, sid: &str, agent_id: &str) -> Result<Value> {
@@ -314,11 +482,12 @@ pub fn preview(app: &App, owner: &str, sid: &str, agent_id: &str) -> Result<Valu
         .catalog
         .get_agent(owner, false, agent_id)
         .map_err(anyhow::Error::msg)?;
-    let directory = objects(
-        &app.catalog
-            .tools(owner, false, agent_id)
-            .map_err(anyhow::Error::msg)?,
-    );
+    let session = app.db.get(owner, "session", sid)?;
+    let (directory, diagnostic) = app
+        .catalog
+        .run_tools(owner, false, agent_id, &session["workspace"])
+        .map_err(anyhow::Error::msg)?;
+    let directory = objects(&directory);
     let conversation = select_context(
         app,
         owner,
@@ -326,10 +495,12 @@ pub fn preview(app: &App, owner: &str, sid: &str, agent_id: &str) -> Result<Valu
         chat_history(&app.db.history(owner, sid)?),
         None,
     )?;
-    let sections = sections_for(app, owner, agent_id, &directory)?;
-    Ok(
-        json!({"messages":context::build_messages(agent["system_prompt"].as_str().unwrap_or(crate::store::DEFAULT_SYSTEM_PROMPT),&sections,&conversation,None,false),"tools":schemas(&directory,false)}),
-    )
+    let sections = sections_for(app, owner, agent_id, &directory, &session["workspace"])?;
+    let mut preview = json!({"messages":context::build_messages(agent["system_prompt"].as_str().unwrap_or(crate::store::DEFAULT_SYSTEM_PROMPT),&sections,&conversation,None,false),"tools":schemas(&directory,false)});
+    if let Some(reason) = diagnostic {
+        preview["workspace_diagnostic"] = json!(reason);
+    }
+    Ok(preview)
 }
 
 async fn step(app: &App, w: &Work) -> Result<()> {
@@ -397,10 +568,16 @@ async fn step(app: &App, w: &Work) -> Result<()> {
         app.db.finish(w, "waiting", json!({"progress_message":"正在等待已发起的工具返回结果。收到回执后会用最后一轮汇报进展和卡点。"}))?;
         return Ok(());
     }
-    let directory = app
-        .catalog
-        .tools(owner, false, agent_id)
-        .map_err(anyhow::Error::msg)?;
+    let (directory, workspace_diagnostic) = match app.db.run_tool_directory(owner, rid)? {
+        Some(pinned) => app
+            .catalog
+            .tools_with_pinned_oi(owner, false, agent_id, &pinned)
+            .map(|directory| (directory, None)),
+        None => app
+            .catalog
+            .run_tools(owner, false, agent_id, &run["workspace"]),
+    }
+    .map_err(anyhow::Error::msg)?;
     let mut directory = objects(&directory);
     let schema = if progress || final_round {
         vec![]
@@ -417,7 +594,7 @@ async fn step(app: &App, w: &Work) -> Result<()> {
         }
         base.push(item);
     }
-    let mut conversation = stored_history(&Value::Array(base));
+    let (frozen, mut conversation) = run_history(app, owner, run, base)?;
     let inputs = objects(&run["inputs"]);
     let trigger = app
         .catalog
@@ -434,7 +611,11 @@ async fn step(app: &App, w: &Work) -> Result<()> {
         return Ok(());
     }
     if let Some(initial) = inputs.first() {
-        conversation.push(input_message(initial));
+        if let Some(pair) = control_messages(initial, true) {
+            conversation.extend(pair);
+        } else {
+            conversation.push(input_message(initial));
+        }
     }
     // A progress request can be answered while the original provider tool pair is still open.
     // Only the temporary input is projected; the resumable transcript keeps its native pair.
@@ -498,7 +679,7 @@ async fn step(app: &App, w: &Work) -> Result<()> {
             .as_str()
             .unwrap_or(crate::store::DEFAULT_SYSTEM_PROMPT)
     };
-    let mut sections = sections_for(app, owner, agent_id, &directory)?;
+    let mut sections = sections_for(app, owner, agent_id, &directory, &run["workspace"])?;
     if progress {
         let mut current = Vec::new();
         for id in objects(&run["waiting_for"]) {
@@ -533,6 +714,8 @@ async fn step(app: &App, w: &Work) -> Result<()> {
     );
     crate::attachments::resolve(&app.cfg.home, owner, &mut messages)?;
     messages = project_tool_images(messages);
+    let insert = usize::from(messages.first().is_some_and(|m| m["role"] == "system"));
+    messages.splice(insert..insert, frozen);
     let names = routes(app, agent);
     if names.is_empty() {
         bail!("no available model configured for this agent")
@@ -597,10 +780,13 @@ async fn step(app: &App, w: &Work) -> Result<()> {
             let used_bytes = view
                 .as_ref()
                 .map_or(before_bytes, |v| context::input_bytes(&v.messages));
-            let req = json!({"call_key":key,"model":name,"provider_model":provider.model,"reason":reason,"messages":effective,
+            let mut req = json!({"call_key":key,"model":name,"provider_model":provider.model,"reason":reason,"messages":effective,
                 "ctx_snapshot":{"limit_bytes":limit,"used_bytes":used_bytes,"before_bytes":(!covered.is_empty()).then_some(before_bytes)},
                 "compressed_ranges":covered,"compressed_events":covered_events,"compaction_call_ids":checkpoint_ids,
                 "compaction_revision":view.as_ref().map(|v| &v.revision),"tools":schema,"tool_directory":offered_directory,"goal_policy":policy,"status":"pending"});
+            if let Some(reason) = &workspace_diagnostic {
+                req["workspace_diagnostic"] = json!(reason);
+            }
             app.db.record_call(w, "model_call", req)?
         };
         if call["status"] == "completed" {
@@ -613,29 +799,7 @@ async fn step(app: &App, w: &Work) -> Result<()> {
             continue;
         }
         let cid = s(&call, "id")?;
-        let mut stream = app.db.start_text_stream(w, cid)?;
-        let mut stream_error = None;
-        let response = context::complete_streaming(
-            &app.http,
-            &provider.route(),
-            &objects(&call["messages"]),
-            &objects(&call["tools"]),
-            None,
-            |text| {
-                if stream_error.is_none() {
-                    stream_error = stream.push(text).err();
-                }
-            },
-        )
-        .await;
-        if let Some(error) = stream_error {
-            stream.finish(false)?;
-            return Err(error.into());
-        }
-        let valid_response = response
-            .as_ref()
-            .is_ok_and(|reply| matches!(reply.finish_reason.as_str(), "stop" | "tool_calls"));
-        stream.finish(valid_response)?;
+        let response = model_request::complete(app, w, cid, &call, &provider.route()).await?;
         match response {
             Ok(reply) if matches!(reply.finish_reason.as_str(), "stop" | "tool_calls") => {
                 app.db.update_call(w,"model_call",cid,json!({"status":"completed","message":reply.message,"finish_reason":reply.finish_reason,"usage":reply.usage,"timing":reply.timing}))?;

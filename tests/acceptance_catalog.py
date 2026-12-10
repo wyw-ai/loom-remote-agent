@@ -1420,7 +1420,7 @@ class CatalogAcceptance(unittest.TestCase):
         ):
             self.assertIn(marker, actual)
 
-    def test_09_direct_member_has_one_entry_and_can_be_retained(self):
+    def test_09_direct_member_supports_native_and_program_calls_with_one_grant(self):
         self.admin(
             "POST",
             "plugins/direct/versions",
@@ -1454,15 +1454,33 @@ class CatalogAcceptance(unittest.TestCase):
             [(directory[0]["id"], directory[0]["revision"])],
         )
         sid = self.session("direct-agent")
-        _, calls = self.run_tools(sid, [("direct_drecord", {})])
-        self.assertTrue(
-            any(
-                c.get("result") == "dispatched" and c["entry"] == "direct"
-                for c in calls
-            )
+        run, calls = self.run_tools(
+            sid, [
+                ("direct_drecord", {}),
+                "return tools.call('direct.record', {})",
+            ],
         )
-        _, calls = self.run_tools(sid, ["return tools.call('direct.record',{})"])
-        self.assertFalse(any(c.get("result") == "dispatched" for c in calls))
+        model_calls = self.api("GET", f"runs/{run['id']}/model-calls")
+        self.assertCountEqual(
+            [t["function"]["name"] for t in model_calls[0]["tools"]],
+            ["direct_drecord", "code_exec"],
+        )
+        native, outer, child = calls
+        self.assertEqual((native["entry"], native["tool_id"]), ("direct", "direct.record"))
+        self.assertEqual((outer["entry"], outer["tool_id"]), ("code", "code_exec"))
+        self.assertEqual((child["entry"], child["tool_id"]), ("program", "direct.record"))
+        self.assertEqual(child["parent_id"], outer["id"])
+        for call in calls:
+            self.assertEqual(call["result"], "dispatched")
+
+        def revoke_before_dispatch(_):
+            self.admin("PATCH", "agents/direct-agent", {"grants": {"tools": []}})
+            return "return tools.call('direct_drecord', {})"
+
+        _, denied = self.run_tools(sid, [revoke_before_dispatch])
+        rejected = next(c for c in denied if c["entry"] == "program")
+        self.assertEqual((rejected["tool_id"], rejected["status"]), ("direct.record", "failed"))
+        self.assertFalse(any(c.get("result") == "dispatched" for c in denied))
 
     def test_10_bundled_policies_can_be_disabled(self):
         self.agent("officialtest")

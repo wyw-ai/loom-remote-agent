@@ -42,6 +42,10 @@
           </div>
           <button id="create-agent" class="text-button" type="button" hidden>创建标准 Agent</button>
         </div>
+        <div class="agent-picker" id="workspace-picker" hidden>
+          <label class="section-label" for="workspace-select">会话工作区</label>
+          <div class="select-wrap"><select id="workspace-select" title="选择从下一次运行生效的工作区"></select></div>
+        </div>
         <nav class="history" aria-labelledby="history-label">
           <h2 id="history-label" class="section-label">最近会话</h2>
           <ul id="session-list"></ul>
@@ -103,9 +107,9 @@
               <button class="compose-tool" type="button" id="goal-toggle" aria-pressed="false" title="以本条消息作为目标启动">目标</button>
               <button class="compose-tool" type="button" id="suggest-next" title="根据上一条回复生成可编辑草稿" hidden>推荐</button>
             </div>
-            <span id="send-hint"><kbd>Enter</kbd> 发送<span class="hint-divider" aria-hidden="true">·</span><kbd>Shift + Enter</kbd> 换行</span>
+            <span id="send-hint"><span id="run-hint" hidden>无需输入消息</span><span id="send-keys" hidden><kbd>Enter</kbd> 发送<span class="hint-divider" aria-hidden="true">·</span><kbd>Shift + Enter</kbd> 换行</span></span>
             <button id="send" type="submit" aria-label="发送消息" title="发送消息" disabled>
-              <span class="icon icon-up" aria-hidden="true"></span>
+              <span class="icon icon-up" aria-hidden="true"></span><span id="send-label"></span>
             </button>
           </div>
         </form>

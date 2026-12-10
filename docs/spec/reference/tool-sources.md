@@ -11,7 +11,7 @@ MCP 连接、HOME 独立 Lua 工具和插件自带 Lua 工具通过同一注册�
 | HOME 独立 Lua 工具 | 工具管理插件装载 `tools/<local-id>/tool.yaml` 及其同目录处理函数。`home` 是保留的来源命名空间，例如 `home.check_release_tag`。 | 工具定义、处理函数及其共同的代码修订。 |
 | 插件自带 Lua 工具 | 插件入口登记工具，身份包含插件实例和本地名，例如 `release-tools.report`。包的多个实例可以分别装配。 | 所属实例、包版本、处理函数及实例配置修订。 |
 | MCP 工具 | MCP 插件按连接发现并转换。身份包含插件实例、连接和区分大小写的远端原名，例如 `mcp.ci.get_report`。 | 来源内部身份、连接修订、实例配置版本、远端原名和发现时的签名。 |
-| OI Service 成员 | 官方内部工具插件按实例、Service 和成员定位，例如 `oi-office.workbench.capture_a`。模型直接调用 `capture_a`。 | Service 成员的生效绑定、对应远端签名和当次实际传输，本期为 MCP。[OI 同步与命名契约](oi-workspace-tools.md) |
+| OI Service 成员 | 逻辑 ID 由实例、Service 和发布成员定位，例如 `oi-office.workbench.capture_a`。普通 Service 用 `search_tools` 发现 `workbench_capture_a`，再由 Lua 调用。选中 Workspace 的标准成员以 Host 为前缀，原生调用和 Lua 均可用。 | 固定来源、签名及调用时的远端绑定。当前传输为 MCP。[OI 工具命名与装配](oi-http-workspaces.md#tool-exposure) |
 
 宿主保存标识的原始分量，可读 ID 的编码须能区分分量内的点号等分隔符。不同服务都叫 `search` 时，注册表可按各自的实例和连接定位。MCP 的展示标题变化不改变工具身份，远端原名变化则撤下旧名并登记新名。删除并以同名重建连接产生新的来源身份，历史调用仍指向原来源。模型供应商限制函数名时，ModelCall 保存可逆的名称映射。[MCP 工具命名](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#tool-names)
 
@@ -71,7 +71,7 @@ Agent 只绑定这个集合时，两项默认工具都可以在 Code Mode 中发
 
 - **装配。** 先装载来源，再解析 Toolset 成员和 Agent 绑定。明确不存在的成员或引用拼写错误使候选配置应用失败。已配置的连接仍在首次发现时，标记相关引用待解析。两种情况都保留已有生效修订。已生效集合中的远端成员后来失联或消失时，保留该成员引用和原因，让其他获准成员继续可用。[混合工具集验收](../goals/v1.md#mixed-toolset-acceptance)
 - **可见性。** 展开已开启的集合和单项绑定，按 Tool ID 去重，再与当前身份、授权、来源健康及启用状态取交集。显式成员表只吸收部署者选定的工具。候选绑定方式 `on_demand` 将临时开启记录在对应 Run 上。开启或集合修订的变化随下一次模型调用刷新，共用 section 遵循集合的开启和可见范围。[按需开启](../../goal-shaping/archive/loom-agent/2026-11-23-initial/tools.md#on-demand-tools)
-- **调用入口。** 默认 `code` 工具通过 Code Mode 发现与调用，显式 `direct` 工具只暴露给模型原生工具接口。两者使用相同的 ToolCall 授权与派发规则。ModelCall 固定实际目录、签名、名称映射和绑定版本。派发前复核该快照、当前权限与所需批准，校验参数并持久登记派发意图。已撤权或已知远端签名变化时返回原绑定失效，后续推理再读取新版本。Loom 可固定已发现的契约与远端身份，远端代码版本由服务方控制。
+- **调用入口。** 所有获准的业务工具均可在 Lua 中按完整 Tool ID 调用。`direct` 工具另外提供模型原生入口，其原生函数名也可用于 Lua 的 `tools.call` 和 `tools.parallel`。Code Mode 目录用 `id` 标识逻辑工具，用 `native` 标识其原生函数名。若原生名恰好等于另一成员的逻辑 Tool ID，Lua 优先按逻辑 Tool ID 解析，可用目标工具的完整 ID 消除歧义。模型原生调用在 ToolCall 上记录 `entry: direct`，Lua 子调用记录 `entry: program` 及父调用 ID。两条路径共用授权与派发规则。ModelCall 固定实际目录、签名、名称映射和绑定版本。派发前复核该快照、当前权限与所需批准，校验参数并持久登记派发意图。已撤权或已知远端签名变化时返回原绑定失效，后续推理再读取新版本。Loom 可固定已发现的契约与远端身份，远端代码版本由服务方控制。
 - **可查性。** 面向 Agent 的目录仅显示当前可用的工具。获准的配置诊断可进一步说明来源、绑定路径、可见入口、修订和不可用原因。ToolCall 记录实际调用者、可选父调用、来源绑定、参数、状态和回执。[目录与操作契约](contracts.md)
 
 ## 等待、撤回与跨 worker 恢复

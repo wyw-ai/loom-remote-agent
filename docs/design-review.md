@@ -51,7 +51,7 @@
 | ModelCall、ToolCall、外部回执 | ModelCall 关联一次推理决定、当轮实际输入、模型尝试和结果。每个 ToolCall 有自己的身份。Code Mode 外层调用和内部子调用分别记录。工具返回受理回执时，把作业号等依据归到原调用。最终回执满足该 Run 的等待后才继续。 |
 | 上下文、分支、压缩、附件 | 每轮 message list 由获准使用的 Event、图片、工具结果等材料按序组装。子 Session 从指定切点引用已冻结的历史前缀，后续独立交办。原 Run 保留在途调用与等待。压缩产物记录覆盖范围及来源，各次 ModelCall 留下实际采用的版本。 |
 | Note | 属于一个 Session 的文本材料，保存简介、创建时间和正文。宿主接纳大文本工具结果时为原 ToolCall 的内容块保存一份 Note，相关事件、会话历史条目和结果详情共用同一引用。Agent 也可主动记下需要回读的文字。[Note 契约](spec/reference/contracts.md#notes) |
-| Tool、Toolset、Skill、Section | Tool 有参数与结果，Toolset 组织工具及其共用说明。默认工具经 Code Mode 调用，显式直接调用的工具通过模型原生入口执行。Skill 可先提供简介，再按需读取正文。Section 由贡献方注册、刷新或撤出，与 Agent 基础指令共同形成当轮生效的 system prompt。 |
+| Tool、Toolset、Skill、Section | Tool 有参数与结果，Toolset 组织工具及其共用说明。业务工具经 Code Mode 调用。显式标记 `direct` 的工具还可通过模型原生入口执行。Skill 可先提供简介，再按需读取正文。Section 由贡献方注册、刷新或撤出，与 Agent 基础指令共同形成当轮生效的 system prompt。 |
 | Plugin、Settings、ctx | Rust 宿主通过 PluginProvider 加载扩展，首个实现为 LuaPluginProvider。插件可管理自己的资源，MCP 连接属于 MCP 插件。Settings 是插件声明的配置，ctx 是宿主在一次调用时提供的身份、作用范围和生效配置。插件包安装、在目标范围启用、某个 Run 能看见哪些工具，是可分别核对的状态。 |
 
 领域对象与 REST 资源可以有不同的粒度。例如，输入框推荐只读采样用户有权查看的会话材料。用户采纳后可以改写，只有实际发送才产生 EventDelivery。一次模型调用的输入可供授权查询，调用方无需为每份 message list 单独创建资源。[首版行为与验收](spec/goals/v1.md) · [接口与插件契约](spec/reference/contracts.md)
@@ -160,7 +160,7 @@ Agent 定义、Run 状态机、存储、权限、模型执行器、工具分派�
 
 ## 官方工具与 Code Mode 脚本接口
 
-以下是按面向谁、由谁实现整理的清单。业务工具默认进入 Code Mode。显式标为 `direct` 的工具只出现在本轮模型原生入口。Agent 绑定、当前授权和实际版本共同决定某轮能用什么。
+以下是按面向谁、由谁实现整理的清单。业务工具默认进入 Code Mode。显式标为 `direct` 的工具还提供模型原生入口。Agent 绑定、当前授权和实际版本共同决定某轮能用什么。
 
 | 暴露位置或所有者 | 工具或接口 | 实际作用 |
 | --- | --- | --- |

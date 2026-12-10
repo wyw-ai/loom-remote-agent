@@ -88,7 +88,7 @@
 [data-section="host"] .desk-glyph::after { bottom: 1px; }
 .agent-picker { margin-top: 18px; padding: 15px 1px 0; border-top: 1px solid var(--rail-edge); }
 .agent-picker .section-label { display: block; }
-#agent-select { border-color: var(--rail-edge); background: #21353c; color: var(--rail-text); font-size: 12px; }
+#agent-select, #workspace-select { border-color: var(--rail-edge); background: #21353c; color: var(--rail-text); font-size: 12px; }
 .select-wrap::after { border-color: var(--rail-muted); }
 #create-agent { color: #b0dfd2; }
 .history { margin-top: 16px; min-height: 0; overflow: visible; }

@@ -17,6 +17,10 @@ pub(super) fn event_content(event: &Value) -> Value {
     Value::Null
 }
 fn input_item(event: &Value, delivery: &str, run: Option<&str>) -> Value {
+    if event["source"] == "loom" && event["type"] == "run.control" {
+        return json!({"role":"control","action":event["action"],"reason":event["reason"],
+            "event_id":event["id"],"event":event,"delivery_id":delivery,"run_id":run});
+    }
     json!({"role":"user","content":event_content(event),"event_id":event["id"],"event":event,
         "delivery_id":delivery,"run_id":run})
 }
@@ -55,6 +59,83 @@ impl Store {
     ) -> Result<Value> {
         self.tx(|c| deliver_in(c, owner, event_id, body, key))
     }
+
+    pub fn control_session(
+        &self,
+        owner: &str,
+        sid: &str,
+        request: &Value,
+        key: &str,
+        max_rounds: Option<u64>,
+    ) -> Result<Value> {
+        self.tx(|c| {
+            let op = format!("session-control:{sid}");
+            if let Some(response) = replay(c, owner, &op, Some(key), request)? {
+                return Ok(serde_json::from_str(&response)?);
+            }
+            let session = load(c, owner, "session", sid)?;
+            let action = field(request, "action")?;
+            let mut delivery_body = json!({"target":{"session_id":sid}});
+            let (rid, apply, delivery_action) = match action {
+                "continue" => {
+                    // Project only the continuation contract. A long Run can have a large transcript.
+                    let previous = fetch_many(c,
+                        "SELECT json_object('id',id,'status',doc->>'status','goal',doc->'goal',
+                            'goal_completed',doc->'goal_completed','result_schema',doc->'result_schema')
+                         FROM objects WHERE owner=?1 AND kind='run' AND parent=?2 ORDER BY seq DESC LIMIT 1",
+                        params![owner,sid])?.pop();
+                    if let Some(expected) = request.get("expected_previous_run_id") {
+                        if !expected.is_null() && !expected.is_string() {
+                            return Err(StoreError::Invalid("expected_previous_run_id must be a Run ID or null".into()));
+                        }
+                        if expected.as_str() != previous.as_ref().and_then(|v| v["id"].as_str()) {
+                            return Err(StoreError::Conflict("the session has a newer Run".into()));
+                        }
+                    }
+                    let active: Option<String> = c.query_row(
+                        "SELECT id FROM objects WHERE owner=?1 AND kind='run' AND parent=?2
+                         AND doc->>'status' NOT IN ('completed','failed','cancelled') ORDER BY seq DESC LIMIT 1",
+                        params![owner, sid], |row| row.get(0)
+                    ).optional()?;
+                    let apply = active.is_none();
+                    if let Some(previous) = previous.filter(|v| matches!(v["status"].as_str(), Some("failed" | "cancelled"))) {
+                        if previous["goal_completed"] != true {
+                            delivery_body["goal"] = previous["goal"].clone();
+                        }
+                        delivery_body["result_schema"] = previous["result_schema"].clone();
+                    }
+                    (active.unwrap_or_else(|| id("run")), apply, "start_run")
+                }
+                "stop" => {
+                    let rid = field(request, "run_id")?;
+                    let run = load(c, owner, "run", rid)?;
+                    if run["session_id"] != sid { return Err(StoreError::NotFound); }
+                    (rid.to_owned(), !terminal(&run["status"]), "request_cancel")
+                }
+                _ => return Err(StoreError::Invalid("unknown session control action".into())),
+            };
+            if request.get("reason").is_some_and(|v| !v.is_string() || action != "stop") {
+                return Err(StoreError::Invalid("reason must be text for a stop action".into()));
+            }
+            let mut response = json!({"run_id":rid,"event_id":null,"applied":apply});
+            if apply {
+                let event = emit(c, owner, "run.control", json!({
+                    "action":action,"session_id":sid,"run_id":rid,"agent_id":session["agent_id"],
+                    "reason":request.get("reason")
+                }))?;
+                let eid = field(&event, "id")?;
+                delivery_body["run_id"] = json!(rid);
+                delivery_body["action"] = json!(delivery_action);
+                delivery_body["agent_snapshot"] = json!({"_max_rounds":max_rounds});
+                let delivery = apply_delivery(c,owner,eid,delivery_body,None, Some(&rid))?;
+                response["event_id"] = json!(eid);
+                response["delivery_id"] = delivery["id"].clone();
+            }
+            // A retry of a no-op must remain a no-op even after the existing Run finishes.
+            remember(c,owner,&op,Some(key),request,&response.to_string())?;
+            Ok(response)
+        })
+    }
 }
 
 pub(super) fn deliver_in(
@@ -63,6 +144,17 @@ pub(super) fn deliver_in(
     event_id: &str,
     body: Value,
     key: Option<&str>,
+) -> Result<Value> {
+    apply_delivery(c, owner, event_id, body, key, None)
+}
+
+fn apply_delivery(
+    c: &Connection,
+    owner: &str,
+    event_id: &str,
+    body: Value,
+    key: Option<&str>,
+    control_run_id: Option<&str>,
 ) -> Result<Value> {
     expect_object(&body)?;
     let op = format!("delivery:{event_id}");
@@ -73,6 +165,11 @@ pub(super) fn deliver_in(
         return load(c, owner, "delivery", &k);
     }
     let event = load(c, owner, "event", event_id)?;
+    if event["type"] == "run.control" && control_run_id.is_none() {
+        return Err(StoreError::Invalid(
+            "session control events already have a delivery".into(),
+        ));
+    }
     let target = &body["target"];
     let asked_session = target["session_id"].as_str();
     let asked_agent = target["agent_id"].as_str();
@@ -84,12 +181,9 @@ pub(super) fn deliver_in(
     let mut delivery = json!({"target":target,"event_id":event_id,"action":action,"status":"processed","received":true});
     let session = match asked_session {
         Some(s) => Some(load(c, owner, "session", s)?),
-        None if action == "start_run" => Some(create(
+        None if action == "start_run" => Some(create_session_in(
             c,
             owner,
-            "session",
-            &id("ses"),
-            None,
             json!({"agent_id":asked_agent}),
         )?),
         None => None,
@@ -124,7 +218,29 @@ pub(super) fn deliver_in(
                 agent,
                 body["agent_snapshot"]["_max_rounds"].as_u64(),
             )?;
-            let rid = id("run");
+            let rid = control_run_id
+                .map(str::to_owned)
+                .unwrap_or_else(|| id("run"));
+            let checkpoint = if control_run_id.is_some() {
+                super::continuation::checkpoint(c, owner, s)?
+            } else {
+                None
+            };
+            let mut workspace = session
+                .as_ref()
+                .map(|s| s["workspace"].clone())
+                .unwrap_or(Value::Null);
+            if !workspace.is_null() {
+                let instance = field(&workspace, "instance")?;
+                let revision: Option<String> = c
+                    .query_row(
+                        "SELECT rev FROM catalog_current WHERE kind='settings' AND id=?",
+                        [instance],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                workspace["settings_revision"] = json!(revision);
+            }
             let run = create(
                 c,
                 owner,
@@ -132,11 +248,12 @@ pub(super) fn deliver_in(
                 &rid,
                 Some(s),
                 json!({
-                    "session_id":s,"agent_id":agent,"agent_snapshot":snapshot,"agent_revision":snapshot["revision"],
+                    "session_id":s,"agent_id":agent,"agent_snapshot":snapshot,"agent_revision":snapshot["revision"],"workspace":workspace,
                     "system_prompt_event_id":prompt_event,
                     "delivery_id":did,"status":"queued","version":1,"step":0,"input":event,"inputs":[event],
                     "admitted_us":chrono::Utc::now().timestamp_micros(),
-                    "goal":body["goal"],"delivery_contract":body["delivery_contract"],"result_schema":body["result_schema"]
+                    "goal":body["goal"],"delivery_contract":body["delivery_contract"],"result_schema":body["result_schema"],
+                    "continuation_checkpoint":checkpoint
                 }),
             )?;
             c.execute(
@@ -177,6 +294,15 @@ pub(super) fn deliver_in(
                     clear_lease(c, rid, false)?;
                     if let Some(reply_id) = run["reply_id"].as_str() {
                         c.execute("UPDATE replyq SET ready=0 WHERE reply_id=?", [reply_id])?;
+                        let mut reply = load(c, owner, "reply", reply_id)?;
+                        let status = if reply["attempt"].as_u64().unwrap_or(0) > 0 {
+                            "unknown"
+                        } else {
+                            "cancelled"
+                        };
+                        reply["status"] = json!(status);
+                        save(c, "reply", &reply)?;
+                        run["delivery_status"] = json!(status);
                     }
                 } else {
                     let question = body
@@ -234,7 +360,31 @@ pub(super) fn deliver_in(
                         clear_lease(c, rid, true)?;
                     }
                 }
-                append_history(c, owner, s, &did, &input_item(&event, &did, Some(rid)))?;
+                // Legacy request_cancel deliveries also leave a host control marker, even
+                // when the caller supplied a regular message event with the stop reason.
+                let legacy_stop;
+                let history_event = if action == "request_cancel" && control_run_id.is_none() {
+                    legacy_stop = emit(
+                        c,
+                        owner,
+                        "run.control",
+                        json!({
+                            "action":"stop","session_id":s,"run_id":rid,"agent_id":run["agent_id"],
+                            "source_event_id":event_id,"reason":event_content(&event).as_str()
+                        }),
+                    )?;
+                    delivery["control_event_id"] = legacy_stop["id"].clone();
+                    &legacy_stop
+                } else {
+                    &event
+                };
+                append_history(
+                    c,
+                    owner,
+                    s,
+                    &did,
+                    &input_item(history_event, &did, Some(rid)),
+                )?;
                 save(c, "run", &run)?;
                 emit(
                     c,

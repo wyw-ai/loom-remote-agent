@@ -16,6 +16,15 @@
 
 投递规则允许使用 Lua 根据本次触发决定是否投、投给谁以及携带什么。用于评审的路径包括 `POST /api/events/{id}/deliveries` 和 `/api/dispatches`。实现时应明确资源所在作用域、可重试操作和已受理工作的查询方式。具体方法和路径见[REST 候选目录](../../goal-shaping/archive/loom-agent/2026-11-23-initial/overview.md#rest-api)。
 
+### Session 继续与停止
+
+`POST /api/sessions/{id}/control` 使用账户 Bearer 和 `Idempotency-Key`。同一 Session、同一键和相同请求返回首次结果。响应包含 `applied`、`run_id` 和 `event_id`，实际生效时还返回 `delivery_id`。
+
+- `{"action":"continue"}` 在空闲 Session 发起一轮新的 Run。可传 `expected_previous_run_id` 指定页面看到的最后一个 Run，显式 `null` 表示当时没有 Run。预期过时返回 409。已有活跃 Run 时，符合预期的请求返回该 Run 和 `applied:false`。
+- `{"action":"stop","run_id":"…","reason":"…"}` 停止本 Session 指定的 Run，`reason` 可省略。宿主撤销执行租约、停止后续推理与外发重试。在途外部操作仍可能生效。迟到的回执归原调用，已结束的 Run 保持终态。
+- 每次实际生效的动作在同一事务记录 `run.control` 和 Delivery。历史条目的 `role` 为 `control`。模型收到带相同调用 ID 的 `assistant.tool_calls(session_control)` 和 `tool` 回执。宿主保留 `session_control` 这个名称。回执说明按钮已经生效，模型应沿用原授权，从原任务的进展继续。停止本身没有模型调用。
+- 手动继续优先使用本 Session 最近一次常规模型请求的已选历史，保留压缩摘要、原生工具参数和回执，加入新到材料与本次控制记录。宿主按当前配置装配系统提示和工具，有自定义上下文选择器时让它从原始材料选择。中止或失败后仍未完成的 Goal 及结果格式可随新 Run 延续。既有工具与原有对外交付不会自动重发。
+
 ## 插件、工具与上下文
 
 Rust 宿主通过 `PluginProvider` 加载和调用扩展，首版使用 `LuaPluginProvider`。官方与第三方插件共用扩展机制。宿主定义每个扩展点的输入、输出和错误，构造本次调用上下文。一个观察结果的插件和一个负责提交本次模型响应的提供方承担不同职责，宿主须能选定谁的返回值驱动 Run。
@@ -27,11 +36,11 @@ Rust 宿主通过 `PluginProvider` 加载和调用扩展，首版使用 `LuaPlug
 | 推理和输入组装 | 是否发起模型调用、哪些材料进入本轮 message list 是两个独立策略。处理本轮请求时先取得推理决定，再构建输入并使用选定的模型实现 |
 | Goal 续跑 | 调用方可在新交办中选择官方 Goal 插件并给出目标和完成条件。插件在交付前可请求原 Run 继续推理，模型核对证据后显式标记目标完成。宿主按 Run 的等待、取消、预算和交付条件执行决定。具体字段和操作名留待接口评审。 |
 | 活跃 Goal 的模型输入 | 主模型每次推理都能读到本轮有效的目标和完成条件，使用压缩历史时同样适用。只有 Goal 主动续跑才加入角色为 `user`、来源为 `goal` 的说明；工具回执唤醒时带入对应结果或可回读的引用。消息封装按提供方协议适配，在模型输入和调用记录中标明续跑说明的来源。见[输入组装与留档](../architecture/runtime.md#goal-续跑时模型收到什么)和[压缩规则](../architecture/runtime.md#活跃-goal-与上下文压缩)。 |
-| 工具执行 | 可用工具默认经 Code Mode 调用，只有显式选择直接调用的工具进入模型原生工具清单。直接工具仅通过原生入口执行。Code Mode 自身有模型可调用的入口。独立 HOME Tool、插件随包工具、内置和 MCP 来源共用注册、授权、版本绑定及回执语义 |
+| 工具执行 | 可用工具默认经 Code Mode 调用，`direct` 成员同时接受原生调用和 Code Mode 子调用。两条路径使用同一逻辑 Tool ID 并复核同一授权。宿主按当前能力提供 `code_exec`、OI 目录查询 `search_tools` 和活跃 Goal 的 `goal_complete`。独立 HOME Tool、插件随包工具、内置和 MCP 来源共用注册、授权、版本绑定及回执语义。 |
 | 混合工具集 | 部署者可在工具管理实例登记一份成员表，引用自定义 Lua 与 MCP 工具。Agent 绑定该集合后，宿主按 Tool ID 去重、按成员授权并固定本轮目录。集合编辑或连接下线后，在途调用仍按原绑定关联回执。[来源、配置与派发契约](tool-sources.md) |
 | 外部操作恢复 | 工具适配器声明首次受理回执丢失后，外部服务支持哪些查询或幂等重试方式。宿主对原生和 Code Mode 调用使用同一套[恢复规则](#外部工具的恢复能力)。 |
 | MCP 与自定义 Lua | MCP 插件按连接发现并登记远端操作，独立及随包 Lua 工具按来源登记处理函数。[工具来源契约](tool-sources.md) |
-| OI Service 接入（已封板，待实现） | 内部工具插件按 Service 登记 Toolset，按成员登记直接工具。模型沿用成员发布名，本期由共用 MCP 客户端执行。[接入契约](oi-workspace-tools.md) · [目标与验收](../goals/oi-workspace-tools.md) |
+| OI Service 接入 | 当前 Workspace 的 11 个标准成员按授权以 `{host}_{action}` 直接暴露，也可在 Code Mode 使用。其他 OI Service 以 `{service}_{action}` 通过搜索发现和 Lua 调用。两种名称都映射到 OI 原发布成员。[接入契约](oi-http-workspaces.md#tool-exposure) · [目标与验收](../goals/oi-http-workspaces.md) |
 | 系统指令 | Agent 持有基础 system prompt。工具、工具集及其他插件可注册、刷新、撤出 section。Session 创建时形成初始指令，后续每次模型调用前核对变化 |
 | 压缩和分支 | 官方能力覆盖上下文压缩和 `branch`。压缩需要保留对所覆盖历史的追溯；分支从指定历史位置产生独立 Session，可引用原 Event。父 Run 中已经派发的工具及其迟到结果仍按原调用关联 |
 

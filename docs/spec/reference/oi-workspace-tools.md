@@ -1,5 +1,7 @@
 # 从 OI Service 登记 Toolset
 
+本页保留早期 MCP 接入契约及当时的实跑示例。当前 RA 继续复用已有 Service 和逻辑 ID，模型名称与直接暴露范围已更新，详见[Workspace、普通 Service 与工具搜索](oi-http-workspaces.md#tool-exposure)。
+
 官方 `internal-tools` 插件的每个实例连接一套 OIS。同一套 OIS 可以在不同 Service 中发布一台或多台 Host 的能力。Agent 选择 Service 对应的 Toolset，实际工具身份按实例、Service 和成员定位。本期联验使用 loom-oi 的 `9efec9d`，该版本的 OIS 会在实际派发时校验 MCP 调用携带的固定来源。[目标与验收](../goals/oi-workspace-tools.md) · [现有工具来源契约](tool-sources.md)
 
 ## 最小 HOME 配置
@@ -41,7 +43,7 @@ grants:
 | --- | --- | --- |
 | 管理员启用 `oi-office` | 用目录身份连接预置的 `/mcp/oi-catalog`，调用其 `list_services({})`。发现 `workbench` 已发布 MCP 后，用消费身份连接 `/mcp/workbench`，执行 `tools/list`。 | 取得 Service 及其成员的发布名、描述和输入 schema。 |
 | 后台同步成功 | 将 `workbench` 及成员作为同一修订提交到 harness 的工具目录。以 `view_on_a` 为例，记录逻辑身份、模型名与远端调用绑定。 | harness 工具目录中可查到 `oi-office.workbench` 及其成员。 |
-| 通过 Agent API 或 `agent.yaml` 绑定 `workbench`，随后发起一次交办 | 保存现有 `tools: [{toolset: oi-office.workbench}]` 绑定。宿主从本地生效目录装配该 Agent 获授的直接工具。 | 首个 ModelCall 的 `tools` 含 `view_on_a(path, …)`；启动 Agent 无需再向 OIS 扫描目录。 |
+| 通过 Agent API 或 `agent.yaml` 绑定 `workbench`，随后发起一次交办 | 保存现有 `tools: [{toolset: oi-office.workbench}]` 绑定。宿主从本地生效目录装配该 Agent 获授的直接工具。 | 首个 ModelCall 的 `tools` 含 `view_on_a` 和 `code_exec`，均来自已同步的生效目录。 |
 | 模型调用 `view_on_a({"path":"captures/83.png"})` | 按本轮命名映射还原逻辑 Tool，派发前核对授权和绑定修订，再向 `/mcp/workbench` 发送 `tools/call`，其 `name` 为 `view_on_a`、`arguments` 为该路径对象。 | OIS 将请求送到已固定的 Host A。harness 将回执与 OI 调用号关联至该 ToolCall，供本轮和历史查询使用。 |
 
 ## 代码如何分工
@@ -55,7 +57,7 @@ grants:
 1. 插件启用时读取完整可见 Service 清单，之后定期同步，配置更新也触发同步。已发布 MCP 的 Service 使用各自的 `/mcp/<service_id>` 和消费身份握手、完整读取 `tools/list`。清单给出 Service ID 和发布状态，调用入口须属于已配置的 OIS。底层协议会话由宿主管理。
 2. 每个可见 Service 对应一个由该实例拥有的 Toolset。MCP 尚未发布或消费身份不能调用时，保留集合身份，标记未就绪并告知原因。对就绪 Service 的一批完整结果，原子更新其工具与成员表。完整 Service 清单中已删除的 Service 退出可选目录；超时、残缺响应和失败分页不构成删除依据。
 3. OI 发布源是成员关系的依据。选择整份 Service Toolset 表示使用其持续同步的成员，展开时仍取当前 Agent 有效授权范围的交集。宿主利用已有的集合选择、目录展开及派发复核；对按整个 Service 已获授权的 Agent，插件须让新成员继承该范围。只被授权单项的 Agent 仍按单项过滤。用户的选择不能扩大部署方授予的访问范围。[现有展开与授权](../../../src/catalog.rs)
-4. 登记后的工具按已选集合自动出现在模型的直接工具列表。执行时插件根据绑定将参数送到对应 Service 的 `tools/call`；ToolCall 记录逻辑 Tool ID、实际执行绑定与 OI 的调用标识。将来可增加 `POST /api/v1/exec` 适配器，Agent 配置及历史逻辑身份不依赖这个选择。
+4. OI 为获授权的 Service 成员提供原生入口和 Code Mode 入口。例如，模型可直接调用 `view_on_a`，也可在 Lua 中执行 `return tools.call('view_on_a', {path = 'captures/83.png'})`。Lua 同样接受完整 ID `oi-office.workbench.view_on_a`。插件根据绑定将参数送到对应 Service 的 `tools/call`。ToolCall 记录逻辑 Tool ID、实际执行绑定与 OI 的调用标识。将来可增加 `POST /api/v1/exec` 适配器，Agent 配置及历史逻辑身份不依赖这个选择。
 
 ## 名字和身份
 

@@ -26,6 +26,7 @@ const RUN_FIXED: &[&str] = &[
     "session_id",
     "agent_id",
     "agent_snapshot",
+    "workspace",
     "agent_revision",
     "system_prompt_event_id",
     "input",
@@ -296,6 +297,21 @@ impl Store {
             Ok(run)
         })
     }
+    /// Reuse the Run's first tool selection without reading historical message lists.
+    pub fn run_tool_directory(&self, owner: &str, rid: &str) -> Result<Option<Vec<Value>>> {
+        self.read(|c| {
+            let directory: Option<String> = c.query_row(
+                "SELECT json_extract(doc,'$.tool_directory') FROM objects
+                 WHERE owner=? AND kind='model_call' AND parent=?
+                   AND json_type(doc,'$.tool_directory')='array'
+                   AND json_extract(doc,'$.status') IN ('pending','completed')
+                   AND coalesce(json_extract(doc,'$.reason'),'') NOT IN ('progress','round_limit_summary')
+                 ORDER BY seq LIMIT 1",
+                params![owner, rid], |row| row.get(0),
+            ).optional()?;
+            Ok(directory.map(|text| serde_json::from_str(&text)).transpose()?)
+        })
+    }
     /// Recover the exact inference for this step without loading previous prompts.
     pub fn model_call_by_key(&self, owner: &str, run_id: &str, key: &str) -> Result<Option<Value>> {
         self.read(|c| {
@@ -373,7 +389,28 @@ impl Store {
             return Err(StoreError::Invalid("expected call kind".into()));
         }
         self.tx(|c| {
-            let run = run_for_lease(c, work)?;
+            let run = match run_for_lease(c, work) {
+                Ok(run) => run,
+                Err(StoreError::StaleLease)
+                    if kind == "tool_call"
+                        && ((patch["status"] == "accepted" && !patch["job_id"].is_null())
+                            || (terminal(&patch["status"]) && patch.get("result").is_some())) =>
+                {
+                    // A synchronous response to an already issued tool can arrive
+                    // after Stop. Record the receipt without advancing the old Run.
+                    let run = load(
+                        c,
+                        field(&work.run, "owner")?,
+                        "run",
+                        field(&work.run, "id")?,
+                    )?;
+                    if run["status"] != "cancelled" {
+                        return Err(StoreError::StaleLease);
+                    }
+                    run
+                }
+                Err(e) => return Err(e),
+            };
             let owner = field(&run, "owner")?;
             let mut call = load(c, owner, kind, cid)?;
             if call["run_id"] != run["id"] {

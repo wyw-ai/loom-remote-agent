@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uuid::Uuid;
 
+mod continuation;
 mod delivery;
 mod dispatch;
 mod extensions;
@@ -148,6 +149,32 @@ fn save(c: &Connection, kind: &str, doc: &Value) -> Result<()> {
         return Err(StoreError::NotFound);
     }
     Ok(())
+}
+fn create_session_in(c: &Connection, owner: &str, mut body: Value) -> Result<Value> {
+    expect_object(&body)?;
+    let key = body["id"]
+        .as_str()
+        .or(body["session_id"].as_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| id("ses"));
+    if body.get("workspace").is_none()
+        && let Some(agent) = body["agent_id"].as_str()
+    {
+        let default: Option<String> = c
+            .query_row(
+                "SELECT v.document->'default_workspace' FROM catalog_current a
+             JOIN catalog_versions v USING(kind,id,rev) WHERE a.kind='agent'
+             AND a.id=? AND v.document->>'owner'=?",
+                params![agent, owner],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        if let Some(value) = default {
+            body["workspace"] = serde_json::from_str(&value)?;
+        }
+    }
+    create(c, owner, "session", &key, None, body)
 }
 fn fetch_many(c: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Vec<Value>> {
     let mut stmt = c.prepare(sql)?;
@@ -426,13 +453,14 @@ impl Store {
         })
     }
     pub fn create_session(&self, owner: &str, body: Value) -> Result<Value> {
+        self.tx(|c| create_session_in(c, owner, body))
+    }
+    pub fn select_workspace(&self, owner: &str, sid: &str, selection: &Value) -> Result<Value> {
         self.tx(|c| {
-            let key = body["id"]
-                .as_str()
-                .or(body["session_id"].as_str())
-                .map(str::to_owned)
-                .unwrap_or_else(|| id("ses"));
-            create(c, owner, "session", &key, None, body)
+            let mut session = load(c, owner, "session", sid)?;
+            session["workspace"] = selection.clone();
+            save(c, "session", &session)?;
+            Ok(session)
         })
     }
     pub fn post_event(&self, owner: &str, body: Value, key: Option<&str>) -> Result<Value> {

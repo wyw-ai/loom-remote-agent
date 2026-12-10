@@ -391,9 +391,7 @@ impl Catalog {
                     if let Some(o) = v.as_object_mut() {
                         o.remove("revision");
                     }
-                    if let Some(s) = package["manifest"].get("settings_schema") {
-                        schema(s, &v)?
-                    }
+                    oi_workspace::validate_settings(&package, &v)?;
                     self.save("settings", key, v, None, None)?;
                 }
                 let inst = self.save("plugin", key, val, None, None)?;
@@ -508,9 +506,7 @@ impl Catalog {
             o.remove("expected_revision");
             o.remove("revision");
         }
-        if let Some(def) = pkg["manifest"].get("settings_schema") {
-            schema(def, &s)?;
-        }
+        oi_workspace::validate_settings(&pkg, &s)?;
         let p = self.resource(PathBuf::from("plugins").join(key).join("settings.yaml"))?;
         let v = self.save(
             "settings",
@@ -669,9 +665,10 @@ impl Catalog {
                 self.get("plugin", id(p)?)?;
                 Ok(self.get("settings", p).unwrap_or(json!({})))
             }
-            ("GET", ["settings", p, "schema"]) => Ok(self
-                .package_for(&self.get("plugin", id(p)?)?)?["manifest"]["settings_schema"]
-                .clone()),
+            ("GET", ["settings", p, "schema"]) => Ok(oi_workspace::settings_schema(
+                &self.package_for(&self.get("plugin", id(p)?)?)?,
+            )
+            .unwrap_or(Value::Null)),
             ("GET", ["settings", p, "versions", r]) => self.version("settings", id(p)?, r),
             ("PATCH", ["settings", p]) => self.settings_write(p, &body),
             ("POST", ["catalog", "apply"]) => {

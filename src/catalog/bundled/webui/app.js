@@ -9,6 +9,7 @@
     waiting: '正在等待工具或外部结果…', waiting_delivery: '正在交付回复…',
   };
   const agentPicker = el('agent-select');
+  const projectPicker = el('workspace-select');
   const prompt = el('prompt');
   const dialog = el('credential-dialog');
   const messages = el('messages');
@@ -66,6 +67,7 @@
           workspace.agent = updated;
           agentPicker.value = updated.id;
           loadHints(workspace);
+          loadProjects(workspace);
         } else {
           stopWorkspace();
           updateControls();
@@ -94,10 +96,11 @@
       return rows.filter(s => s.owner === who.identity.owner).map(s => ({id: s.id, agent, title: titleFor(s)}));
     },
     listTools: async () => {
-      const who = account, agent = agentPicker.value;
-      if (!who || !agent) return [];
-      const rows = await request(who, 'agents/' + pathId(agent) + '/tools');
-      return account === who && agentPicker.value === agent ? rows : [];
+      const w = workspace;
+      if (!account || !w) return [];
+      const path = chatToolPath(w);
+      const rows = await request(account, path, {signal:w.controller.signal});
+      return workspace === w && chatToolPath(w) === path ? rows : [];
     },
     draft: async (text, agentId) => { await showChat({agentId}); return putDraft(text); },
     newChat,
@@ -174,6 +177,22 @@
     el('token-input').focus();
   }
 
+  async function readLoginData(candidate, path) {
+    const signal = candidate.controller.signal;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await request(candidate, path);
+      } catch (error) {
+        if (!(error instanceof TypeError) || signal.aborted) throw error;
+        if (attempt === 1) {
+          throw new Error('连接中断，两次请求均未收到完整响应。请检查网络后重试。接口：' + location.origin + '/api/' + path);
+        }
+        await new Promise(resolve => setTimeout(resolve, 350));
+        signal.throwIfAborted();
+      }
+    }
+  }
+
   async function request(identity, path, {body, method, key, signal = identity.controller.signal, stream = false} = {}) {
     const headers = {Authorization: 'Bearer ' + identity.token};
     if (body) headers['Content-Type'] = 'application/json';
@@ -245,8 +264,8 @@
     stopWorkspace();
     account?.controller.abort();
     if (keepDrafts && account) {
-      const {identity, drafts, emptyDrafts, extras, reading, titles, lastSessions, pending} = account;
-      disconnectedDrafts = {identity, drafts, emptyDrafts, extras, reading, titles, lastSessions, pending};
+      const {identity, drafts, emptyDrafts, extras, reading, titles, lastSessions, pending, controls} = account;
+      disconnectedDrafts = {identity, drafts, emptyDrafts, extras, reading, titles, lastSessions, pending, controls};
     } else if (!keepDrafts) disconnectedDrafts = null;
     account = null;
     agentPicker.replaceChildren(new Option('请选择 Agent', ''));
@@ -257,7 +276,11 @@
 
   function updateControls() {
     const pending = account?.pending.get(thread?.session.id);
-    const ready = !workspace?.creating && (thread ? thread.loaded && !pending?.busy : workspace?.listed);
+    const control = account?.controls.get(thread?.session.id);
+    const ready = !workspace?.creating && !thread?.savingWorkspace &&
+      (thread ? thread.loaded && !pending?.busy && !control?.busy : workspace?.listed);
+    projectPicker.disabled = !ready;
+    if (!workspace) el('workspace-picker').hidden = true;
     el('session-details').hidden=!thread?.loaded;
     el('attach-image').disabled=!ready || !!thread?.active;
     el('goal-toggle').disabled=!ready || !!thread?.active;
@@ -276,11 +299,18 @@
     prompt.disabled = !ready;
     const retry = pending?.error && pending.text === prompt.value.trim();
     const active = thread?.active;
-    el('send').disabled = !ready || !!options?.uploading || !prompt.value.trim() || (active?.status === 'waiting_delivery' && !retry);
+    const blank = !prompt.value.trim();
+    const canContinue = ready && blank && !active && !options?.uploading && !options?.attachment && !options?.goal;
+    el('send').disabled = !ready || !!options?.uploading || (blank && !canContinue) || (active?.status === 'waiting_delivery' && !retry);
     stop.hidden = !active || active.status === 'waiting_delivery';
-    stop.disabled = !!thread?.stopping || !!pending?.busy;
+    stop.disabled = !!control?.busy || !!pending?.busy;
     prompt.placeholder = thread?.question ? '回答 Agent 的问题…' : active && active.status !== 'waiting_delivery' ? '补充说明，发给这次运行…' : '发消息，/ 选操作，@ 选工具';
-    const sendLabel = thread?.question ? '发送回答' : active && active.status !== 'waiting_delivery' ? '补充输入' : '发送消息';
+    const sendLabel = canContinue ? (thread?.historyLength ? '继续运行' : '运行') :
+      thread?.question ? '发送回答' : active && active.status !== 'waiting_delivery' ? '补充输入' : '发送消息';
+    el('send-label').textContent = canContinue ? sendLabel : '';
+    el('run-hint').hidden = !canContinue;
+    el('send-keys').hidden = blank || el('send').disabled;
+    el('send').firstElementChild.className = canContinue ? 'icon icon-run' : 'icon icon-up';
     el('send').title = sendLabel;
     el('send').setAttribute('aria-label', sendLabel);
     el('capability-prompts').hidden = !ready || !workspace?.hints.length || !!thread?.historyLength || !!thread?.active;
@@ -307,6 +337,81 @@
     if (!account.chatAgents.length) agentPicker.add(new Option('暂无 Agent', ''));
     updateControls();
   }
+
+  function selectedProject(w) {
+    return thread ? thread.session.workspace :
+      (w.draftWorkspace === undefined ? w.agent.default_workspace : w.draftWorkspace);
+  }
+
+  function chatToolPath(w) {
+    const project = selectedProject(w);
+    const path = 'agents/' + pathId(w.agent.id) + '/tools';
+    return project ? path + '?' + new URLSearchParams({
+      instance:project.instance, workspace_ref:project.workspace_ref
+    }) : path;
+  }
+
+  function renderProjectPicker(w) {
+    const selected = selectedProject(w);
+    const projects = w.projects || [];
+    const index = projects.findIndex(p => p.instance === selected?.instance && p.workspace_ref === selected?.workspace_ref);
+    el('workspace-picker').hidden = !projects.length && !selected;
+    const options = [new Option('无工作区', '')];
+    const instances = new Set(projects.map(p => p.instance));
+    projects.forEach((p, i) => options.push(new Option(
+      (instances.size > 1 ? p.instance + ' · ' : '') + p.host + ' / ' + p.workspace_ref, String(i)
+    )));
+    if (selected && index < 0) {
+      const old = new Option(selected.instance + ' / ' + selected.workspace_ref + '（未列出）', 'saved');
+      old.disabled = true;
+      options.push(old);
+    }
+    projectPicker.replaceChildren(...options);
+    projectPicker.value = selected ? (index < 0 ? 'saved' : String(index)) : '';
+  }
+
+  async function loadProjects(w) {
+    const current = w.projectRequest = (w.projectRequest || 0) + 1;
+    try {
+      const projects = await request(account, 'agents/' + pathId(w.agent.id) + '/workspaces', {signal:w.controller.signal});
+      if (workspace !== w || w.projectRequest !== current) return;
+      w.projects = projects;
+      renderProjectPicker(w);
+    } catch (e) {
+      if (workspace === w && w.projectRequest === current) {
+        setStatus('无法读取工作区。' + e.message, 'error');
+      }
+    }
+  }
+
+  projectPicker.addEventListener('change', async () => {
+    const w = workspace, t = thread;
+    if (!w || projectPicker.disabled) return;
+    const p = projectPicker.value === '' ? null : w.projects[Number(projectPicker.value)];
+    const selection = p ? {instance:p.instance, workspace_ref:p.workspace_ref} : null;
+    if (!t) {
+      w.draftWorkspace = selection;
+      loadHints(w);
+      return;
+    }
+    t.savingWorkspace = true;
+    updateControls();
+    try {
+      const saved = await request(account, 'sessions/' + pathId(t.session.id), {
+        method:'PATCH', body:{workspace:selection}, signal:w.controller.signal
+      });
+      t.session.workspace = saved.workspace;
+      if (thread === t) {
+        loadHints(w);
+        setStatus('工作区已更新，从下一次运行生效。');
+      }
+    } catch (e) {
+      if (thread === t) setStatus('未能更改工作区。' + e.message, 'error');
+    } finally {
+      t.savingWorkspace = false;
+      if (workspace === w) { renderProjectPicker(w); updateControls(); }
+    }
+  });
 
   function sessionTitle(s) {
     return s.title || s.first_user_preview || account.titles.get(s.id);
@@ -345,8 +450,15 @@
 
   async function loadHints(w) {
     const check = ++w.hintCheck;
+    const path = chatToolPath(w);
+    if (w.hintPath !== path) {
+      w.hintPath = path;
+      w.hints = [];
+      el('capability-prompts').replaceChildren();
+      updateControls();
+    }
     try {
-      const directory = await request(account, 'agents/' + pathId(w.agent.id) + '/tools', {signal: w.controller.signal});
+      const directory = await request(account, path, {signal:w.controller.signal});
       if (w !== workspace || w.hintCheck !== check) return;
       const tools = new Set(directory.filter(t => t.source === 'builtin').map(t => t.id));
       const choices = [
@@ -358,17 +470,21 @@
       const plugin = w.agent.grants?.plugins?.[0];
       if (plugin) choices.push(['plugins.get', '查看授权插件', '请查看授权插件 ' + plugin + ' 的配置和启用状态。']);
       const contributed = [];
-      for (const tool of directory) {
+      for (const tool of [...directory].sort((a,b) => Number(b.direct === true) - Number(a.direct === true))) {
         const suggestion = tool.webui?.suggestion;
         if (typeof suggestion?.label === 'string' && typeof suggestion?.prompt === 'string') {
           const label = suggestion.label.trim(), text = suggestion.prompt.trim();
           if (label && text && label.length <= 64 && text.length <= 1200) contributed.push([tool.id, label, text]);
         }
-        if (tool.source === 'oi' && tool.binding?.source?.app === 'loom-oi' && tool.binding.source.action === 'list_hosts') {
-          contributed.push([tool.id, '查看在线主机', '请用 ' + tool.binding.member + ' 查看我能访问的主机和在线状态。']);
+        if (tool.source !== 'oi' || !tool.binding?.source) continue;
+        const name = tool.model_name || tool.binding.member;
+        const usage = tool.direct ? '请用 ' + name :
+          '请通过 search_tools 查找 ' + name + '，再用 Code Mode 调用它，';
+        if (tool.binding.source.app === 'loom-oi' && tool.binding.source.action === 'list_hosts') {
+          contributed.push([tool.id, '查看在线主机', usage + ' 查看我能访问的主机和在线状态。']);
         }
-        if (tool.source === 'oi' && tool.binding?.source?.app === 'skills' && tool.binding.source.action === 'list_skills') {
-          contributed.push([tool.id, '浏览主机 Skill', '请用 ' + tool.binding.member + ' 列出目标主机上可用的 Skill，并用一句话介绍每项用途。']);
+        if (tool.binding.source.action === 'list_skills') {
+          contributed.push([tool.id, '浏览主机 Skill', usage + ' 列出目标主机上可用的 Skill，并用一句话介绍每项用途。']);
         }
       }
       const seen = new Set();
@@ -407,10 +523,12 @@
     if (!agent) { updateControls(); return; }
     const w = {agent, preferredSession, sessions: [], hints: [], hintCheck: 0, controller: new AbortController()};
     workspace = w;
+    renderProjectPicker(w);
     agentPicker.value = agent.id;
     prompt.value = account.emptyDrafts.get(agent.id) || '';
     updateControls();
     loadHints(w);
+    loadProjects(w);
     try {
       const sessions = await request(account, 'sessions?agent_id=' + pathId(agent.id) + '&include=preview', {signal: w.controller.signal});
       if (w !== workspace) return;
@@ -479,7 +597,9 @@
     try {
       let session;
       try {
-        session = await request(identity, 'sessions', {body: {id, agent_id: w.agent.id}});
+        const body = {id, agent_id:w.agent.id};
+        if (!previousThread && w.draftWorkspace !== undefined) body.workspace = w.draftWorkspace;
+        session = await request(identity, 'sessions', {body});
       } catch (e) {
         if (e.status !== 409) throw e;
         session = await request(identity, 'sessions/' + pathId(id));
@@ -487,6 +607,7 @@
       }
       if (w !== workspace) return;
       w.newSessionId = null;
+      delete w.draftWorkspace;
       w.sessions = [session, ...w.sessions.filter(s => s.id !== session.id)];
       if (previousThread !== thread) { renderSessions(); return; }
       if (draft) {
@@ -521,6 +642,8 @@
       runAnchors: new Map(), runBadges: new Map(),
       following: reading?.following ?? true, restoreTop: reading?.top, work: null};
     thread = t;
+    renderProjectPicker(workspace);
+    loadHints(workspace);
     meter.start();
     account.lastSessions.set(workspace.agent.id,session.id);
     rememberChatLocation(replaceLocation);
@@ -809,6 +932,14 @@
     const fragment = document.createDocumentFragment();
     for (let index=t.historyLength; index<items.length; index++) {
       const item=items[index];
+      if (item.role === 'control') {
+        const label = item.action === 'continue' ? '继续运行' : '停止运行';
+        const row = message('system', '运行控制', item.reason ? label + ' · ' + item.reason : label);
+        if (item.run_id) t.runAnchors.set(item.run_id, row);
+        fragment.append(row);
+        t.work = null;
+        continue;
+      }
       const binary=item.role==='tool' && Array.isArray(item.content?.content) && item.content.content.some(p=>p.type==='image');
       const text = typeof item.content === 'string' ? item.content : binary?'含图像结果':JSON.stringify(item.content ?? '');
       if (item.role === 'tool') {
@@ -1043,12 +1174,16 @@
       t.loaded = true;
       t.failures = 0;
       const pending = identity.pending.get(t.session.id);
+      const control = identity.controls.get(t.session.id);
       const last = runs.at(-1);
+      t.lastRunId = last?.id;
       if (last && terminal.has(last.status) && t.finishedRun !== last.id) {
         t.finishedRun = last.id;
         loadHints(workspace);
       }
-      if (pending?.error) setStatus(pending.error, 'error');
+      if (control?.error) setStatus(control.error, 'error');
+      else if (control?.busy) setStatus(control.action === 'stop' ? '正在停止…' : '正在继续运行…');
+      else if (pending?.error) setStatus(pending.error, 'error');
       else if (pending?.busy) setStatus('正在发送…');
       else if (active) setStatus();
       else if (last?.status === 'failed') setStatus('运行失败。' + (last.error || last.stop_reason || ''), 'error');
@@ -1077,6 +1212,7 @@
     const t = thread;
     const sid = t.session.id;
     const text = prompt.value.trim();
+    if (!text) { await controlRun('continue'); return; }
     const options = extras();
     const imageId = options?.attachment?.id || null;
     const objective = options?.goal && !t.active ? text : null;
@@ -1109,6 +1245,7 @@
         return;
       }
       identity.drafts.delete(sid);
+      identity.controls.delete(sid);
       identity.extras.delete('session:'+sid);
       if (identity === account && thread?.session.id === sid) {
         prompt.value = '';
@@ -1125,41 +1262,67 @@
     }
   }
 
-  stop.addEventListener('click', async () => {
-    const t=thread, who=account, run=t?.active?.id;
-    if (!run || t.stopping) return;
-    const control=t.stopRequest?.run===run ? t.stopRequest : {run,key:uid()};
-    t.stopRequest=control;
-    t.stopping=true;
+  async function controlRun(action) {
+    const t = thread, who = account;
+    if (!t || !who) return;
+    const sid = t.session.id;
+    const run = t.active?.id;
+    if ((action === 'stop') !== !!run) return;
+    let control = who.controls.get(sid);
+    if (control?.busy || who.pending.get(sid)?.busy) return;
+    if (control?.action !== action || control.run !== run) {
+      control = {action, run, previousRun: t.lastRunId ?? null, key: 'control-' + uid()};
+      who.controls.set(sid, control);
+    }
+    control.busy = true;
+    control.error = '';
+    t.following = true;
+    setStatus(action === 'stop' ? '正在停止…' : '正在继续运行…');
     updateControls();
     try {
-      if (!control.eventId) {
-        const event=await request(who,'events',{body:{content:'停止这次运行。'},key:'event-'+control.key});
-        control.eventId=event.id;
-      }
-      await request(who,'events/'+pathId(control.eventId)+'/deliveries',{
-        body:{target:{session_id:t.session.id},run_id:run,action:'request_cancel'},key:'delivery-'+control.key,
+      await request(who, 'sessions/' + pathId(sid) + '/control', {
+        body: action === 'stop' ? {action, run_id: run} : {action, expected_previous_run_id: control.previousRun},
+        key: control.key,
       });
-      if (thread===t) {t.writes++;await refresh(t);}
+      who.controls.delete(sid);
+      if (account === who && thread?.session.id === sid) {
+        thread.loaded = false;
+        thread.writes++;
+        await refresh(thread);
+      }
     } catch(e) {
-      if(thread===t)setStatus('停止失败。'+e.message,'error');
+      if (e.status === 409) {
+        who.controls.delete(sid);
+        if (account === who && thread?.session.id === sid) {
+          const current = thread;
+          await refresh(current);
+          if (thread === current) setStatus('会话状态已变化，请查看最新进展后再操作。');
+        }
+        return;
+      }
+      control.error = (action === 'stop' ? '停止失败。' : '继续运行失败。') + '可以重试。' + e.message;
+      if (account === who && thread?.session.id === sid) setStatus(control.error, 'error');
     } finally {
-      t.stopping=false;
-      if(thread===t)updateControls();
+      control.busy = false;
+      if (account === who) updateControls();
     }
-  });
+  }
+
+  stop.addEventListener('click', () => controlRun('stop'));
 
   el('credential-form').addEventListener('submit', async event => {
     event.preventDefault();
     const token = el('token-input').value.trim();
     if (!token) { credentialsError('请输入 Bearer 令牌。'); return; }
     const candidate = {token, controller: new AbortController(), drafts: new Map(), emptyDrafts: new Map(),
-      pending: new Map(), extras:new Map(), reading:new Map(), titles:new Map(), lastSessions:new Map()};
+      pending: new Map(), controls: new Map(), extras:new Map(), reading:new Map(), titles:new Map(), lastSessions:new Map()};
     login = candidate;
     credentialsError();
     el('credential-save').disabled = true;
     try {
-      const [agents, identity, spec] = await Promise.all([request(candidate, 'agents'), request(candidate, 'identity'), request(candidate, 'openapi.json')]);
+      const [agents, identity, spec] = await Promise.all(
+        ['agents', 'identity', 'openapi.json'].map(path => readLoginData(candidate, path))
+      );
       candidate.agents = agents;
       candidate.identity = identity;
       if (login !== candidate) return;
@@ -1168,7 +1331,7 @@
       const old = disconnectedDrafts;
       if (old && old.identity.owner === identity.owner && old.identity.subject === identity.subject
           && old.identity.admin === identity.admin) {
-        for (const field of ['drafts','emptyDrafts','reading','titles','lastSessions','pending']) candidate[field]=old[field];
+        for (const field of ['drafts','emptyDrafts','reading','titles','lastSessions','pending','controls']) candidate[field]=old[field];
         for (const [key,options] of old.extras) {
           candidate.extras.set(key, {attachment:options.attachment,goal:options.goal});
         }
@@ -1181,7 +1344,10 @@
       renderAgents();
       restoreLocation(preferred);
     } catch (e) {
-      if (login === candidate) credentialsError(e.message);
+      if (login === candidate) {
+        candidate.controller.abort();
+        credentialsError(e.message);
+      }
     } finally {
       if (login === candidate) login = null;
       el('credential-save').disabled = false;
@@ -1221,10 +1387,11 @@
   prompt.addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.shiftKey) {
       e.preventDefault();
-      send();
+      if (prompt.value.trim()) send();
     }
   });
   el('composer').addEventListener('submit', e => { e.preventDefault(); send(); });
+  el('send').addEventListener('click', e => { if (e.detail > 1) e.preventDefault(); });
   el('session-details').addEventListener('click',()=>thread && desk.open('session',thread.session.id));
   el('goal-toggle').addEventListener('click',()=>{const o=extras(true);if(o){o.goal=!o.goal;updateControls();}});
   el('attach-image').addEventListener('click',()=>el('image-picker').click());

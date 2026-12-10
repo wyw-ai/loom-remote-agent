@@ -1,7 +1,7 @@
 """Exercise two real OI services and Harness through their public interfaces.
 
 Supply built OIS/OIC executables and the four OI App manifests. The local model
-selects one published tool per turn. Screenshot data stays inside the test.
+discovers ordinary Service tools and calls their published aliases through Lua.
 """
 
 import argparse
@@ -23,6 +23,17 @@ from urllib.request import Request, urlopen
 from harness import Instance, free_port
 
 
+def lua_literal(value):
+    if isinstance(value, dict):
+        return "{" + ",".join("[" + lua_literal(k) + "]=" + lua_literal(v)
+                              for k, v in value.items()) + "}"
+    if isinstance(value, list):
+        return "{" + ",".join(map(lua_literal, value)) + "}"
+    if value is None:
+        return "nil"
+    return json.dumps(value, ensure_ascii=False)
+
+
 class Model(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -39,18 +50,29 @@ class Model(BaseHTTPRequestHandler):
                 for part in last["content"]
                 if part["type"] == "image_url"
             ]
-        if last["role"] == "tool" or isinstance(last["content"], list):
-            message = {"role": "assistant", "content": "Completed"}
+        tool_result = json.loads(last["content"]) if last["role"] == "tool" else None
+        found = tool_result.get("items", []) if isinstance(tool_result, dict) else []
+        if found:
+            assert any(item["name"] == tool for item in found), (tool, found)
+            function = {"name": "code_exec", "arguments": json.dumps({
+                "code": f"return tools.call({lua_literal(tool)}, {lua_literal(args)})",
+            })}
+        elif last["role"] == "tool" or isinstance(last["content"], list):
+            function = None
         else:
             self.server.offered = [row["function"]["name"] for row in body["tools"]]
+            function = {"name": "search_tools", "arguments": json.dumps({"query": tool})}
+        if function is None:
+            message = {"role": "assistant", "content": "Completed"}
+        else:
             message = {
                 "role": "assistant",
                 "content": None,
                 "tool_calls": [
                     {
-                        "id": "invoke",
+                        "id": "invoke-" + function["name"],
                         "type": "function",
-                        "function": {"name": tool, "arguments": json.dumps(args)},
+                        "function": function,
                     }
                 ],
             }
@@ -365,7 +387,8 @@ def run(cli, folder, stack):
     trace = {}
 
     def invoke(sid, name, args):
-        model.choice = (name, args)
+        svc = "oi-admin" if sid == author else "workbench"
+        model.choice = (svc + "_" + name, args)
         rid = app.send(sid, "Call " + name)["run_id"]
         r = app.wait(rid, timeout=30)
         assert r["status"] == "completed", (
@@ -380,7 +403,9 @@ def run(cli, folder, stack):
             model.offered,
             [(i["tool_id"], i["status"], i.get("error")) for i in calls],
         )
-        assert name in model.offered
+        assert {"search_tools", "code_exec"} <= set(model.offered)
+        assert model.choice[0] not in model.offered and name not in model.offered
+        assert any(c["tool_id"] == "search_tools" for c in calls)
         assert c["oi_call_id"].startswith("call_") and c["binding_revision"], name
         assert c["binding"]["service"] in ("oi-admin", "workbench"), c["binding"]
         trace.update(run=rid, call=c["id"], oi=c["oi_call_id"])

@@ -166,6 +166,113 @@ class ContextAcceptance(unittest.TestCase):
     def history(self, sid=None):
         return self.app.api("GET", f"sessions/{sid or self.sid}/context/items")
 
+    def test_stop_and_empty_continue_are_host_tool_pairs(self):
+        path = f"sessions/{self.sid}/control"
+        reached_model, release = Event(), Event()
+        self.addCleanup(release.set)
+
+        def delayed(_):
+            reached_model.set()
+            release.wait(10)
+            return answer("late result after stop")
+
+        self.provider.respond = delayed
+        original = self.app.send(self.sid, "Continue checking ticket 42")["run_id"]
+        self.assertTrue(reached_model.wait(5))
+        start = {"action": "continue", "expected_previous_run_id": original}
+        busy = self.app.api("POST", path, start, key="already-running")
+        self.assertFalse(busy["applied"])
+        self.assertEqual(busy["run_id"], original)
+        stop = {"action": "stop", "run_id": original, "reason": "pause here"}
+        stopped = self.app.api("POST", path, stop, key="stop")
+        self.assertEqual(self.app.api("POST", path, stop, key="stop"), stopped)
+        self.assertEqual(self.app.wait(original)["status"], "cancelled")
+        self.assertEqual(self.app.api("POST", path, start, key="already-running"), busy)
+        self.provider.respond = lambda _: answer("ticket checked")
+        release.set()
+
+        resumed = self.app.api("POST", path, start, key="resume")
+        self.assertNotEqual(resumed["run_id"], original)
+        finished = self.app.wait(resumed["run_id"], timeout=10)
+        self.assertEqual(finished["output"], "ticket checked")
+        self.assertEqual(self.app.api("POST", path, start, key="resume"), resumed)
+        with self.assertRaises(HTTPError) as stale:
+            self.app.api("POST", path, start, key="stale-tab")
+        self.assertEqual(stale.exception.code, 409)
+        stale.exception.close()
+        with self.assertRaises(HTTPError) as unauthorized:
+            self.app.api("POST", path, start, token="other-token", key="another-user")
+        self.assertEqual(unauthorized.exception.code, 404)
+        unauthorized.exception.close()
+        history = self.history()
+        self.assertEqual([h["role"] for h in history], ["user", "control", "control", "assistant"])
+        messages = self.provider.calls[-1]["messages"]
+        self.assertEqual([m["role"] for m in messages], ["system","user","assistant","tool","assistant","tool"])
+        for index, (entry, response, action) in enumerate(zip(history[1:3], [stopped, resumed], ["stop", "continue"])):
+            event_id = response["event_id"]
+            self.assertEqual(entry["event_id"], event_id)
+            assistant, receipt = messages[2+2*index:4+2*index]
+            call, = assistant["tool_calls"]
+            self.assertEqual(assistant["reasoning_content"], "")
+            self.assertEqual(call["function"]["name"], "session_control")
+            self.assertEqual(json.loads(call["function"]["arguments"])["action"], action)
+            if action == "continue":
+                self.assertIn("do not call it", json.loads(receipt["content"])["outcome"])
+                self.assertNotIn("session_control", [
+                    t["function"]["name"] for t in self.provider.calls[-1].get("tools", [])
+                ])
+            self.assertEqual((call["id"], receipt["tool_call_id"]), (event_id, event_id))
+            event = self.app.api("GET", f"events/{event_id}")
+            self.assertEqual((event["source"], event["type"], event["run_id"]), ("loom","run.control",response["run_id"]))
+        self.assertEqual(self.calls(finished, "tool"), [])
+        self.assertNotIn("late result after stop", json.dumps(history))
+
+    def test_empty_session_can_run_without_creating_a_user_message(self):
+        path = f"sessions/{self.sid}/control"
+        with self.assertRaises(HTTPError) as missing:
+            self.app.api("POST", path, {"action": "continue"})
+        self.assertEqual(missing.exception.code, 400)
+        missing.exception.close()
+        resumed = self.app.api("POST", path, {"action":"continue","expected_previous_run_id": None}, key="start")
+        self.assertEqual(self.app.wait(resumed["run_id"], timeout=10)["status"], "completed")
+        self.assertEqual([m["role"] for m in self.provider.calls[0]["messages"]], ["system","assistant","tool"])
+
+    def test_continue_uses_original_tool_call_and_its_late_receipt_once(self):
+        old, tool_call = self.start_ci()
+        control = f"sessions/{self.sid}/control"
+        self.app.api("POST", control, {"action": "stop", "run_id": old["id"]}, key="stop")
+        receipt = {"job_id": "T42", "detail": "completed once"}
+        self.receipt(tool_call, receipt)
+        self.provider.respond = lambda _: answer("T42 was completed")
+        rid = self.app.api("POST", control, {"action": "continue"}, key="continue")["run_id"]
+        new = self.app.wait(rid, timeout=10)
+        self.assertEqual(new["output"], "T42 was completed")
+        messages = self.provider.calls[-1]["messages"]
+        self.assertEqual([m["role"] for m in messages], ["system","user","assistant","tool","assistant","tool","assistant","tool"])
+        original_call = self.calls(old)[0]["message"]["tool_calls"][0]
+        self.assertEqual(messages[2]["tool_calls"], [original_call])
+        self.assertEqual(messages[3]["tool_call_id"], original_call["id"])
+        self.assertEqual(json.loads(messages[3]["content"]), receipt)
+        self.assertEqual(len(self.calls(old, "tool")), 1)
+        self.assertEqual(self.calls(new, "tool"), [])
+
+    def test_continue_rechecks_an_uploaded_image_before_reusing_it(self):
+        data = base64.b64encode(b"\x89PNG\r\n\x1a\nfixture").decode()
+        aid = self.app.api("POST", "attachments", {"mime_type":"image/png","data":data})["id"]
+        self.run_wait([{"type":"attachment","attachment_id":aid}])
+        original_image = self.provider.calls[-1]["messages"][1]
+        control = f"sessions/{self.sid}/control"
+        continued = self.app.api("POST", control, {"action":"continue"}, key="with-image")
+        self.assertEqual(self.app.wait(continued["run_id"], timeout=10)["status"], "completed")
+        self.assertEqual(self.provider.calls[-1]["messages"][1], original_image)
+        self.app.api("DELETE", f"attachments/{aid}")
+        count = len(self.provider.calls)
+        deleted = self.app.api("POST", control, {"action":"continue"}, key="deleted-image")
+        run = self.app.wait(deleted["run_id"], timeout=10)
+        self.assertEqual(run["status"], "failed")
+        self.assertIn("attachment not accessible", run["error"])
+        self.assertEqual(len(self.provider.calls), count)
+
     def sample(self, run, version=None, token="user-token"):
         if version is None:
             version = self.app.api("GET", f"sessions/{self.sid}")["version"]
@@ -432,6 +539,32 @@ class ContextAcceptance(unittest.TestCase):
             "oversize", sid=self.session("small"), goal=goal, status="failed"
         )
         self.assertIn("budget", failed["error"])
+
+    def test_empty_continue_reuses_the_failed_compacted_request(self):
+        self.app.api("PATCH", "agents/agent", {"context_bytes": 5000})
+        for text in ("starting point", "old observation " * 700, "observation ended"):
+            self.app.send(self.sid, text, action="attach")
+
+        def fail_business_call(request):
+            if "Summarize" in request["messages"][0]["content"]:
+                return answer("The old observation is complete.")
+            return 400
+
+        self.provider.respond = fail_business_call
+        failed = self.run_wait("Use the latest observation.", status="failed")
+        frozen = self.provider.calls[-1]["messages"]
+        self.assertTrue(self.calls(failed)[-1]["compressed_ranges"])
+        before = len(self.provider.calls)
+        self.provider.respond = lambda _: answer("Resumed.")
+        resumed = self.app.api(
+            "POST", f"sessions/{self.sid}/control",
+            {"action": "continue", "expected_previous_run_id": failed["id"]}, key="resume-compacted"
+        )
+        self.assertEqual(self.app.wait(resumed["run_id"])["output"], "Resumed.")
+        self.assertEqual(len(self.provider.calls), before + 1)
+        messages = self.provider.calls[-1]["messages"]
+        self.assertEqual(messages[:-2], frozen)
+        self.assertEqual([m["role"] for m in messages[-2:]], ["assistant", "tool"])
 
     def test_c03_read_only_progress_with_an_outstanding_job(self):
         self.app.api("PATCH", "agents/agent", {"context_bytes": 3500})
@@ -1311,6 +1444,38 @@ class ContextAcceptance(unittest.TestCase):
         self.assertEqual(denied.exception.code, 404)
         denied.exception.close()
 
+    def test_transient_model_error_retries_the_same_call(self):
+        responses = iter([503, answer("recovered")])
+        self.provider.respond = lambda payload: next(responses)
+        run = self.run_wait("retry this model step")
+        self.assertEqual(run["output"], "recovered")
+        self.assertEqual(len(self.provider.calls), 2)
+        self.assertEqual(self.provider.calls[0], self.provider.calls[1])
+        call, = self.calls(run)
+        self.assertEqual(call["status"], "completed")
+        self.assertEqual(call["retry_count"], 1)
+        with closing(sqlite3.connect(self.app.home / "state" / "loom.db")) as db:
+            attempts = db.execute(
+                "SELECT attempt_id,event FROM run_stream WHERE model_call_id=? ORDER BY seq",
+                (call["id"],),
+            ).fetchall()
+        first, second = [attempt for attempt, event in attempts if event == "attempt_started"]
+        self.assertNotEqual(first, second)
+        self.assertIn((first, "attempt_discarded"), attempts)
+        self.assertIn((second, "attempt_finished"), attempts)
+
+    def test_permanent_model_error_fails_on_first_attempt(self):
+        for status in (400, 403):
+            with self.subTest(status=status):
+                self.provider.calls.clear()
+                self.provider.respond = lambda payload: status
+                run = self.run_wait("permanent failure", sid=self.session(), status="failed")
+                self.assertIn(f"HTTP {status}", run["error"])
+                self.assertEqual(len(self.provider.calls), 1)
+                call, = self.calls(run)
+                self.assertEqual(call["status"], "failed")
+                self.assertEqual(call.get("retry_count", 0), 0)
+
     def test_c14_c15_image_provider_fallback_schema_and_errors(self):
         image = (ROOT / "docs/acceptance/fixtures/report.png").read_bytes()
         aid = self.app.api(
@@ -1357,6 +1522,11 @@ class ContextAcceptance(unittest.TestCase):
         self.assertEqual(r["output"], {"case": "checkout_retry", "error": "E421"})
         self.assertEqual(
             [c["status"] for c in self.calls(r)], ["completed", "failed", "completed"]
+        )
+        self.assertEqual(self.calls(r)[1]["retry_count"], 2)
+        self.assertEqual(
+            [request["model"] for request in self.provider.calls],
+            ["primary", "primary", "primary", "primary", "backup"],
         )
         tools = self.calls(r, "tool")
         self.assertEqual(len(tools), 1)

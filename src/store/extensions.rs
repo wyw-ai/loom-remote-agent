@@ -39,9 +39,13 @@ impl Store {
             let mut doc=body.clone();
             doc.as_object_mut().unwrap().remove("idempotency_key");
             if doc["agent_id"].is_null(){doc["agent_id"]=source["agent_id"].clone()}
+            if doc.get("workspace").is_none() && doc["agent_id"]==source["agent_id"] {
+                doc["workspace"]=source["workspace"].clone();
+            }
             doc["parent_session_id"]=json!(sid);
             doc["branch_at"]=json!(at);
-            let session=create(c,owner,"session",&child,None,doc)?;
+            doc["id"]=json!(child);
+            let session=create_session_in(c,owner,doc)?;
             c.execute("INSERT INTO history(owner,session,origin,doc)
                 SELECT owner,?,origin,doc FROM history WHERE owner=? AND session=? ORDER BY seq LIMIT ?",
                 params![child,owner,sid,at as i64])?;

@@ -507,7 +507,10 @@ window.createLoomDesk = function createLoomDesk(client) {
     );
   }
   async function editAgent(agent = null) {
-    const [templates, models] = await Promise.all([activeRead('agent-templates'), activeRead('models')]);
+    const [templates, models, projects] = await Promise.all([
+      activeRead('agent-templates'), activeRead('models'),
+      agent ? activeRead('agents/' + eid(agent.id) + '/workspaces') : [],
+    ]);
     const model = agent?.model;
     const currentModel = (typeof model === 'string' ? model : model?.default) || '';
     const form = [
@@ -530,6 +533,16 @@ window.createLoomDesk = function createLoomDesk(client) {
       field('fallbacks', '备用模型（逗号分隔）', model?.fallbacks?.join(', ') || ''),
       field('system_prompt', '系统指令', agent?.system_prompt || '', 'textarea'),
     ];
+    if (projects.length || agent?.default_workspace) {
+      const current = projects.findIndex(p => p.instance === agent.default_workspace?.instance &&
+        p.workspace_ref === agent.default_workspace?.workspace_ref);
+      form.push(field('default_workspace', '新会话的默认工作区', current >= 0 ? String(current) :
+        (agent.default_workspace ? 'saved' : ''), 'select', {
+        options: [['', '无工作区'],
+          ...(current < 0 && agent.default_workspace ? [['saved', agent.default_workspace.workspace_ref + '（未列出）']] : []),
+          ...projects.map((p, i) => [String(i), p.instance + ' · ' + p.host + ' / ' + p.workspace_ref])],
+      }));
+    }
     if (identity.admin) form.push(field('grants', '授权范围', agent?.grants || {}, 'json'));
     edit(agent ? '编辑 Agent' : '创建 Agent', form, async (v) => {
       const patch = { name: v.name, description: v.description, system_prompt: v.system_prompt };
@@ -543,6 +556,10 @@ window.createLoomDesk = function createLoomDesk(client) {
             .filter(Boolean),
         };
       if (identity.admin) patch.grants = v.grants;
+      if (v.default_workspace !== undefined && v.default_workspace !== 'saved') {
+        const p = v.default_workspace === '' ? null : projects[Number(v.default_workspace)];
+        patch.default_workspace = p ? {instance:p.instance, workspace_ref:p.workspace_ref} : null;
+      }
       if (!agent) {
         const t = templates[Number(v.template)];
         patch.id = v.id;
@@ -712,6 +729,12 @@ window.createLoomDesk = function createLoomDesk(client) {
         hint: '用于读取工具和发起调用。各 Service 使用独立凭据时，可在下方分别指定。',
       }),
       field('service_credentials', 'Service 专用凭据', settings.service_credentials || {}, 'pairs'),
+      field('workspaces', '已发布的项目工作区', settings.workspaces || [], 'json', {
+        advanced: true, hint: '每项填写 workspace_ref、host（工具名前缀）、service 和 channel；需要映射已发布的成员名时填写 members。',
+      }),
+      field('service_aliases', '普通 Service 的工具名前缀', settings.service_aliases || {}, 'json', {
+        advanced: true, hint: '默认使用 Service 名称。例如 {"workbench":"office_workbench"} 可区分同名服务。',
+      }),
       field('refresh_interval_secs', '自动刷新间隔（秒）', settings.refresh_interval_secs || 30, 'number', { advanced: true }),
     ];
     let saved = instance;
@@ -723,6 +746,9 @@ window.createLoomDesk = function createLoomDesk(client) {
       const id = instance?.id || v.instance.trim();
       if (!v.consumer_credential_ref.trim() && !Object.keys(v.service_credentials).length)
         throw Error('请设置默认调用凭据，或为要使用的 Service 添加专用凭据。');
+      if (!Array.isArray(v.workspaces)) throw Error('项目工作区应填写 JSON 数组。');
+      if (!v.service_aliases || typeof v.service_aliases !== 'object' || Array.isArray(v.service_aliases))
+        throw Error('工具名前缀应填写以 Service 名称为键的 JSON 对象。');
       const interval = Number(v.refresh_interval_secs);
       if (!Number.isInteger(interval) || interval < 1 || interval > 86400) throw Error('刷新间隔应为 1 到 86400 秒的整数。');
       if (saved && saved.id !== id) throw Error('连接已创建为 ' + saved.id + '，请沿用这个名称继续配置。');
@@ -732,6 +758,8 @@ window.createLoomDesk = function createLoomDesk(client) {
         service_credentials: v.service_credentials, refresh_interval_secs: interval, ...rev(savedSettings),
       };
       if (v.consumer_credential_ref.trim()) change.consumer_credential_ref = v.consumer_credential_ref.trim();
+      if (settings.workspaces || v.workspaces.length) change.workspaces = v.workspaces;
+      if (settings.service_aliases || Object.keys(v.service_aliases).length) change.service_aliases = v.service_aliases;
       savedSettings = await requestFor(actor, 'settings/' + eid(id), 'PATCH', change);
       if (!saved.enabled) saved = await requestFor(actor, 'plugins/' + eid(id), 'PATCH', { ...rev(saved), enabled: true });
       if (identity !== actor) return;
@@ -1365,17 +1393,14 @@ window.createLoomDesk = function createLoomDesk(client) {
         }),
       ],
       async (v) => {
-        const ev = await call('events', 'POST', { content: v.text }, 'event-' + op);
-        await call(
-          'events/' + eid(ev.id) + '/deliveries',
-          'POST',
-          {
-            target: { session_id: r.session_id },
-            run_id: r.id,
-            action: cancel ? 'request_cancel' : 'add_input',
-          },
-          'delivery-' + op,
-        );
+        if (cancel) {
+          await call('sessions/' + eid(r.session_id) + '/control', 'POST',
+            {action: 'stop', run_id: r.id, reason: v.text}, 'control-' + op);
+        } else {
+          const ev = await call('events', 'POST', {content: v.text}, 'event-' + op);
+          await call('events/' + eid(ev.id) + '/deliveries', 'POST',
+            {target: {session_id: r.session_id}, run_id: r.id, action: 'add_input'}, 'delivery-' + op);
+        }
         await open('runs', r.id, { replace: true });
       },
       cancel ? '确认取消' : '发送',
