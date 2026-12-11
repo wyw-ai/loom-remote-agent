@@ -12,6 +12,7 @@ window.createLoomDesk = function createLoomDesk(client) {
     agents: 'Agent',
     plugins: '插件',
     oi: 'OI 连接',
+    workspaces: '工作区管理',
     tools: '工具目录',
     sets: '工具集',
     connections: '连接',
@@ -26,7 +27,7 @@ window.createLoomDesk = function createLoomDesk(client) {
     reply: '回复',
     agentTool: 'Agent 工具',
   };
-  const adminSections = new Set(['plugins', 'oi', 'sets', 'connections']);
+  const adminSections = new Set(['plugins', 'oi', 'workspaces', 'sets', 'connections']);
   const detailSections = new Set(['session', 'agentTool', 'modelcall', 'toolcall', 'eventDelivery', 'reply']);
   let identity = null;
   let paths = {};
@@ -201,7 +202,7 @@ window.createLoomDesk = function createLoomDesk(client) {
     const groups = [
       ['', ['overview', 'chat']],
       ['运行观察', ['runs', 'events', 'dispatches']],
-      ['资源管理', ['agents', 'tools', 'plugins', 'oi', 'host']],
+      ['资源管理', ['agents', 'workspaces', 'tools', 'plugins', 'oi', 'host']],
     ];
     for (const [name, sections] of groups) {
       const group = node('div', 'console-nav-group');
@@ -270,11 +271,11 @@ window.createLoomDesk = function createLoomDesk(client) {
     const advancedTitle = fields.find((f) => typeof f.advanced === 'string')?.advanced;
     advanced.append(node('summary', '', advancedTitle || '更多设置'));
     for (const f of fields) {
-      const wrap = node(f.type === 'pairs' ? 'div' : 'label', 'desk-field');
+      const wrap = node(['pairs', 'custom'].includes(f.type) ? 'div' : 'label', 'desk-field');
       wrap.append(node('span', '', f.title));
       const section = f.advanced ? advanced : form;
-      if (f.type === 'pairs') {
-        const pairs = credentialPairs(f.value);
+      if (f.type === 'pairs' || f.type === 'custom') {
+        const pairs = f.type === 'pairs' ? credentialPairs(f.value) : f.value;
         wrap.setAttribute('role', 'group');
         wrap.setAttribute('aria-label', f.title);
         wrap.append(pairs.element);
@@ -329,7 +330,7 @@ window.createLoomDesk = function createLoomDesk(client) {
       err.textContent = '';
       try {
         for (const [f, i] of inputs) {
-          if (f.type === 'pairs') values[f.name] = i.read();
+          if (f.type === 'pairs' || f.type === 'custom') values[f.name] = i.read();
           else if (f.type === 'json') {
             try {
               values[f.name] = JSON.parse(i.value);
@@ -511,9 +512,8 @@ window.createLoomDesk = function createLoomDesk(client) {
     );
   }
   async function editAgent(agent = null) {
-    const [templates, models, projects] = await Promise.all([
+    const [templates, models] = await Promise.all([
       activeRead('agent-templates'), activeRead('models'),
-      agent ? activeRead('agents/' + eid(agent.id) + '/workspaces') : [],
     ]);
     const model = agent?.model;
     const currentModel = (typeof model === 'string' ? model : model?.default) || '';
@@ -537,16 +537,6 @@ window.createLoomDesk = function createLoomDesk(client) {
       field('fallbacks', '备用模型（逗号分隔）', model?.fallbacks?.join(', ') || ''),
       field('system_prompt', '系统指令', agent?.system_prompt || '', 'textarea'),
     ];
-    if (projects.length || agent?.default_workspace) {
-      const current = projects.findIndex(p => p.instance === agent.default_workspace?.instance &&
-        p.workspace_ref === agent.default_workspace?.workspace_ref);
-      form.push(field('default_workspace', '新会话的默认工作区', current >= 0 ? String(current) :
-        (agent.default_workspace ? 'saved' : ''), 'select', {
-        options: [['', '无工作区'],
-          ...(current < 0 && agent.default_workspace ? [['saved', agent.default_workspace.workspace_ref + '（未列出）']] : []),
-          ...projects.map((p, i) => [String(i), p.instance + ' · ' + client.projectLabel(p)])],
-      }));
-    }
     if (identity.admin) form.push(field('grants', '授权范围', agent?.grants || {}, 'json'));
     edit(agent ? '编辑 Agent' : '创建 Agent', form, async (v) => {
       const patch = { name: v.name, description: v.description, system_prompt: v.system_prompt };
@@ -560,10 +550,6 @@ window.createLoomDesk = function createLoomDesk(client) {
             .filter(Boolean),
         };
       if (identity.admin) patch.grants = v.grants;
-      if (v.default_workspace !== undefined && v.default_workspace !== 'saved') {
-        const p = v.default_workspace === '' ? null : projects[Number(v.default_workspace)];
-        patch.default_workspace = p ? {instance:p.instance, workspace_ref:p.workspace_ref} : null;
-      }
       if (!agent) {
         const t = templates[Number(v.template)];
         patch.id = v.id;
@@ -641,6 +627,7 @@ window.createLoomDesk = function createLoomDesk(client) {
       controls(
         client.canChat(id) && button('与 Agent 对话', () => client.chat(id), 'desk-button primary'),
         button('编辑 Agent', () => editAgent(a)),
+        button('工作区与服务', () => workspaceViews.access(a)),
         button('绑定工具', () => bind(a)),
         creatorAction('请和我一起检查 Agent ' + id + ' 的用途与工具配置，先给出改进建议。'),
       ),
@@ -818,11 +805,16 @@ window.createLoomDesk = function createLoomDesk(client) {
     if (!actor?.admin) return;
     if (settings.transport === 'oi-http') {
       edit('工作区与工具设置', [
-        field('auto_workspaces', '自动发现主机工作区', settings.auto_workspaces === true, 'checkbox',
-          {hint:'当前账户下的 Agent 可以选择 OIS 授权的工作区。选择后才会加入该项目的工具。'}),
-        field('workspaces', '手动登记的固定项目（可选）', settings.workspaces || [], 'json'),
-        field('service_aliases', 'Service 的工具名前缀', settings.service_aliases || {}, 'json'),
-        field('refresh_interval_secs', '刷新间隔（秒）', settings.refresh_interval_secs || 30, 'number'),
+        field('auto_sync_services', '自动同步 Service 目录', settings.auto_sync_services !== false, 'checkbox'),
+        field('workspace_management', '启用工作区管理', settings.workspace_management !== false, 'checkbox',
+          {hint:'管理操作需要 OIS 单独授权。关闭管理不会停止远端实例。'}),
+        field('auto_workspaces', '自动接入新发现的工作区', settings.auto_workspaces !== false, 'checkbox',
+          {hint:'新项目会出现在选择器，已有会话的选择保持不变。'}),
+        field('refresh_interval_secs', '刷新间隔（秒）', settings.refresh_interval_secs || 5, 'number'),
+        field('workspace_aliases', '工作区的工具名前缀', settings.workspace_aliases || {}, 'json',
+          {advanced:true, hint:'按 workspace_ref 映射稳定别名，用于解决同名项目冲突。'}),
+        field('service_aliases', 'Service 的工具名前缀', settings.service_aliases || {}, 'json', {advanced:true}),
+        field('workspaces', '手动登记的固定项目（可选）', settings.workspaces || [], 'json', {advanced:true}),
       ], async (values) => {
         await requestFor(actor, 'settings/' + eid(instance.id), 'PATCH', {...rev(settings), ...values,
           workspace_owner:settings.workspace_owner || actor.owner,
@@ -987,11 +979,17 @@ window.createLoomDesk = function createLoomDesk(client) {
         detail.append(rest); items.append(detail);
       } else if (!members.length) items.append(node('small', '', '暂无工具'));
       card.append(items);
-      if (service.workspaces?.length) {
-        for (const project of service.workspaces) {
+      if (service.kind === 'manager' || service.kind === 'workspace' || service.workspaces?.length) {
+        card.append(link(service.kind === 'manager' ? '管理这台主机的工作区' : '查看工作区', 'workspaces'));
+        for (const project of service.workspaces || []) {
           card.append(node('p', 'oi-notice', client.projectLabel(project) +
             (settings.auto_workspaces ? ' · 新建会话时可选' : ' · 自动接入已关闭')));
         }
+        cards.append(card);
+        continue;
+      }
+      if (service.kind && service.kind !== 'ordinary') {
+        card.append(node('p', 'oi-notice', '此服务的用途声明无法识别，已暂停使用。'));
         cards.append(card);
         continue;
       }
@@ -2071,10 +2069,15 @@ window.createLoomDesk = function createLoomDesk(client) {
       data('实际工具记录', t),
     ];
   }
+  const workspaceViews = window.LoomWorkspaces.attachDesk({
+    client, activeRead, open, button, edit, field, group, link, controls, data,
+    getActor: () => identity, requestFor, rev,
+  });
   const views = {
     overview: overviewView,
     sessions: sessionsView,
     oi: oiView,
+    workspaces: workspaceViews.manage,
     agents: agentView,
     plugins: pluginsView,
     tools: toolsView,

@@ -12,6 +12,7 @@
   <script src="richtext.js" defer></script>
   <script src="usage.js" defer></script>
   <script src="shell.js" defer></script>
+  <script src="workspaces.js" defer></script>
   <script src="desk.js" defer></script>
   <script src="app.js" defer></script>
 </head>
@@ -40,8 +41,8 @@
         </nav>
         <section id="oi-local-offer" class="agent-picker" aria-label="本机 Loom OI" aria-live="polite" hidden></section>
         <div class="agent-picker" id="workspace-picker" hidden>
-          <label class="section-label" for="workspace-select">会话工作区</label>
-          <div class="select-wrap"><select id="workspace-select" title="选择从下一次运行生效的工作区"></select></div>
+          <div class="section-label">工作区与服务</div>
+          <button id="workspace-select" type="button" aria-haspopup="dialog" aria-controls="new-session-dialog">选择工作区与服务</button>
         </div>
       </div>
       <div class="sidebar-footer">
@@ -140,13 +141,10 @@
       </div>
       <div class="session-setup">
         <div id="new-session-agent"></div>
-        <label for="new-session-workspace">工作区</label>
-        <div class="select-wrap">
-          <select id="new-session-workspace" aria-describedby="new-session-hint"></select>
-        </div>
+        <div id="new-session-workspace" aria-describedby="new-session-hint"></div>
         <div id="new-session-hint" role="status"></div>
         <button id="new-session-retry" type="button" class="desk-link" hidden>重新加载</button>
-        <button id="new-session-manage" type="button" class="desk-link" hidden>管理 OI 连接</button>
+        <button id="new-session-manage" type="button" class="desk-link" hidden>管理工作区</button>
       </div>
       <div class="dialog-actions">
         <button id="new-session-cancel" class="desk-button" type="button">取消</button>

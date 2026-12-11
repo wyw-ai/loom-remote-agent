@@ -10,14 +10,25 @@ pub(super) fn available(directory: &[Value]) -> bool {
 }
 
 pub(super) fn workspace_hint(directory: &[Value]) -> Option<String> {
-    directory.iter().filter(|tool| tool["source"] == "oi" && tool["direct"] == true)
-        .find_map(|tool| {
-            let workspace = &tool["binding"]["workspace"];
-            let host = workspace["host"].as_str()?;
-            let reference = workspace["workspace_ref"].as_str()?;
-            Some(format!("Current workspace: {}. Relative file paths and new terminal commands start in this project.",
-                json!({"host":host,"workspace_ref":reference})))
-        })
+    let mut projects = std::collections::BTreeSet::new();
+    for tool in directory
+        .iter()
+        .filter(|t| t["source"] == "oi" && t["binding"]["workspace"].is_object())
+    {
+        let workspace = &tool["binding"]["workspace"];
+        let host = workspace["host"].as_str()?;
+        let reference = workspace["workspace_ref"].as_str()?;
+        projects.insert(
+            json!({"host":host,"workspace_ref":reference,"alias":workspace["alias"]}).to_string(),
+        );
+    }
+    if projects.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Current workspace: {}. Each tool prefix selects its own project. Relative paths and terminal commands start there. Do not reuse handles or Skill references across projects.",
+        projects.into_iter().collect::<Vec<_>>().join(", ")
+    ))
 }
 
 pub(super) fn schema() -> Value {

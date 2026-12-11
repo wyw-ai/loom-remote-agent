@@ -34,6 +34,8 @@ fn consumer(settings: &Value, service: &str) -> R<Value> {
 
 struct ServiceSnapshot {
     id: String,
+    kind: String,
+    host: Value,
     definitions: R<Vec<Value>>,
 }
 
@@ -51,7 +53,7 @@ impl Catalog {
 
     pub(super) fn oi_settings(&self, tool: &Value) -> R<Value> {
         let settings = self.get("settings", string(tool, "instance")?)?;
-        if settings["revision"] != tool["settings_revision"] {
+        if oi_workspace::binding_revision(&settings) != tool["settings_revision"] {
             return Err("conflict: OIS connection settings changed".into());
         }
         Ok(settings)
@@ -128,11 +130,14 @@ impl Catalog {
             }
             jsonschema::validator_for(schema).map_err(err)?;
             let transport = if native { "http" } else { "mcp" };
-            let binding = json!({"transport":transport,"instance":instance,"service":sid,"member":name,"source":source});
+            let mut binding = json!({"transport":transport,"instance":instance,"service":sid,"member":name,"source":source});
+            if native {
+                oi_workspace::bind_source(&mut binding, settings, service, remote)?;
+            }
             tools.push(json!({"id":format!("{set}.{name}"), "source":"oi","instance":instance,"toolset":set,
-                "binding":binding,"local_id":name,"model_name":oi_workspace::service_name(settings, sid, name)?,"input_schema":schema,
+                "binding":binding,"local_id":name,"model_name":format!("{sid}_{name}"),"input_schema":schema,
                 "description":remote["description"].as_str().unwrap_or(name),"direct":false,"effectful":true,
-                "instance_revision":inst["revision"],"settings_revision":settings["revision"]}));
+                "instance_revision":inst["revision"],"settings_revision":oi_workspace::binding_revision(settings)}));
         }
         if !actions.is_empty() {
             return Err(format!("conflict: incomplete signatures for {sid}"));
@@ -162,6 +167,8 @@ impl Catalog {
             }
             snapshots.push(ServiceSnapshot {
                 id: key.into(),
+                kind: oi_workspace::service_kind(service).into(),
+                host: service["host"].clone(),
                 definitions: self.oi_definitions(inst, settings, service).await,
             });
         }
@@ -236,6 +243,8 @@ impl Catalog {
                     .filter_map(|set| set["service"].as_str())
                     .map(|id| ServiceSnapshot {
                         id: id.into(),
+                        kind: String::new(),
+                        host: Value::Null,
                         definitions: Err(e.clone()),
                     })
                     .collect(),
@@ -243,13 +252,39 @@ impl Catalog {
             ),
         };
         let mut summary = vec![];
-        for service in services {
+        for mut service in services {
             let set_id = scoped(key, &service.id);
             remaining_sets.remove(&set_id);
-            let mut set = json!({"id":set_id,"source":"oi","instance":key,"service":service.id,"instance_revision":inst["revision"],"settings_revision":settings["revision"]});
+            let mut set = json!({"id":set_id,"source":"oi","instance":key,"service":service.id,"instance_revision":inst["revision"],"settings_revision":oi_workspace::binding_revision(&settings)});
+            if let Some(old) = old_sets.get(&set_id) {
+                let previous = old["kind"]
+                    .as_str()
+                    .unwrap_or(if old["workspaces"].is_array() {
+                        "workspace"
+                    } else {
+                        "ordinary"
+                    });
+                if previous != "ordinary" && previous != "invalid" && service.kind != previous {
+                    service.definitions =
+                        Err("conflict: dedicated Service lost its verified purpose".into());
+                }
+                if service.kind.is_empty() || service.definitions.is_err() && previous != "ordinary"
+                {
+                    service.kind = previous.to_string();
+                    service.host = old["host"].clone();
+                }
+            }
+            set["kind"] = json!(service.kind);
+            set["host"] = service.host;
             match service.definitions {
                 Ok(tools) => {
                     set["ready"] = json!(true);
+                    set["hosts"] = json!(
+                        tools
+                            .iter()
+                            .filter_map(|t| t["binding"]["host"].as_str())
+                            .collect::<BTreeSet<_>>()
+                    );
                     let mut projects = BTreeMap::new();
                     for tool in &tools {
                         let managed = &tool["binding"]["managed"];
@@ -257,7 +292,9 @@ impl Catalog {
                             projects.entry(reference).or_insert_with(|| {
                                 json!({
                                     "workspace_ref":reference, "host":managed["host"],
-                                    "channel":managed["channel"], "revision":managed["revision"]
+                                    "channel":managed["channel"], "revision":managed["revision"],
+                                    "name":managed["name"],"alias":managed["alias"],
+                                    "legacy_workspace_ref":managed["legacy_workspace_ref"]
                                 })
                             });
                         }
@@ -275,6 +312,10 @@ impl Catalog {
                     set["members"] = json!(members);
                 }
                 Err(e) => {
+                    if let Some(projects) = old_sets.get(&set_id).and_then(|s| s.get("workspaces"))
+                    {
+                        set["workspaces"] = projects.clone();
+                    }
                     set["ready"] = json!(false);
                     set["error"] = json!(e);
                     let members = old_sets
@@ -302,8 +343,16 @@ impl Catalog {
                 .map_err(err)?;
             }
         }
+        // A poll of an unchanged directory must not append a new version.
+        if error.is_none() {
+            tx.execute(
+                "INSERT OR REPLACE INTO oi_last_sync VALUES(?,?)",
+                params![key, chrono::Utc::now().to_rfc3339()],
+            )
+            .map_err(err)?;
+        }
         let status = json!({"id":key,"healthy":error.is_none() && summary.iter().all(|s|s["ready"]==true),"error":error,"services":summary,"workspace_issues":issues,
-            "source":"oi","instance_revision":inst["revision"],"settings_revision":settings["revision"]});
+            "source":"oi","instance_revision":inst["revision"],"settings_revision":oi_workspace::binding_revision(&settings)});
         put(&tx, "oi-discovery", key, status.clone())?;
         tx.commit().map_err(err)?;
         self.oi_status(key)
@@ -316,9 +365,20 @@ impl Catalog {
             .unwrap_or_else(|_| json!({"id":key,"services":[],"healthy":false}));
         let settings = self.get("settings", key).unwrap_or(Value::Null);
         status["enabled"] = instance["enabled"].clone();
+        status["last_success_at"] = json!(
+            self.db()?
+                .query_row(
+                    "SELECT succeeded_at FROM oi_last_sync WHERE instance=?",
+                    [key],
+                    |r| r.get::<_, String>(0)
+                )
+                .optional()
+                .map_err(err)?
+        );
         if instance["enabled"] != true
+            || status["error"].is_string()
             || status["instance_revision"] != instance["revision"]
-            || status["settings_revision"] != settings["revision"]
+            || status["settings_revision"] != oi_workspace::binding_revision(&settings)
         {
             status["healthy"] = json!(false);
             status["stale"] = json!(true);
@@ -349,6 +409,9 @@ impl Catalog {
                     let Ok(settings) = self.get("settings", key) else {
                         continue;
                     };
+                    if settings["auto_sync_services"] == false {
+                        continue;
+                    }
                     let signature = json!([inst["revision"], settings["revision"]]);
                     if last.get(key).is_some_and(|(sig, next, job)| {
                         *sig == signature && (*next > Instant::now() || !job.is_finished())

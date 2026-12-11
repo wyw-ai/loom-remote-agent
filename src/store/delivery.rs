@@ -57,7 +57,7 @@ impl Store {
         body: Value,
         key: Option<&str>,
     ) -> Result<Value> {
-        self.tx(|c| deliver_in(c, owner, event_id, body, key))
+        self.tx(|c| deliver_in(self.catalog.as_ref(), c, owner, event_id, body, key))
     }
 
     pub fn control_session(
@@ -127,7 +127,7 @@ impl Store {
                 delivery_body["run_id"] = json!(rid);
                 delivery_body["action"] = json!(delivery_action);
                 delivery_body["agent_snapshot"] = json!({"_max_rounds":max_rounds});
-                let delivery = apply_delivery(c,owner,eid,delivery_body,None, Some(&rid))?;
+                let delivery = apply_delivery(self.catalog.as_ref(),c,owner,eid,delivery_body,None, Some(&rid))?;
                 response["event_id"] = json!(eid);
                 response["delivery_id"] = delivery["id"].clone();
             }
@@ -139,16 +139,18 @@ impl Store {
 }
 
 pub(super) fn deliver_in(
+    catalog: Option<&crate::catalog::Catalog>,
     c: &Connection,
     owner: &str,
     event_id: &str,
     body: Value,
     key: Option<&str>,
 ) -> Result<Value> {
-    apply_delivery(c, owner, event_id, body, key, None)
+    apply_delivery(catalog, c, owner, event_id, body, key, None)
 }
 
 fn apply_delivery(
+    catalog: Option<&crate::catalog::Catalog>,
     c: &Connection,
     owner: &str,
     event_id: &str,
@@ -181,11 +183,21 @@ fn apply_delivery(
     let mut delivery = json!({"target":target,"event_id":event_id,"action":action,"status":"processed","received":true});
     let session = match asked_session {
         Some(s) => Some(load(c, owner, "session", s)?),
-        None if action == "start_run" => Some(create_session_in(
-            c,
-            owner,
-            json!({"agent_id":asked_agent}),
-        )?),
+        None if action == "start_run" => {
+            let mut draft = json!({"agent_id":asked_agent});
+            if let (Some(catalog), Some(id)) = (catalog, asked_agent) {
+                let agent = catalog
+                    .get_agent(owner, false, id)
+                    .map_err(StoreError::Invalid)?;
+                let choices = catalog
+                    .prepare_selection(&agent, None, &draft)
+                    .map_err(StoreError::Invalid)?;
+                for key in ["workspaces", "services"] {
+                    draft[key] = choices[key].clone();
+                }
+            }
+            Some(create_session_in(c, owner, draft)?)
+        }
         None => None,
     };
     let sid = session.as_ref().and_then(|s| s["id"].as_str());
@@ -226,35 +238,31 @@ fn apply_delivery(
             } else {
                 None
             };
-            let mut workspace = session
-                .as_ref()
-                .map(|s| s["workspace"].clone())
-                .unwrap_or(Value::Null);
-            if !workspace.is_null() {
-                let instance = field(&workspace, "instance")?;
-                let revision: Option<String> = c
-                    .query_row(
-                        "SELECT rev FROM catalog_current WHERE kind='settings' AND id=?",
-                        [instance],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                // Pin the OIS project as part of admission, before the first model call.
-                // Explicit null distinguishes an unavailable project from a pre-upgrade Run.
-                let managed: Option<String> = c.query_row(
-                    "SELECT CASE WHEN count(DISTINCT revision) = 1 THEN min(revision) END FROM (
-                        SELECT document->>'$.binding.managed.revision' revision
-                        FROM catalog_current JOIN catalog_versions USING(kind,id,rev)
-                        WHERE kind='tool' AND document->>'$.source'='oi'
-                        AND document->>'$.instance'=?1
-                        AND document->>'$.binding.managed.workspace_ref'=?2
-                        AND document->>'$.settings_revision'=?3
-                    )",
-                    params![instance, field(&workspace, "workspace_ref")?, revision],
-                    |row| row.get(0),
-                )?;
-                workspace["managed_revision"] = json!(managed);
-                workspace["settings_revision"] = json!(revision);
+            let session = session.as_ref().expect("session required for a Run");
+            // This write transaction fences concurrent Agent and catalog changes.
+            // Only the exposed identities and aliases are pinned, never credentials.
+            let mut selection = match catalog {
+                Some(catalog) => catalog
+                    .freeze_selection(&snapshot, session)
+                    .map_err(StoreError::Invalid)?,
+                None => session.clone(),
+            };
+            // Keep the original settings version addressable for audit. The
+            // execution fence in each pin only covers the transport binding.
+            if let Some(projects) = selection["workspaces"].as_array_mut() {
+                for project in projects.iter_mut() {
+                    let revision: Option<String> = c
+                        .query_row(
+                            "SELECT rev FROM catalog_current WHERE kind='settings' AND id=?",
+                            [field(project, "instance")?],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    project["settings_revision"] = json!(revision);
+                }
+                if projects.len() == 1 {
+                    selection["workspace"] = projects[0].clone();
+                }
             }
             let run = create(
                 c,
@@ -263,7 +271,9 @@ fn apply_delivery(
                 &rid,
                 Some(s),
                 json!({
-                    "session_id":s,"agent_id":agent,"agent_snapshot":snapshot,"agent_revision":snapshot["revision"],"workspace":workspace,
+                    "session_id":s,"agent_id":agent,"agent_snapshot":snapshot,"agent_revision":snapshot["revision"],"workspace":selection["workspace"],
+                    "workspaces":selection["workspaces"],"services":session["services"],
+                    "oi_bindings":selection["oi_bindings"],"workspace_diagnostic":selection["workspace_diagnostic"],
                     "system_prompt_event_id":prompt_event,
                     "delivery_id":did,"status":"queued","version":1,"step":0,"input":event,"inputs":[event],
                     "admitted_us":chrono::Utc::now().timestamp_micros(),

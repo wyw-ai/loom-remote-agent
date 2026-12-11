@@ -321,7 +321,7 @@ impl Catalog {
             }
         }
         if item["source"] == "oi" {
-            if self.get("settings", string(item, "instance")?)?["revision"]
+            if oi_workspace::binding_revision(&self.get("settings", string(item, "instance")?)?)
                 != item["settings_revision"]
             {
                 return Ok(false);
@@ -501,6 +501,24 @@ impl Catalog {
         let pkg = self.package_for(&inst)?;
         let mut s = self.get("settings", key).unwrap_or(json!({}));
         let rev = s["revision"].as_str().unwrap_or("").to_owned();
+        if pkg["id"] == "internal-tools"
+            && s["transport"] == "oi-http"
+            && body["auto_workspaces"] == false
+            && s["auto_workspaces"] == true
+            && body.get("admitted_workspaces").is_none()
+        {
+            // Freeze the already discovered projects, including temporarily
+            // offline ones. This is an admission list, never an OIS grant.
+            let mut refs = BTreeSet::new();
+            for set in self.all("toolset")? {
+                if set["source"] == "oi" && set["instance"] == key {
+                    for p in array(&set["workspaces"]) {
+                        refs.insert(string(p, "workspace_ref")?.to_owned());
+                    }
+                }
+            }
+            s["admitted_workspaces"] = json!(refs);
+        }
         merge(&mut s, body);
         if let Some(o) = s.as_object_mut() {
             o.remove("expected_revision");

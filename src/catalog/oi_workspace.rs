@@ -20,30 +20,143 @@ const RESERVED: [&str; 4] = [
     "session_control",
 ];
 
-pub(super) enum OiScope<'a> {
+pub(super) enum OiScope {
     Exclude,
     ListWorkspaces,
-    Session(&'a Value),
 }
 
-impl OiScope<'_> {
-    pub(super) fn includes_managed(&self, tool: &Value) -> bool {
-        match self {
-            Self::Exclude => false,
-            Self::ListWorkspaces => true,
-            Self::Session(selection) => {
-                !selection.is_null()
-                    && selection["instance"] == tool["instance"]
-                    && selection["workspace_ref"] == tool["binding"]["managed"]["workspace_ref"]
+// Connection polling and admission choices are not transport credentials.
+// They are evaluated live, without invalidating an unrelated pinned call.
+pub(super) fn binding_revision(settings: &Value) -> Value {
+    if settings["transport"] != "oi-http" || !settings["base_url"].is_string() {
+        return settings["revision"].clone();
+    }
+    let mut stable = settings.clone();
+    if let Some(obj) = stable.as_object_mut() {
+        if obj
+            .get("workspaces")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+        {
+            obj.remove("workspaces");
+        }
+        for key in [
+            "revision",
+            "refresh_interval_secs",
+            "auto_workspaces",
+            "auto_sync_services",
+            "workspace_management",
+            "admitted_workspaces",
+            "workspace_aliases",
+            "service_aliases",
+        ] {
+            obj.remove(key);
+        }
+    }
+    json!(sha(&stable))
+}
+
+pub(super) fn service_kind(service: &Value) -> &'static str {
+    let mut purpose = None;
+    if let Some(caps) = service["metadata"].get("capabilities") {
+        let Some(caps) = caps.as_array() else {
+            return "invalid";
+        };
+        for cap in caps {
+            let kind = match cap.as_str() {
+                Some("loom.workspace.manager.v1") => "manager",
+                Some("loom.workspace.v1") => "workspace",
+                Some(other) if !other.starts_with("loom.workspace.") => continue,
+                _ => return "invalid",
+            };
+            if purpose.replace(kind).is_some() {
+                return "invalid";
             }
         }
+    }
+    match (purpose, service.get("workspaces").is_some()) {
+        (Some("manager"), true) => "invalid",
+        (Some(kind), _) => kind,
+        (None, true) => "workspace", // compatibility with the fixed-role catalog
+        _ => "ordinary",
+    }
+}
+
+pub(super) fn bind_source(
+    binding: &mut Value,
+    settings: &Value,
+    service: &Value,
+    action: &Value,
+) -> R<()> {
+    let kind = service_kind(service);
+    if kind == "invalid" {
+        return Err("invalid: conflicting or unsupported workspace purpose".into());
+    }
+    if kind == "manager" {
+        if string(service, "host")?.is_empty() || binding["source"]["channel"] != service["channel"]
+        {
+            return Err("invalid: workspace manager source".into());
+        }
+        binding["manager"] = json!(true);
+    }
+    if kind == "ordinary" && action["workspace_id"].is_string() {
+        binding["execution"] = json!({"workspace_ref":string(action,"workspace_id")?,"revision":string(action,"revision")?});
+    }
+    if let Some(host) = action["host"].as_str().filter(|h| !h.is_empty()) {
+        binding["host"] = json!(host);
+    }
+    // These opaque scope IDs are assertions made by the authenticated producer.
+    // A matching action name or even a matching package cannot substitute for them.
+    if let (Some(host), Some(execution), Some(access)) = (
+        action["host"].as_str(),
+        action["execution_scope"].as_str(),
+        action["access_scope"].as_str(),
+    ) && ![host, execution, access].iter().any(|x| x.is_empty())
+    {
+        binding["equivalence"] = json!([
+            string(settings, "ois_instance_id")?,
+            host,
+            binding["source"]["app"],
+            binding["source"]["action"],
+            execution,
+            access
+        ]);
+    }
+    Ok(())
+}
+
+fn same_project(a: &Value, b: &Value) -> bool {
+    a["instance"] == b["instance"] && a["workspace_ref"] == b["workspace_ref"]
+}
+
+pub(super) fn matches_ref(profile: &Value, reference: &Value) -> bool {
+    reference.is_string()
+        && (profile["workspace_ref"] == *reference || profile["legacy_workspace_ref"] == *reference)
+}
+
+pub(super) fn policy_allows(agent: &Value, tool: &Value) -> bool {
+    allowed(agent, &tool["instance"], &tool["binding"]["managed"])
+}
+
+fn allowed(agent: &Value, instance: &Value, profile: &Value) -> bool {
+    match agent["workspace_policy"].as_str() {
+        Some("none") => false,
+        Some("selected") => array(&agent["allowed_workspaces"])
+            .any(|w| w["instance"] == *instance && matches_ref(profile, &w["workspace_ref"])),
+        None | Some("all") => true,
+        _ => false,
     }
 }
 
 pub(super) enum ManagedAccess {
     Denied,
     Explicit,
+    Admitted(Value),
     Automatic,
+}
+
+pub(super) fn admitted(refs: &Value, profile: &Value) -> bool {
+    array(refs).any(|v| matches_ref(profile, v))
 }
 
 fn workspace_name(prefix: &str, member: &str) -> R<String> {
@@ -132,7 +245,17 @@ pub(super) fn settings_schema(package: &Value) -> Option<Value> {
         let identifier = json!({"type":"string","minLength":1,"maxLength":128});
         def["properties"]["transport"] = json!({"enum":["mcp","oi-http"]});
         def["properties"]["ois_instance_id"] = identifier.clone();
-        def["properties"]["auto_workspaces"] = json!({"type":"boolean"});
+        for key in [
+            "auto_workspaces",
+            "auto_sync_services",
+            "workspace_management",
+        ] {
+            def["properties"][key] = json!({"type":"boolean"});
+        }
+        def["properties"]["admitted_workspaces"] =
+            json!({"type":"array","items":identifier,"uniqueItems":true});
+        def["properties"]["workspace_aliases"] =
+            json!({"type":"object","additionalProperties":name});
         def["properties"]["workspace_owner"] = json!({"type":"string","minLength":1});
         def["required"] = json!(["base_url"]);
         def["if"] =
@@ -197,6 +320,62 @@ fn members(profile: &Value) -> impl Iterator<Item = (&str, &str)> {
 // Only OIS can declare a managed Service. Validate the complete declaration
 // before publishing any member; leftover tools must not become ordinary tools.
 pub(super) fn bind_managed(service: &Value, tools: &mut [Value]) -> R<()> {
+    if service_kind(service) == "invalid" {
+        return Err("invalid: unsupported or conflicting workspace purpose".into());
+    }
+    if service_kind(service) == "workspace"
+        && service
+            .get("metadata")
+            .is_some_and(|m| array(&m["capabilities"]).any(|s| s == "loom.workspace.v1"))
+    {
+        let reference = id(string(service, "workspace_id")?)?;
+        let host = string(service, "host")?;
+        let channel = id(string(service, "channel")?)?;
+        let revision = string(service, "revision")?;
+        if tools.is_empty() || revision.is_empty() || host.is_empty() {
+            return Err("invalid: empty workspace binding".into());
+        }
+        // Only a dedicated, authenticated OIS publication may assert the
+        // previous binding. Do not infer a migration from a name or path.
+        if service.get("legacy_workspace_ref").is_some() || service.get("legacy_service").is_some()
+        {
+            id(string(service, "legacy_service")?)?;
+            let old = id(string(service, "legacy_workspace_ref")?)?;
+            if old == reference {
+                return Err("conflict: workspace cannot migrate from itself".into());
+            }
+        }
+        if let Some(legacy) = service.get("workspaces") {
+            let profiles = legacy
+                .as_array()
+                .filter(|a| a.len() == 1)
+                .ok_or("invalid: expected one project per workspace Service")?;
+            if profiles[0]["workspace_ref"] != reference
+                || profiles[0]["revision"] != revision
+                || profiles[0]["channel"] != channel
+                || profiles[0]["host"] != host
+            {
+                return Err("conflict: inconsistent workspace identity".into());
+            }
+        }
+        for tool in tools {
+            let b = &mut tool["binding"];
+            let name = string(b, "member")?.to_owned();
+            if b["source"]["channel"] != channel
+                || b["transport"] != "http"
+                || string(&b["source"], "app")?.is_empty()
+            {
+                return Err("conflict: workspace member has a different source".into());
+            }
+            b["managed"] = json!({"workspace_ref":reference,"host":host,"channel":channel,"revision":revision,
+                "name":service["name"],"alias":service["alias"],"dedicated":true,"action":name});
+            if let Some(old) = service.get("legacy_workspace_ref") {
+                b["managed"]["legacy_workspace_ref"] = old.clone();
+                b["managed"]["legacy_service"] = service["legacy_service"].clone();
+            }
+        }
+        return Ok(());
+    }
     let Some(workspaces) = service.get("workspaces") else {
         return Ok(());
     };
@@ -284,7 +463,9 @@ fn profiles(settings: &Value, instance: &str, tools: &[Value]) -> R<Vec<Value>> 
         let p = managed.entry(reference).or_insert_with(|| {
             json!({
                 "workspace_ref":reference, "host":m["host"], "channel":m["channel"],
-                "service":binding["service"], "managed_revision":m["revision"], "members":{}
+                "service":binding["service"], "managed_revision":m["revision"], "members":{},
+                "dedicated":m["dedicated"],"name":m["name"],"alias":m["alias"],
+                "legacy_workspace_ref":m["legacy_workspace_ref"]
             })
         });
         let action = string(m, "action")?;
@@ -304,6 +485,18 @@ fn profiles(settings: &Value, instance: &str, tools: &[Value]) -> R<Vec<Value>> 
         p["members"][action] = binding["member"].clone();
     }
     profiles.extend(managed.into_values());
+    let mut seen = BTreeSet::new();
+    for profile in &profiles {
+        for key in ["workspace_ref", "legacy_workspace_ref"] {
+            if let Some(reference) = profile[key].as_str()
+                && !seen.insert(reference)
+            {
+                return Err(format!(
+                    "conflict: ambiguous Workspace {instance}/{reference}"
+                ));
+            }
+        }
+    }
     Ok(profiles)
 }
 
@@ -314,6 +507,12 @@ fn role<'a>(profile: &'a Value, tool: &Value) -> Option<&'a str> {
         || binding["managed"]["revision"] != profile["managed_revision"]
     {
         return None;
+    }
+    if profile["dedicated"] == true {
+        let (name, _) = profile["members"]
+            .as_object()?
+            .get_key_value(binding["member"].as_str()?)?;
+        return Some(name);
     }
     members(profile).find_map(|(action, member)| {
         (binding["member"] == member && binding["source"]["action"] == action).then_some(action)
@@ -337,6 +536,149 @@ fn ordinary_workspace_member(settings: &Value, profile: &Value, tool: &Value) ->
         .any(|p| members(p).any(|(_, name)| binding["member"] == name))
 }
 
+fn project_alias<'a>(settings: &'a Value, p: &'a Value) -> R<&'a str> {
+    let reference = string(p, "workspace_ref")?;
+    let alias = settings["workspace_aliases"]
+        .get(reference)
+        .or_else(|| {
+            p["legacy_workspace_ref"]
+                .as_str()
+                .and_then(|old| settings["workspace_aliases"].get(old))
+        })
+        .and_then(Value::as_str)
+        .or_else(|| p["alias"].as_str().filter(|v| !v.is_empty()))
+        .unwrap_or(if p["dedicated"] == true {
+            reference
+        } else {
+            string(p, "host")?
+        });
+    if alias.is_empty()
+        || alias.len() > 64
+        || !alias
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+    {
+        return Err(format!(
+            "invalid: choose an ASCII workspace_alias for {reference}"
+        ));
+    }
+    Ok(alias)
+}
+
+fn tag_project(t: &mut Value, settings: &Value, p: &Value, instance: &str) -> R<()> {
+    let mut w = json!({"instance":instance,"workspace_ref":p["workspace_ref"],"host":p["host"],
+        "alias":project_alias(settings,p)?,"settings_revision":binding_revision(settings)});
+    if !p["managed_revision"].is_null() {
+        w["managed_revision"] = p["managed_revision"].clone();
+    }
+    t["binding"]["workspace"] = w;
+    Ok(())
+}
+
+fn validate_projects(v: &Value) -> R<()> {
+    let all = v.as_array().ok_or("invalid: expected a workspace array")?;
+    for (i, w) in all.iter().enumerate() {
+        validate_workspace_selector(w)?;
+        if w.is_null() || all[..i].iter().any(|other| same_project(other, w)) {
+            return Err("invalid: null or duplicate workspace".into());
+        }
+    }
+    Ok(())
+}
+
+fn validate_options(body: &Value) -> R<()> {
+    if let Some(many) = body.get("workspaces") {
+        if body.get("workspace").is_some() {
+            return Err("invalid: supply either workspace or workspaces".into());
+        }
+        validate_projects(many)?;
+    } else {
+        validate_workspace_selector(&body["workspace"])?;
+    }
+    if let Some(services) = body.get("services") {
+        let mut seen = BTreeSet::new();
+        for item in services
+            .as_array()
+            .ok_or("invalid: expected a Service array")?
+        {
+            let k = item
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("invalid: use full OI Toolset IDs")?;
+            if !seen.insert(k) {
+                return Err("invalid: duplicate Service".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn selectors(record: &Value) -> Vec<Value> {
+    record["workspaces"].as_array().cloned().unwrap_or_else(|| {
+        record
+            .get("workspace")
+            .filter(|w| w.is_object())
+            .cloned()
+            .into_iter()
+            .collect()
+    })
+}
+
+fn default_selection(agent: &Value) -> Value {
+    let mut out = json!({});
+    if agent["default_workspaces"].is_null() {
+        out["workspace"] = agent["default_workspace"].clone();
+    } else {
+        out["workspaces"] = agent["default_workspaces"].clone();
+    }
+    if !agent["default_services"].is_null() {
+        out["services"] = agent["default_services"].clone();
+    }
+    out
+}
+
+fn deduplicate(mut tools: Vec<Value>) -> R<Vec<Value>> {
+    // Keep the workspace entry even when its ordinary alias sorts first.
+    let mut keys = BTreeMap::new();
+    for t in &tools {
+        if let Some(key) = t["binding"].get("equivalence") {
+            let preferred = (
+                t["binding"]["workspace"].is_null(),
+                string(t, "id")?.to_owned(),
+            );
+            let entry = keys
+                .entry(key.to_string())
+                .or_insert_with(|| preferred.clone());
+            if preferred < *entry {
+                *entry = preferred;
+            }
+        }
+    }
+    let mut alternatives: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    tools.retain(|t| {
+        let Some(key) = t["binding"].get("equivalence") else {
+            return true;
+        };
+        let winner = &keys[&key.to_string()].1;
+        if t["id"] == *winner {
+            return true;
+        }
+        alternatives.entry(winner.clone()).or_default().push(json!({
+            "id":t["id"],"service":t["binding"]["service"],"member":t["binding"]["member"]
+        }));
+        false
+    });
+    // Metadata for diagnostics only. Authorization always uses the winning
+    // binding and never walks these candidates when a call fails.
+    for tool in &mut tools {
+        if let Some(origins) = alternatives.remove(string(tool, "id")?) {
+            tool["also_available_via"] = json!(origins);
+        }
+    }
+    check_names(&tools)?;
+    Ok(tools)
+}
+
 impl Catalog {
     pub(super) fn managed_access(&self, agent: &Value, instance: &str) -> R<ManagedAccess> {
         let plugin = self.get("plugin", instance)?;
@@ -352,6 +694,11 @@ impl Catalog {
         }
         if settings["auto_workspaces"] == true && settings["workspace_owner"] == owner {
             Ok(ManagedAccess::Automatic)
+        } else if settings["workspace_owner"] == owner && settings["admitted_workspaces"].is_array()
+        {
+            Ok(ManagedAccess::Admitted(
+                settings["admitted_workspaces"].clone(),
+            ))
         } else {
             Ok(ManagedAccess::Explicit)
         }
@@ -382,15 +729,15 @@ impl Catalog {
         owner: &str,
         admin: bool,
         agent_id: &str,
-        workspace: &Value,
+        record: &Value,
     ) -> R<(Value, Option<String>)> {
         let agent = self.get_agent(owner, admin, agent_id)?;
-        match self.workspace_directory(&agent, workspace) {
-            Ok(directory) => Ok((directory, None)),
-            Err(reason) if !workspace.is_null() => {
-                Ok((self.merge_pinned_oi(&agent, &[])?, Some(reason)))
-            }
-            Err(reason) => Err(reason),
+        if let Some(pins) = record["oi_bindings"].as_array() {
+            self.restore_selection(&agent, pins, record["workspace_diagnostic"].as_str())
+        } else if record.get("workspace_ref").is_some() {
+            self.project_selection(&agent, &json!({"workspace":record}), false)
+        } else {
+            self.project_selection(&agent, record, false)
         }
     }
 
@@ -404,8 +751,11 @@ impl Catalog {
         self.workspace_directory(&self.get_agent(owner, admin, agent_id)?, workspace)
     }
 
-    pub fn workspaces_for(&self, owner: &str, admin: bool, agent_id: &str) -> R<Value> {
-        let agent = self.get_agent(owner, admin, agent_id)?;
+    pub fn workspaces_for(&self, owner: &str, admin: bool, agent_id: &str, all: bool) -> R<Value> {
+        let mut agent = self.get_agent(owner, admin, agent_id)?;
+        if all && admin {
+            agent["workspace_policy"] = json!("all")
+        }
         let selected = self.selected_members(&agent, OiScope::ListWorkspaces)?;
         let instances: BTreeSet<_> = selected
             .iter()
@@ -415,16 +765,20 @@ impl Catalog {
         let mut options = Vec::new();
         for instance in instances {
             let settings = self.get("settings", instance)?;
-            for p in &profiles(&settings, instance, &selected)? {
+            for p in profiles(&settings, instance, &selected)? {
+                if !allowed(&agent, &json!(instance), &p) {
+                    continue;
+                }
                 let roles: Vec<_> = selected
                     .iter()
-                    .filter(|t| t["instance"] == instance && t["source"] == "oi")
-                    .filter_map(|t| role(p, t))
+                    .filter(|t| t["source"] == "oi" && t["instance"] == instance)
+                    .filter_map(|t| role(&p, t))
                     .collect();
                 if !roles.is_empty() {
                     options.push(
                         json!({"instance":instance,"workspace_ref":p["workspace_ref"],
-                        "service":p["service"],"host":p["host"],"actions":roles}),
+                        "service":p["service"],"host":p["host"],"actions":roles,"legacy_workspace_ref":p["legacy_workspace_ref"],
+                        "alias":project_alias(&settings,&p)?,"name":p["name"]}),
                     );
                 }
             }
@@ -432,104 +786,224 @@ impl Catalog {
         Ok(json!(options))
     }
 
-    pub(super) fn workspace_directory(&self, agent: &Value, workspace: &Value) -> R<Value> {
-        let mut tools = self.selected_members(agent, OiScope::Session(workspace))?;
-        let mut connections = BTreeMap::new();
-        for tool in tools.iter_mut().filter(|t| t["source"] == "oi") {
-            let instance = string(tool, "instance")?;
-            if !connections.contains_key(instance) {
-                connections.insert(instance.to_owned(), self.get("settings", instance)?);
+    pub fn services_for(&self, owner: &str, admin: bool, agent_id: &str) -> R<Value> {
+        let agent = self.get_agent(owner, admin, agent_id)?;
+        let mut rows = BTreeMap::new();
+        for t in self.selected_members(&agent, OiScope::ListWorkspaces)? {
+            if t["source"] != "oi" || t["binding"]["managed"].is_object() {
+                continue;
             }
-            let settings = &connections[instance];
-            if settings["revision"] != tool["settings_revision"] {
+            let key = string(&t, "toolset")?.to_string();
+            if rows.contains_key(&key) {
+                continue;
+            }
+            let set = self.get("toolset", &key)?;
+            let service = &t["binding"]["service"];
+            let kind = if t["binding"]["manager"] == true {
+                "manager"
+            } else {
+                "ordinary"
+            };
+            rows.insert(key.clone(),json!({"id":key,"instance":t["instance"],"service":service,"kind":kind,"name":service,"host":set["host"],"hosts":set["hosts"]}));
+        }
+        Ok(json!(rows.into_values().collect::<Vec<_>>()))
+    }
+
+    pub(super) fn validate_agent_selection(&self, a: &Value, previous: Option<&Value>) -> R<()> {
+        if a.get("workspace_policy")
+            .is_some_and(|v| !matches!(v.as_str(), Some("all" | "none" | "selected")))
+            || a.get("workspace_code_mode_only")
+                .is_some_and(|v| !v.is_boolean())
+        {
+            return Err("invalid: workspace policy or invocation mode".into());
+        }
+        if let Some(allow) = a.get("allowed_workspaces") {
+            validate_projects(allow)?;
+        }
+        let defaults = default_selection(a);
+        validate_options(&defaults)?;
+        // Reloading an unchanged Agent or editing its description must work
+        // while a Host is offline. New Sessions still resolve defaults live.
+        if previous.is_some_and(|old| {
+            default_selection(old) == defaults
+                && [
+                    "owner",
+                    "grants",
+                    "tools",
+                    "workspace_policy",
+                    "allowed_workspaces",
+                    "workspace_code_mode_only",
+                ]
+                .iter()
+                .all(|k| old[*k] == a[*k])
+        }) {
+            return Ok(());
+        }
+        if !defaults["services"].is_null() {
+            for service in array(&defaults["services"]) {
+                if self.get("toolset", service.as_str().unwrap())?["kind"] == "manager" {
+                    return Err("forbidden: management requires explicit Session opt-in".into());
+                }
+            }
+        }
+        self.project_selection(a, &defaults, true)?;
+        Ok(())
+    }
+
+    // Resolve omissions only on creation. A PATCH always starts from the stored
+    // sets, so clearing either set cannot accidentally re-enable Agent defaults.
+    pub fn prepare_selection(
+        &self,
+        agent: &Value,
+        previous: Option<&Value>,
+        input: &Value,
+    ) -> R<Value> {
+        validate_options(input)?;
+        let mut merged = previous
+            .map(|p| json!({"workspaces":selectors(p),"services":p["services"]}))
+            .unwrap_or_else(|| default_selection(agent));
+        if input.get("workspaces").is_some() || input.get("workspace").is_some() {
+            merged["workspaces"] = json!(selectors(input));
+        }
+        if let Some(services) = input.get("services") {
+            merged["services"] = services.clone();
+        }
+        if merged["services"].is_null() {
+            let mut sets = BTreeSet::new();
+            for t in self.selected_members(agent, OiScope::ListWorkspaces)? {
+                if t["source"] == "oi"
+                    && t["binding"]["managed"].is_null()
+                    && t["binding"]["manager"] != true
+                {
+                    sets.insert(string(&t, "toolset")?.to_owned());
+                }
+            }
+            merged["services"] = json!(sets);
+        }
+        // Old offline choices remain visible. Fresh choices must resolve and any
+        // collision is rejected before the session is changed.
+        if let Some(old) = previous {
+            let new_ws = selectors(&merged);
+            let before = selectors(old);
+            let added: Vec<_> = new_ws.iter().filter(|w| !before.contains(w)).collect();
+            let extra: Vec<_> = array(&merged["services"])
+                .filter(|s| !array(&old["services"]).any(|v| v == *s))
+                .collect();
+            if !added.is_empty() || !extra.is_empty() {
+                self.project_selection(agent, &json!({"workspaces":added,"services":extra}), true)?;
+            }
+            self.project_selection(agent, &merged, false)?;
+        } else {
+            self.project_selection(agent, &merged, true)?;
+        }
+        let choices = selectors(&merged);
+        merged["workspace"] = if choices.len() == 1 {
+            choices[0].clone()
+        } else {
+            Value::Null
+        };
+        merged["workspaces"] = json!(choices);
+        Ok(merged)
+    }
+
+    pub fn preview_selection(
+        &self,
+        agent: &Value,
+        previous: Option<&Value>,
+        body: &Value,
+    ) -> R<Value> {
+        let selected = self.prepare_selection(agent, previous, body)?;
+        Ok(self
+            .project_selection(agent, &selected, previous.is_none())?
+            .0)
+    }
+
+    pub(super) fn workspace_directory(&self, agent: &Value, workspace: &Value) -> R<Value> {
+        Ok(self
+            .project_selection(agent, &json!({"workspace":workspace}), true)?
+            .0)
+    }
+
+    // Authorization is re-evaluated against the specific origin seen by the
+    // model. Never promote the Agent's other grants into the pinned selection.
+    pub(super) fn recheck_oi(&self, agent: &Value, old: &Value) -> R<Value> {
+        let w = &old["binding"]["workspace"];
+        let sets = if old["binding"]["managed"].is_null() {
+            json!([old["toolset"]])
+        } else {
+            json!([])
+        };
+        Ok(self
+            .project_selection(agent, &json!({"workspace":w,"services":sets}), true)?
+            .0)
+    }
+
+    pub(super) fn project_selection(
+        &self,
+        agent: &Value,
+        record: &Value,
+        strict: bool,
+    ) -> R<(Value, Option<String>)> {
+        let selected = self.selected_members(agent, OiScope::ListWorkspaces)?;
+        let mut errors = vec![];
+        let mut connections = BTreeMap::new();
+        for t in selected.iter().filter(|t| t["source"] == "oi") {
+            let instance = string(t, "instance")?;
+            if !connections.contains_key(instance) {
+                connections.insert(instance.to_string(), self.get("settings", instance)?);
+            }
+            if binding_revision(&connections[instance]) != t["settings_revision"] {
                 return Err("conflict: OIS connection changed during tool selection".into());
             }
-            // Also normalize catalogs synchronized before tools became deferred.
-            tool["model_name"] = json!(service_name(
-                settings,
-                string(&tool["binding"], "service")?,
-                string(&tool["binding"], "member")?
-            )?);
-            tool["direct"] = json!(false);
         }
-        if !workspace.is_null() {
-            let instance = string(workspace, "instance")?;
-            let reference = string(workspace, "workspace_ref")?;
-            let settings = connections
-                .get(instance)
-                .ok_or("forbidden: Workspace unavailable to this Agent")?;
-            if workspace
-                .get("settings_revision")
-                .is_some_and(|v| *v != settings["revision"])
-            {
-                return Err("conflict: Workspace binding changed since this Run started".into());
-            }
-            let profiles = profiles(settings, instance, &tools)?;
-            let p = profiles
-                .iter()
-                .find(|p| p["workspace_ref"] == reference)
-                .ok_or("forbidden: unknown Workspace for this connection")?;
-            if workspace
-                .get("managed_revision")
-                .is_some_and(|r| *r != p["managed_revision"])
-            {
-                return Err(
-                    "conflict: OIS Workspace binding changed since this Run started".into(),
-                );
-            }
-            let mut found = false;
-            let mut active = Vec::new();
-            for mut tool in tools {
-                if tool["source"] == "oi"
-                    && tool["instance"] == instance
-                    && tool["binding"]["service"] == p["service"]
-                {
-                    if let Some(action) = role(p, &tool) {
-                        tool["model_name"] = json!(workspace_name(
-                            string(p, "host")?,
-                            if p["managed_revision"].is_null() {
-                                string(&tool["binding"], "member")?
-                            } else {
-                                action
-                            }
-                        )?);
-                        tool["direct"] = json!(true);
-                        found = true;
-                    } else if !ordinary_workspace_member(settings, p, &tool) {
-                        continue;
-                    }
-                    tool["binding"]["workspace"] = json!({"instance":instance,"workspace_ref":reference,
-                        "host":p["host"],"settings_revision":settings["revision"]});
-                    if !p["managed_revision"].is_null() {
-                        tool["binding"]["workspace"]["managed_revision"] =
-                            p["managed_revision"].clone();
-                    }
+        let mut active = Vec::new();
+        for w in selectors(record) {
+            let instance = string(&w, "instance")?;
+            let reference = string(&w, "workspace_ref")?;
+            let choice = (|| -> R<Value> {
+                if !self.workspace_enabled() {
+                    return Err("forbidden: disabled or outside the Agent workspace policy".into());
                 }
-                active.push(tool);
-            }
-            if !found {
-                return Err(
-                    "forbidden: Workspace has no selected and granted members on its channel"
-                        .into(),
-                );
-            }
-            // Today's OI transport addresses a fixed channel/app/action. Distinct
-            // project names cannot create isolated directories on a shared source.
-            if array(&settings["workspaces"]).count() > 1 {
-                let registered = self.all("tool")?;
-                for tool in active
-                    .iter()
-                    .filter(|t| !t["binding"]["workspace"].is_null())
+                let settings = connections
+                    .get(instance)
+                    .ok_or("forbidden: Workspace unavailable to this Agent")?;
+                let p = profiles(settings, instance, &selected)?
+                    .into_iter()
+                    .find(|p| {
+                        matches_ref(p, &w["workspace_ref"]) && allowed(agent, &w["instance"], p)
+                    })
+                    .ok_or("forbidden: unknown Workspace for this connection")?;
+                if w.get("settings_revision")
+                    .is_some_and(|v| *v != binding_revision(settings))
+                    || w.get("managed_revision")
+                        .is_some_and(|r| *r != p["managed_revision"])
                 {
-                    let source = &tool["binding"]["source"];
-                    for other in array(&settings["workspaces"])
-                        .filter(|other| other["workspace_ref"] != reference)
+                    return Err("conflict: Workspace binding changed since this Run started".into());
+                }
+                let matches: Vec<_> = selected
+                    .iter()
+                    .filter(|t| {
+                        t["source"] == "oi" && t["instance"] == instance && role(&p, t).is_some()
+                    })
+                    .collect();
+                if matches.is_empty() {
+                    return Err(
+                        "forbidden: Workspace has no selected and granted members on its channel"
+                            .into(),
+                    );
+                }
+                if array(&settings["workspaces"]).count() > 1 {
+                    let registered = self.all("tool")?;
+                    for other in
+                        array(&settings["workspaces"]).filter(|v| v["workspace_ref"] != reference)
                     {
                         if registered.iter().any(|t| {
                             t["source"] == "oi"
                                 && t["instance"] == instance
-                                && t["binding"]["source"] == *source
                                 && role(other, t).is_some()
+                                && matches
+                                    .iter()
+                                    .any(|m| m["binding"]["source"] == t["binding"]["source"])
                         }) {
                             return Err(format!(
                                 "conflict: Workspaces {reference} and {} share a fixed OI source; bind distinct project instances",
@@ -538,11 +1012,99 @@ impl Catalog {
                         }
                     }
                 }
+                Ok(p)
+            })();
+            match choice {
+                Ok(p) => active.push((instance.to_string(), p)),
+                Err(e) if strict => return Err(format!("{e} ({instance}/{reference})")),
+                Err(e) => errors.push(format!("{instance}/{reference}: {e}")),
             }
-            tools = active;
         }
-        check_names(&tools)?;
-        Ok(json!(tools))
+
+        let services = &record["services"];
+        let mut found_sets = BTreeSet::new();
+        let mut result = Vec::new();
+        for mut t in selected {
+            if t["source"] != "oi" {
+                result.push(t);
+                continue;
+            }
+            let instance = string(&t, "instance")?.to_owned();
+            let settings = &connections[&instance];
+            let key = string(&t, "toolset")?.to_owned();
+            let managed = t["binding"]["managed"].is_object();
+            let manager = t["binding"]["manager"] == true;
+            let ordinary_enabled = if services.is_null() {
+                !manager
+            } else {
+                includes(services, &key)
+            };
+            if !managed && ordinary_enabled {
+                found_sets.insert(key);
+            }
+            let associated: Vec<_> = active
+                .iter()
+                .filter(|(i, p)| i == &instance && p["service"] == t["binding"]["service"])
+                .map(|(_, p)| p)
+                .collect();
+            let target = associated
+                .iter()
+                .find_map(|p| role(p, &t).map(|action| (*p, action)));
+            t["direct"] = json!(false);
+            t["model_name"] = json!(service_name(
+                settings,
+                string(&t["binding"], "service")?,
+                string(&t["binding"], "member")?
+            )?);
+            if let Some((p, action)) = target {
+                let alias = project_alias(settings, p)?;
+                let member = if p["managed_revision"].is_null() {
+                    string(&t["binding"], "member")?
+                } else {
+                    action
+                };
+                let standard = ACTIONS.contains(
+                    &t["binding"]["source"]["action"]
+                        .as_str()
+                        .unwrap_or_default(),
+                );
+                let direct = standard && agent["workspace_code_mode_only"] != true;
+                t["model_name"] = json!(if direct {
+                    workspace_name(alias, member)?
+                } else {
+                    format!("{alias}_{member}")
+                });
+                t["direct"] = json!(direct);
+                tag_project(&mut t, settings, p, &instance)?;
+            } else if managed || !ordinary_enabled {
+                continue;
+            } else if !associated.is_empty() {
+                // Legacy hand-configured services can contain several projects
+                // plus ordinary members. Never leak a sibling project's actions.
+                let Some(p) = associated
+                    .into_iter()
+                    .find(|p| ordinary_workspace_member(settings, p, &t))
+                else {
+                    continue;
+                };
+                tag_project(&mut t, settings, p, &instance)?;
+            }
+            result.push(t);
+        }
+        for key in array(services).filter_map(Value::as_str) {
+            if !found_sets.contains(key) {
+                let reason = format!("forbidden: Service {key} is unavailable to this Agent");
+                if strict {
+                    return Err(reason);
+                }
+                errors.push(reason);
+            }
+        }
+        let result = deduplicate(result)?;
+        Ok((
+            json!(result),
+            (!errors.is_empty()).then(|| errors.join("; ")),
+        ))
     }
 
     pub(super) fn oi_presentation_upgrade(&self, old: &Value, curr: &Value) -> R<bool> {

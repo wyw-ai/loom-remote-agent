@@ -39,26 +39,71 @@ impl Catalog {
         let (req, authenticated) = self
             .oi_request(settings, Method::GET, "/api/v1/consumer/services")
             .await?;
-        let response = req
-            .send()
-            .await
-            .map_err(|e| format!("OI catalog: {}", e.without_url()))?;
-        if !response.status().is_success() {
-            return Err(format!("OI catalog HTTP status {}", response.status()));
-        }
-        let mut data = response_json(response).await?;
-        match data.get_mut("services").map(Value::take) {
-            Some(Value::Array(services)) => {
-                if !authenticated && services.iter().any(|s| s.get("workspaces").is_some()) {
-                    return Err("forbidden: workspace catalog requires a paired OIS".into());
-                }
-                let issues = array(&data["workspace_issues"])
-                    .filter(|i| authenticated && i["host"].is_string() && i["code"].is_string())
-                    .map(|i| json!({"host":i["host"],"code":i["code"]}))
-                    .collect();
-                Ok((services, issues))
+        let req = req.header("Loom-Catalog-Limit", "100");
+        let mut services = Vec::new();
+        let mut issues = Vec::new();
+        let mut revision = None;
+        let mut cursor: Option<String> = None;
+        let mut seen = BTreeSet::new();
+        // Resolve one immutable authorized view, including every page, before
+        // replacing anything in the local cache. Cursors are never URLs.
+        loop {
+            let mut page = req.try_clone().ok_or("invalid: OIS directory request")?;
+            if let Some(ref key) = cursor {
+                page = page.query(&[("cursor", key)]);
             }
-            _ => Err("invalid: OIS consumer catalog requires services".into()),
+            let response = page
+                .send()
+                .await
+                .map_err(|e| format!("OI catalog: {}", e.without_url()))?;
+            if !response.status().is_success() {
+                return Err(format!("OI catalog HTTP status {}", response.status()));
+            }
+            let mut data = response_json(response).await?;
+            if (data.get("instance_id").is_some()
+                || cursor.is_some()
+                || !data["next_cursor"].is_null())
+                && data["instance_id"] != settings["ois_instance_id"]
+            {
+                return Err("conflict: OIS catalog identity changed".into());
+            }
+            if let Some(ref rev) = revision {
+                if data["revision"] != *rev {
+                    return Err("conflict: OIS catalog changed during pagination".into());
+                }
+            } else {
+                issues.extend(
+                    array(&data["workspace_issues"])
+                        .filter(|i| authenticated && i["host"].is_string() && i["code"].is_string())
+                        .map(|i| json!({"host":i["host"],"code":i["code"]})),
+                );
+            }
+            let Some(Value::Array(items)) = data.get_mut("services").map(Value::take) else {
+                return Err("invalid: OIS consumer catalog requires services".into());
+            };
+            if !authenticated
+                && items
+                    .iter()
+                    .any(|s| oi_workspace::service_kind(s) != "ordinary")
+            {
+                return Err("forbidden: workspace catalog requires a paired OIS".into());
+            }
+            services.extend(items);
+            if data["next_cursor"].is_null() {
+                return Ok((services, issues));
+            }
+            let next = string(&data, "next_cursor")?;
+            let rev = string(&data, "revision")?;
+            if rev.is_empty()
+                || next.is_empty()
+                || next.len() > 4096
+                || seen.len() >= 1024
+                || !seen.insert(next.to_owned())
+            {
+                return Err("invalid: OIS catalog revision or cursor".into());
+            }
+            revision = Some(rev.to_owned());
+            cursor = Some(next.to_owned());
         }
     }
 
@@ -73,14 +118,17 @@ impl Catalog {
         let binding = &tool["binding"];
         let mut body = json!({"service":binding["service"],"action":binding["member"],
             "expected_source":binding["source"],"arguments":args});
-        if let Some(managed) = binding.get("managed") {
+        if let Some(managed) = binding.get("managed").or_else(|| binding.get("execution")) {
             body["workspace"] =
                 json!({"workspace_ref":managed["workspace_ref"],"revision":managed["revision"]});
+        }
+        if binding["manager"] == true {
+            body["idempotency_key"] = tracking["idempotency_key"].clone();
         }
         let (request, authenticated) = self
             .oi_request(&settings, Method::POST, "/api/v1/exec")
             .await?;
-        if !authenticated && binding.get("managed").is_some() {
+        if !authenticated && (body.get("workspace").is_some() || binding["manager"] == true) {
             return Err("forbidden: workspace calls require a paired OIS".into());
         }
         let request = request

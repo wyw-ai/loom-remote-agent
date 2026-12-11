@@ -61,6 +61,7 @@ impl From<serde_json::Error> for StoreError {
 #[derive(Clone)]
 pub struct Store {
     db: Arc<Mutex<Connection>>,
+    catalog: Option<crate::catalog::Catalog>,
 }
 
 #[derive(Debug, Clone)]
@@ -158,24 +159,43 @@ fn create_session_in(c: &Connection, owner: &str, mut body: Value) -> Result<Val
         .or(body["session_id"].as_str())
         .map(str::to_owned)
         .unwrap_or_else(|| id("ses"));
-    if body.get("workspace").is_none()
-        && let Some(agent) = body["agent_id"].as_str()
+    if let Some(agent) = body["agent_id"].as_str()
+        && (body.get("workspaces").is_none() || body.get("services").is_none())
     {
         let default: Option<String> = c
             .query_row(
-                "SELECT v.document->'default_workspace' FROM catalog_current a
+                "SELECT v.document FROM catalog_current a
              JOIN catalog_versions v USING(kind,id,rev) WHERE a.kind='agent'
              AND a.id=? AND v.document->>'owner'=?",
                 params![agent, owner],
                 |row| row.get(0),
             )
-            .optional()?
-            .flatten();
+            .optional()?;
         if let Some(value) = default {
-            body["workspace"] = serde_json::from_str(&value)?;
+            let agent: Value = serde_json::from_str(&value)?;
+            if body.get("workspace").is_none() && body.get("workspaces").is_none() {
+                if agent["default_workspaces"].is_array() {
+                    body["workspaces"] = agent["default_workspaces"].clone();
+                } else {
+                    body["workspace"] = agent["default_workspace"].clone();
+                }
+            }
+            if body.get("services").is_none() && agent["default_services"].is_array() {
+                body["services"] = agent["default_services"].clone();
+            }
         }
     }
+    normalize_workspaces(&mut body);
     create(c, owner, "session", &key, None, body)
+}
+fn normalize_workspaces(record: &mut Value) {
+    let ws = crate::catalog::selectors(record);
+    record["workspace"] = if ws.len() == 1 {
+        ws[0].clone()
+    } else {
+        Value::Null
+    };
+    record["workspaces"] = Value::Array(ws);
 }
 fn fetch_many(c: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Vec<Value>> {
     let mut stmt = c.prepare(sql)?;
@@ -349,7 +369,32 @@ impl Store {
         ")?;
         Ok(Self {
             db: Arc::new(Mutex::new(c)),
+            catalog: None,
         })
+    }
+    pub fn with_catalog(mut self, catalog: crate::catalog::Catalog) -> Result<Self> {
+        // Older Sessions had no Service field. Materialize their prior bindings
+        // once, before starting discovery or accepting new grants.
+        self.tx(|c| {
+            let old = fetch_many(c, "SELECT doc FROM objects WHERE kind='session'
+                AND json_type(doc,'$.agent_id')='text' AND coalesce(json_type(doc,'$.services'),'null')='null'", [])?;
+            let mut choices = std::collections::BTreeMap::new();
+            for mut session in old {
+                let owner = field(&session,"owner")?;
+                let id = field(&session,"agent_id")?;
+                let key = (owner.to_owned(),id.to_owned());
+                if !choices.contains_key(&key) {
+                    let services = catalog.legacy_services(owner,id).map_err(StoreError::Storage)?;
+                    choices.insert(key.clone(),services);
+                }
+                session["services"] = choices[&key].clone();
+                normalize_workspaces(&mut session);
+                save(c, "session", &session)?;
+            }
+            Ok(())
+        })?;
+        self.catalog = Some(catalog);
+        Ok(self)
     }
     fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let c = self
@@ -445,10 +490,32 @@ impl Store {
     pub fn create_session(&self, owner: &str, body: Value) -> Result<Value> {
         self.tx(|c| create_session_in(c, owner, body))
     }
+    #[cfg(test)]
     pub fn select_workspace(&self, owner: &str, sid: &str, selection: &Value) -> Result<Value> {
+        let previous = self.get(owner, "session", sid)?;
+        let mut next = json!({"workspace":selection});
+        normalize_workspaces(&mut next);
+        self.select_resources(owner, sid, &previous, &next)
+    }
+    pub fn select_resources(
+        &self,
+        owner: &str,
+        sid: &str,
+        before: &Value,
+        next: &Value,
+    ) -> Result<Value> {
         self.tx(|c| {
             let mut session = load(c, owner, "session", sid)?;
-            session["workspace"] = selection.clone();
+            for field in ["workspaces", "workspace", "services"] {
+                if session[field] != before[field] {
+                    return Err(StoreError::Conflict(
+                        "Session selection changed; reload and retry".into(),
+                    ));
+                }
+                if let Some(value) = next.get(field) {
+                    session[field] = value.clone();
+                }
+            }
             save(c, "session", &session)?;
             Ok(session)
         })

@@ -197,7 +197,11 @@ async fn grants(
     url: &Url,
     token: Option<&str>,
 ) -> Result<(usize, bool, bool), ApiError> {
-    let mut req = app.http.get(url.join(CATALOG).expect("static OIS route"));
+    // The handshake only needs to know whether any Service is visible.
+    let mut req = app
+        .http
+        .get(url.join(CATALOG).expect("static OIS route"))
+        .header("Loom-Catalog-Limit", "1");
     if let Some(token) = token {
         if !secure_token_transport(url) {
             return Err(bad("请使用 HTTPS 连接受保护的远端 OIS。"));
@@ -422,8 +426,8 @@ async fn enable(app: &App, who: &Identity, base: &str, identity: &str) -> Result
                 "此 OIS 已通过另一个地址配置。".into(),
             ));
         }
-        if old["enabled"] != true {
-            if let Err(e) = manage(
+        if old["enabled"] != true
+            && let Err(e) = manage(
                 app,
                 who,
                 "PATCH",
@@ -436,7 +440,6 @@ async fn enable(app: &App, who: &Identity, base: &str, identity: &str) -> Result
                     continue;
                 }
                 return Err(e);
-            }
         }
         return Ok(Bound {
             key: name.into(),

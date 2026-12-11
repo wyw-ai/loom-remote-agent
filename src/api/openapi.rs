@@ -11,6 +11,8 @@ const PUBLIC: &[(&str, &str)] = &[
     ("agents/{id}", "get patch"),
     ("agents/{id}/tools", "get"),
     ("agents/{id}/workspaces", "get"),
+    ("agents/{id}/oi-services", "get"),
+    ("agents/{id}/tools/preview", "post"),
     ("sessions", "get post"),
     ("sessions/{id}", "get patch"),
     ("sessions/{id}/runs", "get"),
@@ -53,6 +55,8 @@ const PUBLIC: &[(&str, &str)] = &[
     ("openapi.json", "get"),
 ];
 const ADMIN: &[(&str, &str)] = &[
+    ("workspace-managers", "get"),
+    ("workspace-managers/{instance}/{service}/{action}", "post"),
     ("oi/local", "get"),
     ("oi/connect", "post"),
     ("oi/pairings/{pairing_id}/complete", "post"),
@@ -186,9 +190,17 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                 ("sessions", "post")
                     | ("sessions/{id}", "patch")
                     | ("sessions/{id}/branches", "post")
+                    | ("agents/{id}/tools/preview", "post")
             ) {
                 op["requestBody"]["content"]["application/json"]["schema"]["properties"]["workspace"] =
                     json!({"$ref":"#/components/schemas/WorkspaceSelection"});
+                let props =
+                    &mut op["requestBody"]["content"]["application/json"]["schema"]["properties"];
+                props["workspaces"] = json!({"$ref":"#/components/schemas/WorkspaceList"});
+                props["services"] = json!({"$ref":"#/components/schemas/ServiceList"});
+                if path == "agents/{id}/tools/preview" {
+                    props["session_id"] = json!({"type":"string","description":"Preview an existing Session, retaining previously selected unavailable resources."});
+                }
             }
             if matches!(
                 (path, method),
@@ -196,6 +208,17 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
             ) {
                 op["requestBody"]["content"]["application/json"]["schema"]["properties"]["default_workspace"] =
                     json!({"$ref":"#/components/schemas/WorkspaceSelection"});
+                let props =
+                    &mut op["requestBody"]["content"]["application/json"]["schema"]["properties"];
+                props["workspace_policy"] = json!({"enum":["all","selected","none"]});
+                props["allowed_workspaces"] = json!({"$ref":"#/components/schemas/WorkspaceList"});
+                props["default_workspaces"] = json!({"$ref":"#/components/schemas/WorkspaceList"});
+                props["default_services"] = json!({"$ref":"#/components/schemas/ServiceList"});
+                props["workspace_code_mode_only"] = json!({"type":"boolean"});
+                props["grants"]["type"] = json!("object");
+                props["grants"]["properties"]["service_hosts"] = json!({
+                    "type":"object","description":"Full ordinary Toolset ID to allowed Host IDs. Omit an entry to allow all hosts. An empty list allows none.",
+                    "additionalProperties":{"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1}}});
             }
             if path == "agents/{id}/workspaces" {
                 op["summary"] = json!(
@@ -203,10 +226,13 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                 );
             }
             if path == "sessions/{id}" && method == "patch" {
-                op["summary"] = json!("Select a Workspace for future Runs or clear the selection");
+                op["summary"] = json!(
+                    "Change workspace or Service sets for future Runs; [] clears, omitted sets stay unchanged"
+                );
                 op["requestBody"]["required"] = json!(true);
                 let schema = &mut op["requestBody"]["content"]["application/json"]["schema"];
-                schema["required"] = json!(["workspace"]);
+                schema["minProperties"] = json!(1);
+                schema["not"] = json!({"required":["workspace","workspaces"]});
                 schema["additionalProperties"] = json!(false);
             }
             entry[method] = op;
@@ -216,5 +242,7 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
         "required":["instance","workspace_ref"],"properties":{"instance":{"type":"string","minLength":1},
         "workspace_ref":{"type":"string","minLength":1}}}]});
     json!({"openapi":"3.1.0","info":{"title":"Loom Harness","version":env!("CARGO_PKG_VERSION")},"security":[{"bearer":[]}],
-        "components":{"securitySchemes":{"bearer":{"type":"http","scheme":"bearer"}},"schemas":{"WorkspaceSelection":workspace}},"paths":paths})
+        "components":{"securitySchemes":{"bearer":{"type":"http","scheme":"bearer"}},"schemas":{"WorkspaceSelection":workspace,
+            "WorkspaceList":{"type":"array","uniqueItems":true,"items":workspace["oneOf"][1]},
+            "ServiceList":{"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1},"description":"Full authorized OI Toolset IDs"}}},"paths":paths})
 }

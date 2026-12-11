@@ -1,0 +1,6 @@
+apiVersion: loom/v1alpha1
+kind: PluginPackage
+id: workspace
+version: "1.0.0"
+entrypoint: plugin.lua
+description: Manage OI workspaces and project authorized OI instances into Session tools.

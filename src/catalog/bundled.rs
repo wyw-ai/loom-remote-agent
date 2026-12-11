@@ -3,7 +3,7 @@ use rusqlite::TransactionBehavior;
 
 const WEBUI_MANIFEST: &str = include_str!("bundled/webui/plugin.yaml");
 const WEBUI_ENTRYPOINT: &str = include_str!("bundled/webui/plugin.lua");
-const WEBUI_VERSION: &str = "1.8.1";
+const WEBUI_VERSION: &str = "1.9.0";
 const WEBUI_1_2_ASSETS: &[&str] = &[
     "index.html",
     "app.css",
@@ -23,6 +23,11 @@ const WEBUI_1_7_ADDITIONS: &[&str] = &[
     "avatar-seasons.webp",
 ];
 const WEBUI_ASSETS: &[(&str, &str, &[u8])] = &[
+    (
+        "workspaces.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("bundled/webui/workspaces.js"),
+    ),
     (
         "index.html",
         "text/html; charset=utf-8",
@@ -96,6 +101,11 @@ const WEBUI_ASSETS: &[(&str, &str, &[u8])] = &[
 ];
 
 const OFFICIAL: &[(&str, &str, &str)] = &[
+    (
+        "workspace",
+        include_str!("bundled/workspace/plugin.yaml"),
+        include_str!("bundled/workspace/plugin.lua"),
+    ),
     (
         "internal-tools",
         include_str!("bundled/internal-tools/plugin.yaml"),
@@ -210,7 +220,7 @@ impl Catalog {
                 version,
                 json!([WEBUI_1_2_ASSETS, &["usage.js", "console-shell.css"]].concat()),
             ),
-            Some(version @ ("1.7.0" | "1.7.1" | "1.8.0")) => (
+            Some(version @ ("1.7.0" | "1.7.1" | "1.8.0" | "1.8.1")) => (
                 version,
                 json!([WEBUI_1_2_ASSETS, WEBUI_1_7_ADDITIONS].concat()),
             ),
@@ -392,6 +402,10 @@ mod tests {
     #[test]
     fn official_webui_upgrade_preserves_disabled_instances_and_owner_scope() {
         for (version, assets) in [
+            (
+                "1.8.1",
+                json!([WEBUI_1_2_ASSETS, WEBUI_1_7_ADDITIONS].concat()),
+            ),
             (
                 "1.8.0",
                 json!([WEBUI_1_2_ASSETS, WEBUI_1_7_ADDITIONS].concat()),

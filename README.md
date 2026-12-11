@@ -24,17 +24,17 @@ cargo run --locked
 
 ### 浏览器工作台
 
-以下步骤适用于当前单选版本。逐工作区管理、Agent 与 Session 多选方案见[工作区目标和验收](docs/spec/goals/oi-http-workspaces.md)。
-
 启动服务后打开 [WebUI](http://127.0.0.1:7331/webui/)，用上面配置的用户令牌连接即可进入聊天。左上角搜索框旁的「+」用于新建 Agent，可以取名并选择头像。点击 Agent 右侧的「+」，选择工作区后再创建会话。点 Agent 名称可以展开或收起会话列表，点会话标题即可继续。手机从左上角打开同一列表。
 
-新建会话会预选目标 Agent 的默认工作区，也可以明确选「无工作区」。在空白对话里直接发送首条消息或点「运行」时，有可选工作区会先确认，没有则直接开始。取消选择会保留原对话和草稿。已有会话可在侧栏切换工作区，从下一次运行生效。
+在管理页打开「OI 连接」，连接 OIS 并按需授权。进入「工作区管理」可按 OIS 和 Host 查看项目、实例、执行 Service 和关联会话。获授管理权后，可在空 Host 上选择环境和已安装的 App 创建工作区，也能调整已有项目、启停或删除。删除保留项目文件和共享包。若只有执行权，仍可选择已发布的工作区。
 
-通过 HTTP 连接新版 OIS 并取得工作区授权后，RA 会自动更新该账号的工作区列表。新连接默认每 5 秒同步一次。Host 上同一项目的可写 filesystem 和 shell 就绪后即可选择，Skills 就绪后再自动加入两个工具。无需在 RA 登记项目或逐个修改 Agent。已有的工具限制仍然生效。切换工作区只影响该 Session，原有的手工配置仍可使用。
+新连接默认每 5 秒同步一次。新工作区自动进入可选列表，普通 Service 需要单独授权。关闭自动接入后可在「工作区管理」中手动接入新项目。Agent 的「工作区与服务」分别设置可用范围和默认项。授予 Agent 管理工具后，还须在具体会话中启用。
+
+新建会话时可以选择多个工作区和多个 Service，也可以全部清空。已有会话保留自己的选择，修改后从下一次运行生效。每个工作区用独立的工具名前缀区分执行位置。同一项目的 Shell、文件和项目 Skill 共享项目根，进程的实际权限由 OI 侧的操作系统账户或容器控制。详见[工作区目标和验收](docs/spec/goals/oi-http-workspaces.md)。
 
 本机随装方式见 [本机工作区](deploy/local-workspace/README.md)。预配置的 RA 使用 `LOOM_OI_LOCAL_URL`、`LOOM_OI_LOCAL_INSTANCE_ID` 和 `LOOM_OI_LOCAL_WORKSPACE_TOKEN` 在启动时连接指定的回环 OIS。多个管理员账号共用一个 RA 时，另设 `LOOM_OI_LOCAL_OWNER` 指定工作区所属账号。令牌只保存在服务器端。RA 本身不启动 Shell，也不直接读写项目目录。
 
-若列表中只有「无工作区」，可在 OI 连接里查看发现状态。检查 Host 是否在线、文件根与 Shell 工作目录是否一致，以及这条连接是否获得工作区授权。旧版 OIS 仍可用[手工配置](docs/spec/reference/oi-http-workspaces.md#legacy-selection)。
+若工作区列表为空，检查 Host 是否在线、执行 Service 是否有可用成员，以及当前账号和 Agent 的授权范围。旧版 OIS 仍可用[手工配置](docs/spec/reference/oi-http-workspaces.md#legacy-selection)。
 
 新建 Agent 时默认选中 Loom 原版头像，也可以从日常表情、工作造型和四季配色中选择。点击聊天顶部的头像即可更换，保存后侧栏、会话和管理总览会使用同一形象。未选过新版头像的 Agent 按标识固定显示一款，浏览时不会改写配置。
 
@@ -44,7 +44,7 @@ cargo run --locked
 
 页面由默认启用的官方 `webui` 插件提供。管理员可以通过 `PATCH /api/plugins/webui` 设置 `{"enabled":false}` 关闭页面入口，已有会话仍保存在服务端。
 
-左下角的齿轮打开管理页。总览展示当前账号的运行状态和最近会话，管理导航按身份提供 Agent、插件、工具和调度入口。打开管理页后，可随时回到原会话继续编辑草稿或查看回复。「搜索」（Ctrl K，macOS 上为 ⌘ K）可跳到资源、会话或 OI 接入。资源详情的「与创造者讨论」会把当前对象带入有权限的创造者对话。可授权创造者通过 `agents.update` 修改自身描述，再回 Agent 详情核实新修订。官方 WebUI 1.0.0 至 1.7.0 实例会升级到 1.7.1，并沿用原有启停和访问范围。
+左下角的齿轮打开管理页。总览展示当前账号的运行状态和最近会话，管理导航按身份提供 Agent、插件、工具和调度入口。打开管理页后，可随时回到原会话继续编辑草稿或查看回复。「搜索」（Ctrl K，macOS 上为 ⌘ K）可跳到资源、会话或 OI 接入。资源详情的「与创造者讨论」会把当前对象带入有权限的创造者对话。可授权创造者通过 `agents.update` 修改自身描述，再回 Agent 详情核实新修订。官方 WebUI 1.0.0 至 1.8.1 实例会升级到 1.9.0，并沿用原有启停和访问范围。
 
 当前对话的一轮回复完成后，如果输入框为空且没有待发图片，WebUI 会自动请求一次下一句推荐。灰色占位文字只作提示，按 Tab 或点「采纳」可填入草稿，编辑后再发送。按 Esc 或直接打字即可忽略。已有草稿、运行失败或取消时跳过，打开历史会话不会补跑。需要时仍可点「推荐」手动生成。
 
@@ -141,3 +141,5 @@ python tests/oi_workspace_e2e.py --ois $env:OIS_BIN --oic $env:OIC_BIN --managem
 ```
 
 浏览器测试读取 `LOOM_PLAYWRIGHT_MODULE`、`LOOM_BROWSER_EXECUTABLE`。服务测试可用 `LOOM_TEST_BIN` 指定可执行文件。可另加 `--live-text` 并设置 `DEEPSEEK_API_KEY`，让 DeepSeek 在单独会话里查找并读取合成 Skill。截图和视觉请求在本机模型夹具内验证。单独运行 `python tests/workbench_e2e.py` 可验收工作台管理、聊天修改自身、审批与 Note，以及窄屏交互。[跨仓验收脚本](tests/oi_workspace_e2e.py) · [工作台浏览器用例](tests/workbench_browser.cjs)
+
+工作区管理联验使用 Loom OI 的 `scripts/build-workspace.py` 为当前系统构建的目录。编译 RA 后运行 `python tests/oi_workspace_manager_e2e.py --bundle <构建目录> --browser`。测试在临时目录启动真实 OIS、OIC 和三个官方 App，用本地模型夹具验证同机多项目、会话多选、工具去重和重启恢复。去掉 `--browser` 可只运行接口联验。

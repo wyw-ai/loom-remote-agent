@@ -121,7 +121,7 @@ impl Store {
                                "source_event_id":event_id,"dispatch_id":did}))?;
                             field(&derived,"id")?.to_owned()
                         }else{event_id.to_owned()};
-                        deliver_in(c,owner,&target_event,v.clone(),Some(&format!("{eid}:{i}")))
+                        deliver_in(self.catalog.as_ref(),c,owner,&target_event,v.clone(),Some(&format!("{eid}:{i}")))
                     })();
                     match result {
                         Ok(d)=>{

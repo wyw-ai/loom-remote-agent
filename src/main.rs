@@ -28,9 +28,11 @@ async fn main() -> Result<()> {
     let cfg = Arc::new(Config::load()?);
     let state = cfg.home.join("state");
     std::fs::create_dir_all(&state)?;
+    let db = store::Store::open(state.join("loom.db"))?;
+    let catalog = catalog::Catalog::open(&cfg.home).map_err(anyhow::Error::msg)?;
     let app = App {
-        db: store::Store::open(state.join("loom.db"))?,
-        catalog: catalog::Catalog::open(&cfg.home).map_err(anyhow::Error::msg)?,
+        db: db.with_catalog(catalog.clone())?,
+        catalog,
         notes: Arc::new(context::NoteStore::new(cfg.home.clone())),
         cfg: cfg.clone(),
         http: reqwest::Client::builder()

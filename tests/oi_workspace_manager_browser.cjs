@@ -1,0 +1,71 @@
+const {chromium} = require(process.env.LOOM_PLAYWRIGHT_MODULE || 'playwright');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+(async () => {
+ const browser=await chromium.launch({executablePath:process.env.LOOM_BROWSER_EXECUTABLE});
+ const p=await browser.newPage({viewport:{width:1366,height:920}});
+ p.setDefaultTimeout(10000);
+ const base=process.env.LOOM_BROWSER_BASE;
+ const d=p.locator('#desk-dialog');
+ const field = name=>d.locator('[name="'+name+'"]');
+ const button = (text,area=p)=>area.getByRole('button',{name:text,exact:true});
+ const shot = name => process.env.LOOM_WORKBENCH_SCREENSHOTS &&
+   p.screenshot({animations:'disabled',path:path.join(process.env.LOOM_WORKBENCH_SCREENSHOTS,name+'.png')});
+ let errors=[];
+ p.on('pageerror',e=>errors.push(e.message));
+
+ try {
+   await p.goto(base+'/webui/#view=workspaces');
+   await p.locator('#connection-button').click();
+   await p.locator('#token-input').fill('admin-token');
+   await p.locator('#credential-save').click();
+   await p.locator('#credential-dialog').waitFor({state:'hidden'});
+   await p.locator('#desk-nav [data-section=workspaces]').waitFor({state:'attached'});
+   if(!p.url().includes('view=workspaces')) await p.goto(base+'/webui/#view=workspaces');
+   await p.locator('.ws-card').filter({hasText:'loom-one'}).waitFor();
+   await p.locator('.ws-card').filter({hasText:'loom-oi'}).waitFor();
+   console.log('PASS browser listed two real projects');
+   await button('新建工作区').click();
+   await field('name').fill('loom-browser');
+   await field('directory').fill('browser');
+   await field('alias').fill('browser');
+   await d.getByLabel(/filesystem/).check();
+   await d.getByLabel(/shell/).check();
+   await button('创建',d).click();
+   await d.waitFor({state:'hidden'});
+   const card = p.locator('.ws-card').filter({hasText:'loom-browser'});
+   await card.waitFor();
+   console.log('PASS browser created workspace');
+   await button('编辑',card).click();
+   await field('name').fill('loom-browser-updated');
+   await d.getByLabel(/skills/).check();
+   await button('保存',d).click();
+   await d.waitFor({state:'hidden'});
+   await card.getByText('loom-browser-updated',{exact:true}).waitFor();
+   await card.getByText('skills',{exact:true}).waitFor();
+   console.log('PASS browser edited workspace name + Skills');
+   await shot('real-projects');
+   await p.goto(base+'/webui/#agent=primary');
+   await p.locator('.agent-new-session[data-agent-id=primary]').click();
+   const choices=p.locator('#new-session-dialog');
+   await choices.getByLabel(/loom-one/).uncheck();
+   await choices.getByLabel(/loom-browser-updated/).check();
+   await choices.getByLabel(/loom-oi/).check();
+   await shot('real-choices');
+   const response = p.waitForResponse(r=>r.url().endsWith('/api/sessions') && r.request().method()==='POST');
+   await button('创建',choices).click();
+   const result = await response;
+   assert.ok(result.ok());
+   const session = await result.json();
+   assert.equal(session.workspaces.length,2);
+   await p.waitForURL(url=>url.hash.includes(session.id));
+   await p.locator('#prompt:enabled').waitFor();
+   assert.deepEqual(errors,[]);
+   console.log('PASS browser created multi-workspace session');
+ } catch(e) {
+   console.log('BROWSER ERRORS:',errors);
+   console.log('DESK CONTENT:',(await p.locator('body').innerText()).slice(-1300));
+   await shot('real-ws-failure');
+   throw e;
+ } finally {await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

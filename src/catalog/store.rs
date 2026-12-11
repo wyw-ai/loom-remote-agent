@@ -98,6 +98,7 @@ impl Catalog {
             .map_err(err)?;
         crate::store::initialize_shared_schema(&tx).map_err(err)?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS catalog_diagnostics(kind TEXT,id TEXT,details TEXT,PRIMARY KEY(kind,id));
+        CREATE TABLE IF NOT EXISTS oi_last_sync(instance TEXT PRIMARY KEY, succeeded_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS catalog_refresh(id TEXT PRIMARY KEY,generation INTEGER NOT NULL);").map_err(err)?;
         crate::store::backfill_agent_prompts(&tx).map_err(err)?;
         tx.commit().map_err(err)
@@ -153,7 +154,8 @@ impl Catalog {
             if value.get("owner").is_none() {
                 value["owner"] = json!("admin");
             }
-            self.validate_agent(&value)?;
+            let previous = self.get("agent", key).ok();
+            self.validate_agent(&value, previous.as_ref())?;
             Ok(value)
         })
     }

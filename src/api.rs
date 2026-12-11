@@ -38,20 +38,39 @@ fn bad(msg: impl Into<String>) -> ApiError {
 fn deny() -> ApiError {
     ApiError(StatusCode::FORBIDDEN, "permission denied".into())
 }
-fn validate_session_workspace(
+fn prepare_choices(
     app: &App,
     owner: &str,
-    agent_id: Option<&str>,
-    workspace: &Value,
+    previous: Option<&Value>,
+    body: &mut Value,
 ) -> Result<(), ApiError> {
-    crate::catalog::validate_workspace_selector(workspace).map_err(catalog_err)?;
-    if workspace.is_null() {
+    let agent_id = body["agent_id"]
+        .as_str()
+        .or_else(|| previous.and_then(|s| s["agent_id"].as_str()));
+    let Some(id) = agent_id else {
+        if ["workspace", "workspaces", "services"]
+            .iter()
+            .any(|k| !body[*k].is_null())
+        {
+            return Err(bad("selecting resources requires a Session Agent"));
+        }
         return Ok(());
-    }
-    let agent = agent_id.ok_or_else(|| bad("selecting a Workspace requires a Session Agent"))?;
-    app.catalog
-        .tools_for_workspace(owner, false, agent, workspace)
+    };
+    let agent = app
+        .catalog
+        .get_agent(owner, false, id)
         .map_err(catalog_err)?;
+    let previous = previous.filter(|s| s["agent_id"] == id);
+    let selection = app
+        .catalog
+        .prepare_selection(&agent, previous, body)
+        .map_err(catalog_err)?;
+    let target = body
+        .as_object_mut()
+        .ok_or_else(|| bad("expected Session options"))?;
+    for (key, value) in selection.as_object().unwrap() {
+        target.insert(key.clone(), value.clone());
+    }
     Ok(())
 }
 fn catalog_err(s: String) -> ApiError {
@@ -297,23 +316,77 @@ async fn route(
         },
         ("GET", ["agents", id, "workspaces"]) => app
             .catalog
-            .workspaces_for(o, who.admin, id)
+            .workspaces_for(o, who.admin, id, q.get("all").is_some_and(|s| s == "true"))
             .map_err(catalog_err),
-        ("POST", ["sessions"]) => {
-            if let Some(a) = body["agent_id"].as_str() {
-                app.catalog.get_agent(o, false, a).map_err(catalog_err)?;
+        ("GET", ["agents", id, "oi-services"]) => app
+            .catalog
+            .services_for(o, who.admin, id)
+            .map_err(catalog_err),
+        ("POST", ["agents", id, "tools", "preview"]) => {
+            let agent = app
+                .catalog
+                .get_agent(o, who.admin, id)
+                .map_err(catalog_err)?;
+            let previous = if let Some(sid) = body.get("session_id") {
+                let session = db.get(
+                    o,
+                    "session",
+                    sid.as_str().ok_or_else(|| bad("invalid Session ID"))?,
+                )?;
+                if session["agent_id"] != *id {
+                    return Err(deny());
+                }
+                Some(session)
+            } else {
+                None
+            };
+            app.catalog
+                .preview_selection(&agent, previous.as_ref(), &body)
+                .map_err(catalog_err)
+        }
+        ("GET", ["workspace-managers"]) => {
+            if !who.admin {
+                return Err(deny());
             }
-            validate_session_workspace(app, o, body["agent_id"].as_str(), &body["workspace"])?;
+            app.catalog
+                .workspace_managers(o, &db.list(o, "session", None)?)
+                .map_err(catalog_err)
+        }
+        ("POST", ["workspace-managers", instance, service, action]) => {
+            if !who.admin {
+                return Err(deny());
+            }
+            let mut result = app
+                .catalog
+                .manager_action(o, instance, service, action, body, key)
+                .await
+                .map_err(catalog_err)?;
+            if *action == "list_workspaces" {
+                // Stopped projects have no execution Service. The Host still
+                // lists them, and deletion must show affected local Sessions.
+                crate::catalog::Catalog::link_sessions(
+                    instance,
+                    &mut result,
+                    &db.list(o, "session", None)?,
+                );
+            }
+            Ok(result)
+        }
+        ("POST", ["sessions"]) => {
+            prepare_choices(app, o, None, &mut body)?;
             Ok(db.create_session(o, body)?)
         }
         ("PATCH", ["sessions", sid]) => {
             let session = db.get(o, "session", sid)?;
-            let workspace = body
-                .get("workspace")
-                .filter(|_| body.as_object().is_some_and(|b| b.len() == 1))
-                .ok_or_else(|| bad("Session PATCH expects only workspace (selection or null)"))?;
-            validate_session_workspace(app, o, session["agent_id"].as_str(), workspace)?;
-            Ok(db.select_workspace(o, sid, workspace)?)
+            if !body.as_object().is_some_and(|b| {
+                !b.is_empty()
+                    && b.keys()
+                        .all(|k| matches!(k.as_str(), "workspace" | "workspaces" | "services"))
+            }) {
+                return Err(bad("Session PATCH expects workspaces or services"));
+            }
+            prepare_choices(app, o, Some(&session), &mut body)?;
+            Ok(db.select_resources(o, sid, &session, &body)?)
         }
         ("POST", ["sessions", sid, "control"]) => {
             let key = key.ok_or_else(|| bad("session control requires Idempotency-Key"))?;
@@ -435,13 +508,7 @@ async fn route(
         ("GET", ["sessions", s, "context", "items"]) => Ok(db.history(o, s)?),
         ("POST", ["sessions", s, "branches"]) => {
             let source = db.get(o, "session", s)?;
-            let agent = body["agent_id"]
-                .as_str()
-                .or_else(|| source["agent_id"].as_str());
-            if let Some(a) = body["agent_id"].as_str() {
-                app.catalog.get_agent(o, false, a).map_err(catalog_err)?;
-            }
-            validate_session_workspace(app, o, agent, &body["workspace"])?;
+            prepare_choices(app, o, Some(&source), &mut body)?;
             let at = body["at"]
                 .as_u64()
                 .or_else(|| body["at"].as_str()?.parse().ok())

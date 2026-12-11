@@ -76,14 +76,13 @@
 .session-setup { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; padding: 18px 21px 22px; }
 #new-session-agent { display: flex; align-items: center; gap: 10px; font-weight: 600; overflow-wrap: anywhere; margin-bottom: 6px; }
 .session-setup label { font-size: 13px; font-weight: 550; }
-#new-session-workspace {
-  appearance: none; width: 100%; min-width: 0; height: 42px; padding: 0 32px 0 12px; text-overflow: ellipsis;
-  border: 1px solid var(--line); border-radius: 10px; background: white; font-size: 14px;
-}
+#new-session-dialog { width: min(470px, calc(100% - 28px)); }
+#new-session-dialog form { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: min(82dvh, 780px); }
+#new-session-dialog .session-setup { overflow: auto; overscroll-behavior: contain; }
+#new-session-workspace { display: grid; min-width: 0; gap: 12px; }
 #new-session-hint { color: var(--muted); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 #new-session-hint.error { color: #af3036; }
 .session-setup .desk-link { justify-self: start; font-size: 13px; }
-@media (max-width: 720px) { #new-session-workspace { font-size: 16px; } }
 .agent-design { padding: 22px 20px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 17px; justify-items: center; }
 #new-agent-preview { width: 96px; height: 96px; }
 #new-agent-name {
@@ -127,7 +126,15 @@
 #session-list[aria-busy="true"]:empty::after { content: "正在读取会话…"; }
 #session-list[data-state="error"]:empty::after { content: "会话列表读取失败"; }
 .agent-picker { margin: 14px 5px 0; padding: 12px 0 0; border-top: 1px solid var(--line); }
-#workspace-select { color: var(--ink); background: white; border-color: var(--line); }
+#workspace-select {
+  position: relative; color: var(--ink); background: white; border-color: var(--line);
+  text-align: left; overflow: hidden; white-space: nowrap;
+}
+#workspace-select::after {
+  content: ""; position: absolute; right: 13px; top: 13px; width: 6px; height: 6px;
+  transform: rotate(45deg); border-right: 1.5px solid var(--muted); border-top: 1.5px solid var(--muted);
+}
+#workspace-select:hover { background: var(--soft); }
 #desk-nav { display: none; }
 .in-desk #desk-nav { display: grid; gap: 23px; }
 .in-desk .agent-directory, .in-desk #workspace-picker, .in-desk #new-agent { display: none; }
@@ -152,6 +159,8 @@
 [data-section="dispatches"] .desk-glyph::after { top: 4px; left: 7px; width: 5px; height: 5px; border: solid; border-width: 0 0 1.5px 1.5px; }
 [data-section="agents"] .desk-glyph::before { inset: 0 5px auto; height: 7px; border: 1.5px solid; border-radius: 50%; }
 [data-section="agents"] .desk-glyph::after { inset: 9px 1px 0; border: 1.5px solid; border-radius: 6px 6px 2px 2px; }
+[data-section="workspaces"] .desk-glyph::before { inset: 4px 0 1px; border: 1.5px solid; border-radius: 2px; }
+[data-section="workspaces"] .desk-glyph::after { inset: 1px 8px auto 0; height: 4px; border: 1.5px solid; border-bottom: 0; border-radius: 2px 3px 0 0; }
 [data-section="tools"] .desk-glyph::before { inset: 2px 1px 10px; border-block: 1.5px solid; }
 [data-section="tools"] .desk-glyph::after { inset: 8px 1px 1px; border: 1.5px solid; border-radius: 1px 1px 3px 3px; }
 [data-section="plugins"] .desk-glyph::before { inset: 5px 3px 4px; border: 1.5px solid; border-radius: 1px 1px 4px 4px; }

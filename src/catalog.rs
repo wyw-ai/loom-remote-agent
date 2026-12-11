@@ -6,8 +6,10 @@ mod oi;
 mod oi_http;
 mod oi_workspace;
 mod resources;
+mod run_selection;
 mod store;
 mod workbench;
+mod workspace_manager;
 use oi_workspace::{ManagedAccess, OiScope};
 use serde_json::{Value, json};
 use std::{
@@ -28,6 +30,7 @@ pub struct ToolScope<'a> {
     pub directory: &'a Value,
 }
 pub use lua::evaluate_dispatch_rule;
+pub(crate) use oi_workspace::selectors;
 pub use oi_workspace::validate_workspace_selector;
 #[derive(Clone)]
 pub struct Catalog {
@@ -257,25 +260,38 @@ impl Catalog {
         } else {
             json!({})
         };
-        self.validate_agent(&agent)?;
+        self.validate_agent(&agent, None)?;
         self.save_agent(key, agent, Some(""))
     }
     pub fn patch_agent(&self, owner: &str, admin: bool, key: &str, patch: Value) -> R<Value> {
-        let mut a = self.get_agent(owner, admin, key)?;
+        let previous = self.get_agent(owner, admin, key)?;
+        let mut a = previous.clone();
         let mut p = patch.clone();
         let fields = p.as_object_mut().ok_or("invalid: expected patch")?;
         for k in ["id", "owner", "template", "revision", "expected_revision"] {
             fields.remove(k);
         }
-        if !admin && fields.contains_key("grants") {
+        if !admin
+            && ["grants", "workspace_policy", "allowed_workspaces"]
+                .iter()
+                .any(|key| fields.contains_key(*key))
+        {
             return Err("forbidden: agent grants".into());
         }
         let rev = patch["expected_revision"]
             .as_str()
             .unwrap_or(string(&a, "revision")?)
             .to_string();
+        if fields.contains_key("default_workspace") && fields.contains_key("default_workspaces") {
+            return Err("invalid: supply either default_workspace or default_workspaces".into());
+        }
+        if fields.contains_key("default_workspace") {
+            a.as_object_mut().unwrap().remove("default_workspaces");
+        } else if fields.contains_key("default_workspaces") {
+            a.as_object_mut().unwrap().remove("default_workspace");
+        }
         merge(&mut a, &p);
-        self.validate_agent(&a)?;
+        self.validate_agent(&a, Some(&previous))?;
         self.save_agent(key, a, Some(&rev))
     }
     fn save_agent(&self, key: &str, a: Value, expect: Option<&str>) -> R<Value> {
@@ -285,7 +301,28 @@ impl Catalog {
         )?;
         self.save("agent", key, a, expect, Some(&p))
     }
-    fn validate_agent(&self, a: &Value) -> R<()> {
+    fn validate_agent(&self, a: &Value, previous: Option<&Value>) -> R<()> {
+        if let Some(hosts) = a["grants"].get("service_hosts") {
+            for (set, names) in hosts
+                .as_object()
+                .ok_or("invalid: expected a Service Host map")?
+            {
+                id(set)?;
+                let mut seen = BTreeSet::new();
+                for host in names
+                    .as_array()
+                    .ok_or("invalid: expected an array of Host IDs")?
+                {
+                    let host = host
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .ok_or("invalid: expected Host ID")?;
+                    if !seen.insert(host) {
+                        return Err("invalid: duplicate Host ID".into());
+                    }
+                }
+            }
+        }
         crate::config::validate_max_rounds(&a["max_rounds"])
             .map_err(|e| format!("invalid: {e}"))?;
         if let Some(e) = a.get("extensions") {
@@ -297,13 +334,7 @@ impl Catalog {
                 schema(s, config)?;
             }
         }
-        self.selected_tools(a)?;
-        let default_workspace = &a["default_workspace"];
-        if !default_workspace.is_null() {
-            validate_workspace_selector(default_workspace)?;
-            self.workspace_directory(a, default_workspace)?;
-        }
-        Ok(())
+        self.validate_agent_selection(a, previous)
     }
     fn package_for(&self, i: &Value) -> R<Value> {
         self.get(
@@ -311,12 +342,13 @@ impl Catalog {
             &format!("{}/{}", string(i, "package")?, string(i, "version")?),
         )
     }
-    fn selected_members(&self, a: &Value, scope: OiScope<'_>) -> R<Vec<Value>> {
+    fn selected_members(&self, a: &Value, scope: OiScope) -> R<Vec<Value>> {
         let mut tools = ToolDefinitions::new();
         let mut sets = Toolsets::new();
         let mut chosen = BTreeSet::new();
         let mut managed_access = BTreeMap::new();
         let grants = &a["grants"];
+        let workspace_enabled = !matches!(scope, OiScope::Exclude) && self.workspace_enabled();
         for (set, group) in [
             ("loom.daily", DAILY),
             ("plugins.authoring", AUTHOR),
@@ -338,6 +370,16 @@ impl Catalog {
                 continue;
             }
             let name = string(&src, "id")?;
+            if src["source"] == "oi"
+                && src["binding"]["managed"].is_null()
+                && src["binding"]["manager"] != true
+                && let Some(hosts) = grants["service_hosts"].get(string(&src, "toolset")?)
+                && src["binding"]["host"]
+                    .as_str()
+                    .is_none_or(|host| !includes(hosts, host))
+            {
+                continue;
+            }
             let own_plugin = src["source"] == "plugin"
                 && src["instance"]
                     .as_str()
@@ -350,20 +392,28 @@ impl Catalog {
                         .is_some_and(|s| includes(&grants["toolsets"], s)))
                 || includes(&grants["tools"], name)
                 || includes(&src["allowed_agents"], a["id"].as_str().unwrap_or(""));
+            if src["source"] == "oi"
+                && src["binding"]["manager"] == true
+                && (!workspace_enabled || !self.management_allowed(string(&src, "instance")?, a)?)
+            {
+                continue;
+            }
             if src["source"] == "oi" && src["binding"]["managed"].is_object() {
                 // A managed member is never an ordinary Service tool, even when
                 // an administrator explicitly granted the whole Toolset.
-                if !scope.includes_managed(&src) {
+                if !workspace_enabled || !oi_workspace::policy_allows(a, &src) {
                     continue;
                 }
                 let instance = string(&src, "instance")?;
                 if !managed_access.contains_key(instance) {
                     managed_access.insert(instance.to_owned(), self.managed_access(a, instance)?);
                 }
-                match managed_access[instance] {
+                match &managed_access[instance] {
                     ManagedAccess::Denied => continue,
                     ManagedAccess::Explicit => {}
-                    ManagedAccess::Automatic => {
+                    ManagedAccess::Admitted(refs)
+                        if !oi_workspace::admitted(refs, &src["binding"]["managed"]) => {}
+                    ManagedAccess::Admitted(_) | ManagedAccess::Automatic => {
                         permitted = true;
                         chosen.insert(name.to_owned());
                     }
@@ -451,7 +501,7 @@ impl Catalog {
         }
         .ok_or("forbidden: tool absent from model snapshot")?;
         let now = if old["source"] == "oi" {
-            self.tools_for_workspace(owner, admin, agent_id, &old["binding"]["workspace"])?
+            self.recheck_oi(&self.get_agent(owner, admin, agent_id)?, old)?
         } else {
             self.tools_with_pinned_oi(owner, admin, agent_id, &[])?
         };

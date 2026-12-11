@@ -19,6 +19,7 @@
   ];
   const portraits = portraitSets.flatMap(([, choices]) => Object.keys(choices));
   const sessionList = el('session-list');
+  const resources = window.LoomWorkspaces;
   const projectPicker = el('workspace-select');
   const sessionDialog = el('new-session-dialog');
   const sessionProject = el('new-session-workspace');
@@ -58,7 +59,7 @@
   const desk = window.createLoomDesk({
     uid,
     agentAvatar,
-    projectLabel,
+    projectLabel:resources.projectLabel,
     recordChat: rememberChatLocation,
     recordView: rememberDeskLocation,
     showChat,
@@ -120,9 +121,9 @@
     listTools: async () => {
       const w = workspace;
       if (!account || !w) return [];
-      const path = chatToolPath(w);
-      const rows = await request(account, path, {signal:w.controller.signal});
-      return workspace === w && chatToolPath(w) === path ? rows : [];
+      const selection = selectedResources(w);
+      const rows = await preview(w);
+      return workspace === w && resources.equal(selectedResources(w), selection) ? rows : [];
     },
     draft: async (text, agentId) => { await showChat({agentId}); return putDraft(text); },
     newChat,
@@ -486,93 +487,85 @@
     }
   }
 
-  function selectedProject(w) {
-    return thread ? thread.session.workspace :
-      (w.draftWorkspace === undefined ? w.agent.default_workspace : w.draftWorkspace);
+  function selectedResources(w) {
+    return thread ? resources.selected(thread.session, w.services || [], w.projects) :
+      (w.draftResources || resources.defaults(w.agent, w.services || [], w.projects));
   }
 
-  function chatToolPath(w) {
-    const project = selectedProject(w);
+  function preview(w) {
     const path = 'agents/' + pathId(w.agent.id) + '/tools';
-    return project ? path + '?' + new URLSearchParams({
-      instance:project.instance, workspace_ref:project.workspace_ref
-    }) : path;
+    const signal = w.controller.signal;
+    // Omission lets the server apply both defaults, even before discovery
+    // finishes. Empty arrays are an explicit request to omit all resources.
+    const body = thread ? {session_id:thread.session.id} : w.draftResources || {};
+    return request(account, path + '/preview', {body, signal});
   }
 
-  function sameProject(p, ref) {
-    return p?.instance === ref?.instance && p?.workspace_ref === ref?.workspace_ref;
-  }
-
-  function projectLabel({host, workspace_ref}) {
-    return host === workspace_ref ? host : host + ' / ' + workspace_ref;
-  }
-
-  function fillProjects(select, projects, selected, preferred) {
-    const index = projects.findIndex(p => sameProject(p, selected));
-    const options = [new Option('无工作区', '')];
-    const instances = new Set(projects.map(p => p.instance));
-    projects.forEach((p, i) => options.push(new Option(
-      (instances.size > 1 ? p.instance + ' · ' : '') + projectLabel(p) +
-        (sameProject(p, preferred) ? '（默认）' : ''), String(i)
-    )));
-    if (selected && index < 0) {
-      const old = new Option(selected.instance + ' / ' + selected.workspace_ref + '（未列出）', 'saved');
-      old.disabled = true;
-      options.push(old);
-    }
-    select.replaceChildren(...options);
-    select.value = selected ? (index < 0 ? 'saved' : String(index)) : '';
-  }
-
-  function projectRef(select, projects) {
-    if (select.value === '') return null;
-    const {instance, workspace_ref} = projects[Number(select.value)];
-    return {instance, workspace_ref};
+  async function readCatalog(identity, agent, signal) {
+    const path = 'agents/' + pathId(agent.id);
+    const [projects, services] = await Promise.all([
+      request(identity, path + '/workspaces', {signal}),
+      request(identity, path + '/oi-services', {signal}),
+    ]);
+    return {projects, services};
   }
 
   function renderProjectPicker(w) {
-    const selected = selectedProject(w);
+    const selected = selectedResources(w);
     const projects = w.projects || [];
-    el('workspace-picker').hidden = !projects.length && !selected;
-    fillProjects(projectPicker, projects, selected);
+    const names = selected.workspaces.map(p => {
+      const row = projects.find(r => resources.projectKey(r) === resources.projectKey(p));
+      return row ? resources.projectLabel(row) : p.workspace_ref + (w.projects ? '（未列出）' : '');
+    });
+    const services = selected.services.length;
+    const summary = [names.length === 1 ? names[0] : names.length ? names.length + ' 个工作区' : '',
+      services ? services + ' 个服务' : ''].filter(Boolean).join(' · ');
+    el('workspace-picker').hidden = false;
+    projectPicker.textContent = summary || '选择工作区与服务';
+    projectPicker.title = [...names, ...selected.services].join('、') || projectPicker.textContent;
   }
 
   async function loadProjects(w) {
     const current = w.projectRequest = (w.projectRequest || 0) + 1;
     try {
-      const projects = await request(account, 'agents/' + pathId(w.agent.id) + '/workspaces', {signal:w.controller.signal});
+      const catalog = await readCatalog(account, w.agent, w.controller.signal);
       if (workspace !== w || w.projectRequest !== current) return;
-      w.projects = projects;
+      Object.assign(w, catalog);
       renderProjectPicker(w);
     } catch (e) {
       if (workspace === w && w.projectRequest === current) {
-        setStatus('无法读取工作区。' + e.message, 'error');
+        setStatus('无法读取工作区与服务。' + e.message, 'error');
       }
     }
   }
 
-  projectPicker.addEventListener('change', async () => {
+  projectPicker.addEventListener('click', async () => {
     const w = workspace, t = thread;
-    if (!w || projectPicker.disabled) return;
-    const selection = projectRef(projectPicker, w.projects);
+    if (!w || projectPicker.disabled || sessionDialog.open) return;
+    drawer(false);
+    const selection = await chooseProject(w.agent, false, true);
+    if (!selection || workspace !== w || thread !== t) return;
     if (!t) {
-      w.draftWorkspace = selection;
+      w.draftResources = selection;
+      renderProjectPicker(w);
       loadHints(w);
       return;
     }
+    const patch = resources.changes(selectedResources(w), selection);
+    if (!Object.keys(patch).length) return;
     t.savingWorkspace = true;
     updateControls();
     try {
       const saved = await request(account, 'sessions/' + pathId(t.session.id), {
-        method:'PATCH', body:{workspace:selection}, signal:w.controller.signal
+        method:'PATCH', body:patch, signal:w.controller.signal
       });
-      t.session.workspace = saved.workspace;
+      for (const key of ['workspaces', 'workspace', 'services']) t.session[key] = saved[key];
       if (thread === t) {
         loadHints(w);
-        setStatus('工作区已更新，从下一次运行生效。');
+        setStatus('工作区与服务已更新，从下一次运行生效。');
       }
     } catch (e) {
-      if (thread === t) setStatus('未能更改工作区。' + e.message, 'error');
+      if (thread === t) setStatus('未能调整会话工具。' + e.message, 'error');
     } finally {
       t.savingWorkspace = false;
       if (workspace === w) { renderProjectPicker(w); updateControls(); }
@@ -617,7 +610,7 @@
 
   async function loadHints(w) {
     const check = ++w.hintCheck;
-    const path = chatToolPath(w);
+    const path = JSON.stringify(selectedResources(w));
     if (w.hintPath !== path) {
       w.hintPath = path;
       w.hints = [];
@@ -625,7 +618,7 @@
       updateControls();
     }
     try {
-      const directory = await request(account, path, {signal:w.controller.signal});
+      const directory = await preview(w);
       if (w !== workspace || w.hintCheck !== check) return;
       const tools = new Set(directory.filter(t => t.source === 'builtin').map(t => t.id));
       const choices = [
@@ -843,20 +836,20 @@
     try {
       let session;
       try {
-        const body = {id, agent_id:w.agent.id, workspace:selection};
+        const body = {id, agent_id:w.agent.id, ...selection};
         session = await request(identity, 'sessions', {body});
       } catch (e) {
         if (e.status !== 409) throw e;
         session = await request(identity, 'sessions/' + pathId(id));
         if (session.agent_id !== w.agent.id) throw e;
-        if (!sameProject(session.workspace, selection)) {
+        if (!resources.equal(resources.selected(session, w.services || [], w.projects), selection)) {
           w.newSessionId = null;
-          throw Error('上次创建的会话使用了不同的工作区。请重新选择后再试。');
+          throw Error('上次创建的会话使用了不同的工作区或服务。请重新选择后再试。');
         }
       }
       if (w !== workspace) return;
       w.newSessionId = null;
-      delete w.draftWorkspace;
+      delete w.draftResources;
       w.sessions = [session, ...w.sessions.filter(s => s.id !== session.id)];
       if (previousThread !== thread) { renderSessions(); return; }
       if (draft) {
@@ -978,106 +971,103 @@
     else el('empty-action').focus({preventScroll: true});
   }
 
-  // Only the destination Agent's default or its unsent draft can preselect a project.
-  // A different conversation's selection must never follow the user into a new one.
-  async function chooseProject(agent, sendFirstMessage) {
-    const identity = account;
-    const source = workspace;
-    const draft = !thread && source?.agent.id === agent.id ? source.draftWorkspace : undefined;
+  // A new conversation only inherits the destination Agent's current defaults,
+  // or its own unsent draft. Editing an existing one starts from its saved sets.
+  async function chooseProject(agent, sendFirstMessage, editing = false) {
+    const identity = account, source = workspace, originalThread = thread;
+    const draft = !thread && source?.agent.id === agent.id ? source.draftResources : undefined;
     const hint = el('new-session-hint'), create = el('new-session-create');
     const retry = el('new-session-retry'), manage = el('new-session-manage');
     const controller = new AbortController();
     const {signal} = controller;
     const current = () => !signal.aborted && identity === account &&
+      (!editing || (originalThread === thread && source === workspace)) &&
       (!sendFirstMessage || (source === workspace && !thread && el('desk-panel').hidden));
-    let projects, selected, preferred, poll;
-    const describe = () => {
-      const missing = sessionProject.value === 'saved';
-      create.disabled = missing;
-      hint.classList.toggle('error', missing);
-      manage.hidden = !identity.identity.admin || (!!projects.length && !missing);
-      hint.textContent = missing ? '之前选择的工作区已不可用，请重新选择。' :
-        projects.length ? '之后可以在侧栏切换工作区，从下一次运行生效。' :
-        identity.identity.admin ? '暂无可用工作区。请检查 OI 授权，以及主机的文件和终端工具是否已就绪。新主机上线后会自动同步。' :
-          '暂无可用工作区，可直接创建会话或联系管理员配置。';
+    let catalog, selected, preferred, poll, target, previous;
+    const render = () => {
+      resources.choices(sessionProject, catalog, selected, preferred, (next, missing) => {
+        selected = next;
+        const stale = missing.workspaces.length || missing.services.length;
+        // A saved Session may keep its offline resources while changing the
+        // rest. A new binding, including a newly selected default, must resolve.
+        const invalid = !!stale && (!previous ||
+          missing.workspaces.some(p => !previous.workspaces.some(w => resources.projectKey(p) === resources.projectKey(w))) ||
+          missing.services.some(id => !previous.services.includes(id)));
+        create.disabled = invalid;
+        hint.classList.toggle('error', invalid);
+        manage.hidden = !identity.identity.admin;
+        hint.textContent = invalid ? '有已选项目不可用，请移除或重新选择。' :
+          stale ? '有不可用的项目，可先保留。其他项目仍可正常使用。' :
+          catalog.projects.length || catalog.services.length ?
+            (editing ? '修改将在下一次运行生效。' : '可多选，留空也可以对话。之后可在侧栏调整。') :
+            '暂无可用工作区或服务，可以直接对话。新项目上线后会自动同步。';
+      });
     };
     async function load() {
-      create.disabled = sessionProject.disabled = true;
+      create.disabled = true;
       manage.hidden = retry.hidden = true;
-      sessionProject.replaceChildren(new Option('正在加载…', ''));
+      sessionProject.replaceChildren();
       hint.classList.remove('error');
-      hint.textContent = '正在读取可用工作区…';
+      hint.textContent = '正在读取可用工作区和服务…';
       try {
-        const path = 'agents/' + pathId(agent.id);
-        const [target, options] = await Promise.all([
-          request(identity, path, {signal}), request(identity, path + '/workspaces', {signal}),
+        const [fresh, options] = await Promise.all([
+          request(identity, 'agents/' + pathId(agent.id), {signal}), readCatalog(identity, agent, signal),
         ]);
         if (!current()) return;
-        projects = options;
-        preferred = target.default_workspace;
-        selected = draft === undefined ? preferred : draft;
-        fillProjects(sessionProject, projects, selected, preferred);
-        sessionProject.disabled = false;
-        describe();
-        if (sessionDialog.open) sessionProject.focus();
+        target = fresh;
+        catalog = options;
+        preferred = resources.defaults(target, catalog.services, catalog.projects);
+        previous = editing && originalThread ? resources.selected(originalThread.session, catalog.services, catalog.projects) : undefined;
+        selected = previous || draft || preferred;
+        render();
       } catch (e) {
         if (!current()) return;
-        sessionProject.replaceChildren(new Option('无法读取工作区', ''));
         hint.classList.add('error');
         hint.textContent = '读取失败，请重试。' + e.message;
         retry.hidden = false;
       }
     }
-    // Hosts can join or leave while the picker is open. Keep the user's choice
-    // by identity, even if a newly discovered project sorts before it.
     async function refreshChoices() {
       try {
-        if (!projects || sessionProject.disabled || document.hidden) return;
-        const options = await request(identity, 'agents/' + pathId(agent.id) + '/workspaces', {signal});
-        if (!current() || !sessionDialog.open || JSON.stringify(options) === JSON.stringify(projects)) return;
-        projects = options;
-        fillProjects(sessionProject, projects, selected, preferred);
-        describe();
+        if (!catalog || document.hidden) return;
+        const options = await readCatalog(identity, agent, signal);
+        if (!current() || !sessionDialog.open || JSON.stringify(options) === JSON.stringify(catalog)) return;
+        catalog = options;
+        render();
       } catch {
-        // Keep the last good list during brief failures. Creation rechecks access.
+        // Keep the last good list during brief failures. Saving rechecks access.
       } finally {
         if (current() && sessionDialog.open) poll = setTimeout(refreshChoices, 5000);
       }
     }
     try {
-      // Ordinary first messages need no confirmation when there is no choice.
       if (sendFirstMessage) {
         source.preparing = true;
         updateControls();
         try { await load(); }
         finally { source.preparing = false; if (workspace === source) updateControls(); }
         if (!current()) return;
-        if (!projects?.length && !create.disabled) return null;
+        if (!catalog?.projects.length && !catalog?.services.length && !create.disabled) return selected;
       }
+      el('new-session-title').textContent = editing ? '工作区与服务' : '新建会话';
       el('new-session-agent').replaceChildren(agentAvatar(agent), agent.name || agent.id);
-      create.textContent = !sendFirstMessage ? '创建' : prompt.value.trim() ? '创建并发送' : '创建并运行';
+      create.textContent = editing ? '保存' : !sendFirstMessage ? '创建' : prompt.value.trim() ? '创建并发送' : '创建并运行';
       sessionDialog.returnValue = '';
-      sessionProject.addEventListener('change', () => {
-        if (sessionProject.value !== 'saved') selected = projectRef(sessionProject, projects);
-        describe();
-      }, {signal});
       retry.addEventListener('click', load, {signal});
       const closed = new Promise(resolve => sessionDialog.addEventListener('close', resolve, {once:true}));
       if (!sendFirstMessage) load();
       sessionDialog.showModal();
       poll = setTimeout(refreshChoices, 5000);
-      if (!sessionProject.disabled) sessionProject.focus();
       await closed;
       if (!current()) return;
-      if (sessionDialog.returnValue === 'manage' && !manage.hidden) desk.open('oi', undefined, {root:true});
+      if (sessionDialog.returnValue === 'manage' && !manage.hidden) desk.open('workspaces', undefined, {root:true});
       if (sessionDialog.returnValue === 'create' && !create.disabled) {
         if (workspace === source && source?.agent.id === agent.id) {
-          // The picker may have discovered new projects since the sidebar loaded.
           source.projectRequest++;
-          source.projects = projects;
+          Object.assign(source, catalog);
           renderProjectPicker(source);
         }
-        return projectRef(sessionProject, projects);
+        return selected;
       }
     } finally {
       clearTimeout(poll);

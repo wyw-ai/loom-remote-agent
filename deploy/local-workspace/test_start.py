@@ -54,8 +54,91 @@ class LocalWorkspaceTest(unittest.TestCase):
                              manifest["networks"]["default"]["ipam"]["config"][0]["gateway"])
             self.assertEqual(manifest["services"]["ois"]["ports"], ["127.0.0.1:25220:25100"])
             self.assertNotIn("ports", manifest["services"]["oic"])
+            self.assertNotIn("management_credential_env", config["workspaces"])
+            mounts = {m["target"]: m for m in manifest["services"]["oic"]["volumes"]}
+            self.assertEqual(mounts["/var/lib/loom-oic"]["source"], "./oic-data")
+            self.assertFalse(mounts["/var/lib/loom-oic"]["read_only"])
             self.assertEqual(start.credentials(self.state), server[start.WORKSPACE])
             self.assertEqual(start.read_env(self.state / "ois.env"), server)
+
+    def test_management_is_explicit_preserved_and_revocable(self):
+        args = ["start.py", "--bundle", str(self.bundle), "--state-dir", str(self.state),
+                "--subnet", str(self.network)]
+        # Keep OS-specific directory ownership and Docker out of this test.
+        # The saved manifests and instance pin are real across invocations.
+        (self.state / "ois-data").mkdir()
+
+        def run(flag=None):
+            with patch("sys.argv", args + ([flag] if flag else [])), \
+                    patch.object(os, "geteuid", return_value=0, create=True), \
+                    patch.object(os, "umask"), patch.object(start, "state_directory"), \
+                    patch.object(start, "directory"), patch.object(start.subprocess, "run"), \
+                    patch.object(Path, "is_dir", return_value=True), \
+                    patch.object(start, "wait_for_workspace", return_value="ois_abc") as wait, \
+                    patch("builtins.print"):
+                start.main()
+            config = json.loads((self.state / "ois.yaml").read_text())
+            enabled = config["workspaces"].get("management_credential_env") == start.WORKSPACE
+            self.assertEqual(wait.call_args.kwargs["management"], enabled)
+            manifest = json.loads((self.state / "compose.yaml").read_text())
+            return enabled, manifest["services"]["ois"]["labels"]["loom.oi.config"]
+
+        initial = run()
+        self.assertFalse(initial[0])
+        (self.state / "ois-data/ois-state.json").write_text('{"instance_id":"ois_abc"}')
+        credentials = start.read_env(self.state / "ra.env")
+        self.assertEqual(run(), initial)
+        enabled = run("--enable-workspace-management")
+        self.assertTrue(enabled[0])
+        self.assertNotEqual(initial[1], enabled[1])
+        self.assertEqual(run(), enabled)
+        self.assertEqual(run("--disable-workspace-management"), initial)
+        self.assertEqual(run(), initial)
+        self.assertEqual(start.read_env(self.state / "ra.env"), credentials)
+
+    def test_managed_readiness_with_partial_or_deleted_workspace(self):
+        host = {"host": "local", "channel": "local", "ready": True}
+        manager = {**host, "id": "manager", "metadata": {"capabilities": [start.MANAGER_CAPABILITY]}}
+        project = {**host, "id": "project", "metadata": {"capabilities": [start.PROJECT_CAPABILITY]},
+                   "workspace_id": "ws_123", "revision": "rev", "actions": [{"name": "read_file"}]}
+        self.assertTrue(start.local_ready({"services": [project]}, management=False))
+        self.assertFalse(start.local_ready({"services": [project]}, management=True))
+        self.assertTrue(start.local_ready({"services": [manager]}, management=True))
+        self.assertFalse(start.local_ready({"services": [manager]}, management=False))
+        self.assertTrue(start.local_ready({"workspace_hosts": [host], "services": []}, management=False))
+        self.assertFalse(start.local_ready({"workspace_hosts": [host]}, management=True))
+        for change in ({"ready": False}, {"channel": "other"}, {"host": "other"}):
+            self.assertFalse(start.local_ready({"workspace_hosts": [{**host, **change}],
+                                                "services": [{**project, **change}, {**manager, **change}]}))
+        self.assertFalse(start.local_ready({"services": [{**project, "metadata": {}}]}))
+
+    def test_legacy_readiness(self):
+        profile = {"host": "local", "channel": "local", "members": {
+            "read_file": "read", "write_file": "write", "exec_command": "exec",
+            "list_skills": "list", "read_skill": "skill",
+        }}
+        legacy = {"id": "ra-workspace-local", "ready": True, "workspaces": [profile]}
+        self.assertTrue(start.local_ready({"services": [legacy]}, management=False))
+        self.assertFalse(start.local_ready({"services": [legacy]}, management=True))
+        del profile["members"]["exec_command"]
+        self.assertFalse(start.local_ready({"services": [legacy]}))
+
+    def test_readiness_checks_whole_catalog_with_one_revision(self):
+        first = {"instance_id": "ois_a", "revision": "one", "next_cursor": "second", "services": []}
+        manager = {"ready": True, "host": "local", "channel": "local",
+                   "metadata": {"capabilities": [start.MANAGER_CAPABILITY]}}
+        last = {"instance_id": "ois_a", "revision": "one", "services": [manager]}
+        with patch.object(start, "get_json", side_effect=[first, last]) as get:
+            catalog = start.local_catalog(25220, "private", "ois_a")
+            self.assertTrue(start.local_ready(catalog, management=True))
+            self.assertFalse(start.local_ready(catalog, management=False))
+            self.assertEqual(get.call_args_list[1].args[1], "/api/v1/consumer/services?cursor=second")
+            for call in get.call_args_list:
+                self.assertEqual(call.args[2]["Loom-Expected-Instance"], "ois_a")
+                self.assertEqual(call.args[2]["Loom-Catalog-Limit"], "100")
+        with patch.object(start, "get_json", side_effect=[first, {**last, "revision": "two"}]):
+            with self.assertRaises(OSError):
+                start.local_catalog(25220, "private", "ois_a")
 
     def test_identity_mismatch_does_not_send_token(self):
         (self.state / "ois-data").mkdir()

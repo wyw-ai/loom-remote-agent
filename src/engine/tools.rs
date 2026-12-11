@@ -174,14 +174,9 @@ pub async fn top(
 fn search(app: &App, w: &Work, directory: &[Value], call: &Value) -> Result<Value> {
     let value = app
         .catalog
-        .tools_for_workspace(
-            s(&w.run, "owner")?,
-            false,
-            s(&w.run, "agent_id")?,
-            &w.run["workspace"],
-        )
+        .run_tools(s(&w.run, "owner")?, false, s(&w.run, "agent_id")?, &w.run)
         .map_err(anyhow::Error::msg)
-        .and_then(|live| {
+        .and_then(|(live, _)| {
             discovery::search(
                 directory,
                 live.as_array().context("invalid tool directory")?,

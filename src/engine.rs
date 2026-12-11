@@ -485,7 +485,7 @@ pub fn preview(app: &App, owner: &str, sid: &str, agent_id: &str) -> Result<Valu
     let session = app.db.get(owner, "session", sid)?;
     let (directory, diagnostic) = app
         .catalog
-        .run_tools(owner, false, agent_id, &session["workspace"])
+        .run_tools(owner, false, agent_id, &session)
         .map_err(anyhow::Error::msg)?;
     let directory = objects(&directory);
     let conversation = select_context(
@@ -568,14 +568,17 @@ async fn step(app: &App, w: &Work) -> Result<()> {
         app.db.finish(w, "waiting", json!({"progress_message":"正在等待已发起的工具返回结果。收到回执后会用最后一轮汇报进展和卡点。"}))?;
         return Ok(());
     }
-    let (directory, workspace_diagnostic) = match app.db.run_tool_directory(owner, rid)? {
+    let previous = if run["oi_bindings"].is_array() {
+        None
+    } else {
+        app.db.run_tool_directory(owner, rid)?
+    };
+    let (directory, workspace_diagnostic) = match previous {
         Some(pinned) => app
             .catalog
             .tools_with_pinned_oi(owner, false, agent_id, &pinned)
             .map(|directory| (directory, None)),
-        None => app
-            .catalog
-            .run_tools(owner, false, agent_id, &run["workspace"]),
+        None => app.catalog.run_tools(owner, false, agent_id, run),
     }
     .map_err(anyhow::Error::msg)?;
     let mut directory = objects(&directory);
