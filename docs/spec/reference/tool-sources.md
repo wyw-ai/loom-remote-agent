@@ -11,7 +11,7 @@ MCP 连接、HOME 独立 Lua 工具和插件自带 Lua 工具通过同一注册�
 | HOME 独立 Lua 工具 | 工具管理插件装载 `tools/<local-id>/tool.yaml` 及其同目录处理函数。`home` 是保留的来源命名空间，例如 `home.check_release_tag`。 | 工具定义、处理函数及其共同的代码修订。 |
 | 插件自带 Lua 工具 | 插件入口登记工具，身份包含插件实例和本地名，例如 `release-tools.report`。包的多个实例可以分别装配。 | 所属实例、包版本、处理函数及实例配置修订。 |
 | MCP 工具 | MCP 插件按连接发现并转换。身份包含插件实例、连接和区分大小写的远端原名，例如 `mcp.ci.get_report`。 | 来源内部身份、连接修订、实例配置版本、远端原名和发现时的签名。 |
-| OI Service 成员 | 逻辑 ID 由实例、Service 和发布成员定位，例如 `oi-office.workbench.capture_a`。普通 Service 用 `search_tools` 发现 `workbench_capture_a`，再由 Lua 调用。选中 Workspace 的标准成员以 Host 为前缀，原生调用和 Lua 均可用。 | 固定来源、签名及调用时的远端绑定。当前传输为 MCP。[OI 工具命名与装配](oi-http-workspaces.md#tool-exposure) |
+| OI Service 成员 | 逻辑 ID 由实例、Service 和发布成员定位，例如 `oi-office.workbench.capture_a`。普通 Service 用 `search_tools` 发现 `workbench_capture_a`，再由 Lua 调用。选中 Workspace 的标准成员以 Host 为前缀，原生调用和 Lua 均可用。 | 固定来源、签名及调用时的远端绑定。新连接使用原生 HTTP，旧连接沿用 MCP。[OI 工具命名与装配](oi-http-workspaces.md#tool-exposure) |
 
 宿主保存标识的原始分量，可读 ID 的编码须能区分分量内的点号等分隔符。不同服务都叫 `search` 时，注册表可按各自的实例和连接定位。MCP 的展示标题变化不改变工具身份，远端原名变化则撤下旧名并登记新名。删除并以同名重建连接产生新的来源身份，历史调用仍指向原来源。模型供应商限制函数名时，ModelCall 保存可逆的名称映射。[MCP 工具命名](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#tool-names)
 

@@ -104,6 +104,13 @@ pub(super) fn settings_schema(package: &Value) -> Option<Value> {
         let name =
             json!({"type":"string","minLength":1,"maxLength":64,"pattern":"^[a-zA-Z0-9_-]+$"});
         let identifier = json!({"type":"string","minLength":1,"maxLength":128});
+        def["properties"]["transport"] = json!({"enum":["mcp","oi-http"]});
+        def["properties"]["ois_instance_id"] = identifier.clone();
+        def["required"] = json!(["base_url"]);
+        def["if"] =
+            json!({"required":["transport"],"properties":{"transport":{"const":"oi-http"}}});
+        def["then"] = json!({"required":["ois_instance_id"]});
+        def["else"] = json!({"required":["catalog_service","catalog_credential_ref"]});
         def["properties"]["service_aliases"] = json!({"type":"object","additionalProperties":name});
         def["properties"]["workspaces"] = json!({
             "type":"array","items":{"type":"object","additionalProperties":false,
@@ -122,6 +129,10 @@ pub(super) fn validate_settings(package: &Value, settings: &Value) -> R<()> {
     }
     if package["id"] != "internal-tools" || !bundled::is_official(package) {
         return Ok(());
+    }
+    if settings["transport"] == "oi-http" {
+        crate::api::oi_connect::origin(string(settings, "base_url")?).map_err(err)?;
+        id(string(settings, "ois_instance_id")?)?;
     }
     let mut refs = BTreeSet::new();
     for profile in array(&settings["workspaces"]) {

@@ -49,12 +49,19 @@ impl Catalog {
         Ok(inst)
     }
 
-    pub(super) fn oi_connection(&self, tool: &Value) -> R<Value> {
+    pub(super) fn oi_settings(&self, tool: &Value) -> R<Value> {
         let settings = self.get("settings", string(tool, "instance")?)?;
         if settings["revision"] != tool["settings_revision"] {
             return Err("conflict: OIS connection settings changed".into());
         }
-        consumer(&settings, string(&tool["binding"], "service")?)
+        Ok(settings)
+    }
+
+    pub(super) fn oi_connection(&self, tool: &Value) -> R<Value> {
+        consumer(
+            &self.oi_settings(tool)?,
+            string(&tool["binding"], "service")?,
+        )
     }
 
     async fn oi_definitions(
@@ -63,18 +70,23 @@ impl Catalog {
         settings: &Value,
         service: &Value,
     ) -> R<Vec<Value>> {
-        if service.pointer("/publish/mcp") != Some(&Value::Bool(true)) {
+        let native = settings["transport"] == "oi-http";
+        if native && service["ready"] == false {
+            return Err(service["error"]
+                .as_str()
+                .unwrap_or("OI Service is unavailable")
+                .into());
+        }
+        if !native && service.pointer("/publish/mcp") != Some(&Value::Bool(true)) {
             return Err("Service does not publish MCP".into());
         }
         let instance = string(inst, "id")?;
         let sid = string(service, "id")?;
-        let set = scoped(instance, sid);
-        let conn = consumer(settings, sid)?;
         let mut actions = BTreeMap::new();
-        for action in service["actions"]
+        let members = service["actions"]
             .as_array()
-            .ok_or("invalid: missing Service actions")?
-        {
+            .ok_or("invalid: missing Service actions")?;
+        for action in members {
             let source = &action["source"];
             for field in ["channel", "app", "action"] {
                 string(source, field)?;
@@ -83,11 +95,20 @@ impl Catalog {
                 return Err("invalid: duplicate Service member".into());
             }
         }
-        let mut peer = self.peer(&conn).await?;
-        let mut tools = vec![];
-        let mut pages = 0;
-        for remote in peer.definitions(&mut pages).await? {
-            let name = string(&remote, "name")?;
+        let definitions;
+        let signatures = if native {
+            members
+        } else {
+            let conn = consumer(settings, sid)?;
+            let mut peer = self.peer(&conn).await?;
+            let mut pages = 0;
+            definitions = peer.definitions(&mut pages).await?;
+            &definitions
+        };
+        let set = scoped(instance, sid);
+        let mut tools = Vec::with_capacity(signatures.len());
+        for remote in signatures {
+            let name = string(remote, "name")?;
             if name.is_empty()
                 || name.len() > 64
                 || !name
@@ -106,7 +127,8 @@ impl Catalog {
                 return Err(format!("invalid: {sid}.{name} input schema"));
             }
             jsonschema::validator_for(schema).map_err(err)?;
-            let binding = json!({"transport":"mcp","instance":instance,"service":sid,"member":name,"source":source});
+            let transport = if native { "http" } else { "mcp" };
+            let binding = json!({"transport":transport,"instance":instance,"service":sid,"member":name,"source":source});
             tools.push(json!({"id":format!("{set}.{name}"), "source":"oi","instance":instance,"toolset":set,
                 "binding":binding,"local_id":name,"model_name":oi_workspace::service_name(settings, sid, name)?,"input_schema":schema,
                 "description":remote["description"].as_str().unwrap_or(name),"direct":false,"effectful":true,
@@ -119,6 +141,27 @@ impl Catalog {
     }
 
     async fn oi_snapshot(&self, inst: &Value, settings: &Value) -> R<Vec<ServiceSnapshot>> {
+        let services = if settings["transport"] == "oi-http" {
+            self.oi_http_services(settings).await?
+        } else {
+            self.oi_mcp_services(settings).await?
+        };
+        let mut seen = BTreeSet::new();
+        let mut snapshots = vec![];
+        for service in &services {
+            let key = id(string(service, "id")?)?;
+            if !seen.insert(key) {
+                return Err(format!("invalid: duplicate OI Service {key}"));
+            }
+            snapshots.push(ServiceSnapshot {
+                id: key.into(),
+                definitions: self.oi_definitions(inst, settings, service).await,
+            });
+        }
+        Ok(snapshots)
+    }
+
+    async fn oi_mcp_services(&self, settings: &Value) -> R<Vec<Value>> {
         let catalog = connection(
             settings,
             string(settings, "catalog_service")?,
@@ -139,22 +182,10 @@ impl Catalog {
         if !data["next_cursor"].is_null() {
             return Err("invalid: incomplete OI service directory".into());
         }
-        let services = data["items"]
+        data["items"]
             .as_array()
-            .ok_or("invalid: OI directory requires items")?;
-        let mut seen = BTreeSet::new();
-        let mut snapshots = vec![];
-        for service in services {
-            let key = id(string(service, "id")?)?;
-            if !seen.insert(key) {
-                return Err(format!("invalid: duplicate OI Service {key}"));
-            }
-            snapshots.push(ServiceSnapshot {
-                id: key.into(),
-                definitions: self.oi_definitions(inst, settings, service).await,
-            });
-        }
-        Ok(snapshots)
+            .cloned()
+            .ok_or("invalid: OI directory requires items".into())
     }
 
     pub async fn refresh_oi(&self, key: &str) -> R<Value> {

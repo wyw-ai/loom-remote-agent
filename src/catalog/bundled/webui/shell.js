@@ -45,9 +45,9 @@ window.createLoomShell = function createLoomShell(client) {
       const name=toolName(t);
       if(!name) continue;
       add('当前 Agent 的工具',name,toolDetail(t),async ()=>{
-        const agent=el('agent-select').value;
+        const agent=client.currentAgent();
         const granted=await client.listTools();
-        if (el('agent-select').value!==agent) return;
+        if (client.currentAgent()!==agent) return;
         const current=granted?.find(item=>item.id===t.id && toolName(item)===name);
         if(!current) throw new Error('当前 Agent 的工具已变化，请重新选择。');
         const hint=current.webui?.suggestion;

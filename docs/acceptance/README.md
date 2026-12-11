@@ -4,7 +4,9 @@
 
 ## 从哪里开始
 
-待实现的 OI 原生 HTTP 工作区链路按 [MAC-WS-01 双项目验收](../spec/goals/oi-http-workspaces.md#mac-ws-01)联验。判据包括同机两个 Session 分别通过 Shell 写入、交错使用文件工具读回、重连后保持原工作区，以及同名项目 Skill 分别可读、获授权的用户 Skill 可共享。
+首次接入 OI 可运行 `python tests/oi_onboarding_e2e.py --ois <OIS> --oic <OIC> --filesystem <filesystem 的 app.yaml> --browser`。在隔离 HOME 中，由浏览器点击本机发现的 OIS、连接公开服务、在 OIS 侧授权一个私有服务，再以同一 URL 重连。原公开服务仍可用，未选中的私有服务保持不可见。验收用真实文件工具和 RA 重启后的读取回执验证绑定。
+
+工作区的 macOS 双项目用例见 [MAC-WS-01](../spec/goals/oi-http-workspaces.md#mac-ws-01)。判据包括同机两个 Session 分别通过 Shell 写入、交错使用文件工具读回、重连后保持原工作区，以及同名项目 Skill 分别可读、获授权的用户 Skill 可共享。
 
 RA 工具装配的自动回归入口为 `python -m unittest discover -s tests -p acceptance_internal_tools.py`。它检查 11 个带 Host 前缀的直接工具、普通 Service 的按需搜索与 Code Mode 调用、双 Session 切换、授权和调用回执。另在 Windows 本机用真实 OIS、OIC 和三个官方 App 验过两份预先绑定的项目：并行 Shell 写同名文件、反向文件读取、读取各自同名 Skill，以及搜索后调用普通目录 Service。[回归用例](../../tests/acceptance_internal_tools.py)
 

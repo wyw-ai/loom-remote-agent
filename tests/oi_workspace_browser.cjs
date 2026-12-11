@@ -16,6 +16,7 @@ async function login(page, token) {
   await page.locator('#token-input').fill(token);
   await page.locator('#credential-save').click();
   await page.locator('#credential-dialog').waitFor({ state: 'hidden' });
+  await page.locator('#settings-button').click();
   await nav(page, 'runs').waitFor();
 }
 
@@ -58,6 +59,7 @@ async function bind(page) {
   await tryInChat.waitFor();
   await tryInChat.click();
   await page.waitForFunction(() => document.querySelector('#prompt').value.includes('list_skills'));
+  await page.locator('#settings-button').click();
   await nav(page, 'agents').click();
   await row(page, 'reader').click();
   const agent = await details(page, 'Agent spec');

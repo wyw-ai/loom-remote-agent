@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#17292f">
-  <title>Loom Remote Agent · 管控台</title>
+  <meta name="theme-color" content="#f7f7f5">
+  <title>Loom Remote Agent · 对话</title>
   <link rel="stylesheet" href="app.css">
-  <link rel="stylesheet" href="chat-flow.css">
   <link rel="stylesheet" href="desk-workspace.css">
   <link rel="stylesheet" href="console-shell.css">
+  <link rel="stylesheet" href="chat-flow.css">
   <script src="richtext.js" defer></script>
   <script src="usage.js" defer></script>
   <script src="shell.js" defer></script>
@@ -18,7 +18,7 @@
 <body>
   <a class="skip-link" href="#main-content">跳到主内容</a>
   <div class="workspace">
-    <aside id="sidebar" aria-label="管控台导航">
+    <aside id="sidebar" aria-label="导航">
       <div class="brand">
         <span class="brand-tile" aria-hidden="true"><span class="loom-mark"></span></span>
         <span class="brand-word">Loom <span>Remote Agent</span></span>
@@ -32,41 +32,41 @@
         <button id="new-session" type="button" aria-label="新建会话" title="新建会话"><span class="icon icon-plus" aria-hidden="true"></span></button>
       </div>
       <div class="console-side-scroll">
-        <nav id="desk-nav" aria-label="管控台页面"></nav>
-        <div class="agent-picker">
-          <label class="section-label" for="agent-select">当前 Agent</label>
-          <div class="select-wrap">
-            <select id="agent-select" disabled>
-              <option>请选择 Agent</option>
-            </select>
-          </div>
+        <nav id="desk-nav" aria-label="管理导航"></nav>
+        <nav class="agent-directory" aria-labelledby="agent-list-heading">
+          <h2 id="agent-list-heading" class="section-label">我的 Agent</h2>
+          <div id="agent-list"></div>
+          <div id="session-list-parking" hidden><ul id="session-list" aria-label="会话列表"></ul></div>
           <button id="create-agent" class="text-button" type="button" hidden>创建标准 Agent</button>
-        </div>
+        </nav>
+        <section id="oi-local-offer" class="agent-picker" aria-label="本机 Loom OI" aria-live="polite" hidden></section>
         <div class="agent-picker" id="workspace-picker" hidden>
           <label class="section-label" for="workspace-select">会话工作区</label>
           <div class="select-wrap"><select id="workspace-select" title="选择从下一次运行生效的工作区"></select></div>
         </div>
-        <nav class="history" aria-labelledby="history-label">
-          <h2 id="history-label" class="section-label">最近会话</h2>
-          <ul id="session-list"></ul>
-        </nav>
       </div>
       <div class="sidebar-footer">
+        <button id="settings-button" class="icon-button" aria-label="打开管理页" title="管理" type="button">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9.25 3 .42-1h4.66l.42 1 .45 1.45 1.56.91 1.53-.34 1.13.13 2.31 4.01-.46 1.02-1.08 1.15v1.81l1.08 1.15.46 1.03-2.31 4-1.13.14-1.53-.35-1.56.91-.45 1.45-.42 1H9.67l-.42-1-.45-1.45-1.56-.91-1.53.35-1.13-.14-2.31-4 .46-1.03 1.08-1.15v-1.81l-1.08-1.15-.46-1.02 2.31-4.01 1.13-.13 1.53.34 1.56-.91Z"/><circle cx="12" cy="12" r="3.25"/></svg>
+        </button>
         <button id="connection-button" type="button" aria-haspopup="dialog">
           <span class="account-avatar" aria-hidden="true"><span class="icon icon-account"></span></span>
-          <span id="connection-state">连接账户</span><span class="account-more" aria-hidden="true">···</span>
+          <span id="connection-state">连接账户</span>
         </button>
       </div>
     </aside>
     <button id="sidebar-scrim" type="button" aria-label="关闭导航" tabindex="-1"></button>
     <main id="main-content" tabindex="-1">
       <header class="thread-header">
-        <button id="sidebar-toggle" class="icon-button" type="button" aria-label="管控台导航" aria-expanded="false" aria-controls="sidebar">
+        <button id="sidebar-toggle" class="icon-button" type="button" aria-label="打开导航" aria-expanded="false" aria-controls="sidebar">
           <span class="icon icon-menu" aria-hidden="true"></span>
         </button>
         <button id="sidebar-show" class="icon-button" type="button" title="展开侧栏" aria-label="展开侧栏"><span class="icon icon-menu" aria-hidden="true"></span></button>
-        <button type="button" id="console-home">管控台</button><span class="bar-divider" aria-hidden="true">/</span>
-        <h1 id="thread-title">对话</h1>
+        <div class="thread-identity">
+          <div class="identity-pill"><span id="thread-agent-avatar" class="agent-avatar" aria-hidden="true"></span><span id="thread-agent-name">Loom</span></div>
+          <h1 id="thread-title">对话</h1>
+        </div>
+        <span class="desk-crumb">管理</span><span class="bar-divider" aria-hidden="true">/</span>
         <span id="desk-title" class="desk-bar-title"></span>
         <div class="console-header-actions">
           <button id="desk-refresh" type="button" class="desk-refresh">刷新</button>
@@ -98,11 +98,11 @@
         <button id="suggested-draft" class="capability-prompt" type="button" hidden></button>
         <form id="composer">
           <label class="visually-hidden" for="prompt">消息</label>
-          <textarea id="prompt" name="message" rows="2" placeholder="发消息，输入 / 选操作，@ 选工具…" aria-describedby="send-hint"></textarea>
+          <textarea id="prompt" name="message" rows="1" placeholder="发消息，输入 / 选操作，@ 选工具…" aria-describedby="send-hint"></textarea>
           <div id="compose-chips"></div>
           <div class="composer-actions">
             <div class="composer-tools">
-              <button class="compose-tool" type="button" id="attach-image" title="添加图片">＋ 图片</button>
+              <button class="compose-tool" type="button" id="attach-image" title="添加图片">图片</button>
               <input id="image-picker" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
               <button class="compose-tool" type="button" id="goal-toggle" aria-pressed="false" title="以本条消息作为目标启动">目标</button>
               <button class="compose-tool" type="button" id="suggest-next" title="根据上一条回复生成可编辑草稿" hidden>推荐</button>

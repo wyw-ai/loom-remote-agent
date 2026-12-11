@@ -3,6 +3,7 @@ mod bundled;
 pub(crate) mod lua;
 mod mcp;
 mod oi;
+mod oi_http;
 mod oi_workspace;
 mod resources;
 mod store;

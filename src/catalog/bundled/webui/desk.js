@@ -192,6 +192,10 @@ window.createLoomDesk = function createLoomDesk(client) {
   function connect(id, api = {}) {
     identity = id;
     paths = api.paths || {};
+    const offer = byId('oi-local-offer');
+    offer.replaceChildren();
+    offer.hidden = true;
+    if (id?.admin && permitted('oi/local')) scanLocalOi(id).catch(() => {});
     nav.replaceChildren();
     nav.dataset.connected = String(!!id);
     const groups = [
@@ -342,8 +346,8 @@ window.createLoomDesk = function createLoomDesk(client) {
         }
         save.disabled = true;
         save.textContent = '正在保存…';
-        await commit(values);
-        if (identity === owner && save.isConnected) dismiss();
+        const closeOnSave = await commit(values);
+        if (closeOnSave !== false && identity === owner && save.isConnected) dismiss();
       } catch (e) {
         if (save.isConnected) err.textContent = e.message;
       } finally {
@@ -421,7 +425,7 @@ window.createLoomDesk = function createLoomDesk(client) {
     reader = new AbortController();
     const turn = ++revision;
     current = { section, id };
-    client.recordView(section, id, options.replace || options.fromLocation);
+    client.recordView(section, id, options.replace || options.fromLocation, options.fromLocation);
     client.closeDrawer();
     document.body.classList.add('in-desk');
     panel.hidden = false;
@@ -709,9 +713,121 @@ window.createLoomDesk = function createLoomDesk(client) {
     return b;
   }
 
-  async function oiSetup(instance = null, settings = {}) {
+  let scanInProgress;
+  async function scanLocalOi(actor) {
+    if (!actor?.admin || actor !== identity) return [];
+    if (scanInProgress?.actor === actor) return scanInProgress.result;
+    const result = requestFor(actor, 'oi/local', 'GET').then(({candidates}) => {
+      if (actor !== identity) return [];
+      const offer = byId('oi-local-offer');
+      offer.replaceChildren();
+      const available = candidates.filter(c => !c.connected);
+      offer.hidden = !available.length;
+      if (available.length) offer.append(node('strong', 'section-label', '发现本机 Loom OI'));
+      for (const candidate of available) {
+        const status = node('small', 'oi-scan-status', candidate.url);
+        const start = button('一键连接', async () => {
+          try { await connectOi(actor, candidate.url, false, () => status.isConnected); }
+          catch (e) { if (actor === identity) status.textContent = e.message; }
+        }, 'text-button');
+        offer.append(status, start);
+      }
+      return candidates;
+    });
+    scanInProgress = {actor, result};
+    try { return await result; }
+    finally { if (scanInProgress?.result === result) scanInProgress = null; }
+  }
+  async function connectedOi(actor, id) {
+    if (identity !== actor) return;
+    dismiss();
+    scanLocalOi(actor).catch(() => {});
+    await open('plugins', id, {replace: true});
+  }
+  function showOiPairing(actor, url, pairing) {
+    const verification = new URL(pairing.verification_url);
+    if (verification.origin !== new URL(url).origin) throw Error('OIS 返回了不同地址的授权页面。');
+    const form = byId('desk-form');
+    const status = node('p', 'oi-notice', '等待 OIS 管理员确认。');
+    status.setAttribute('role', 'status');
+    const here = () => editor.open && status.isConnected && identity === actor;
+    let checking = false;
+    let stopped = false;
+    const expires = Date.now() + Number(pairing.expires_in) * 1000;
+    async function check() {
+      if (checking || !here() || stopped) return;
+      if (Date.now() >= expires) {
+        status.textContent = '授权请求已过期。关闭后重新连接即可获取新验证码。';
+        stopped = true;
+        return;
+      }
+      checking = true;
+      try {
+        const result = await requestFor(actor, 'oi/pairings/' + eid(pairing.pairing_id) + '/complete', 'POST', {});
+        if (!here()) return;
+        if (result.status === 'connected') {
+          stopped = true;
+          await connectedOi(actor, result.instance);
+        } else if (result.status === 'pending') status.textContent = '等待 OIS 管理员确认。';
+        else throw Error('OIS 返回了无法识别的授权状态。');
+      } catch (e) {
+        if (here()) status.textContent = e.message;
+        if (e.status === 404 || e.status === 410) stopped = true;
+      }
+      finally { checking = false; }
+    }
+    edit('授权 Loom OI', [], async () => { await check(); return false; }, '检查授权状态');
+    const copy = node('div', 'oi-pairing');
+    const link = node('a', 'desk-link', '打开 OIS 授权页');
+    link.href = verification.href;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    copy.append(node('p', '', '在 OIS 授权页输入验证码，选择允许 RA 使用的服务。'),
+      node('code', 'oi-user-code', pairing.user_code), link);
+    if (['127.0.0.1', '[::1]', 'localhost'].includes(verification.hostname) &&
+        !['127.0.0.1', '[::1]', 'localhost'].includes(location.hostname)) {
+      copy.append(node('small', '', '该地址指向 RA 所在机器。请在那台机器上打开 ' + verification.href));
+    }
+    form.querySelector('.desk-form-error').before(copy, status);
+    async function poll() {
+      if (!here() || stopped) return;
+      await check();
+      if (here() && !stopped) setTimeout(poll, 3500);
+    }
+    setTimeout(poll, 3500);
+  }
+  async function connectOi(actor, url, authorize, stillOpen) {
+    const payload = authorize ? {url, authorize: true} : {url};
+    const result = await requestFor(actor, 'oi/connect', 'POST', payload);
+    if (identity !== actor || !stillOpen()) return;
+    if (result.status === 'authorization_required') showOiPairing(actor, url, result);
+    else if (result.status === 'connected') await connectedOi(actor, result.instance);
+    else throw Error('无法识别 OIS 的连接状态。');
+  }
+  function oiSetup() {
     const actor = identity;
     if (!actor?.admin) return;
+    const f = field('url', 'OIS 地址', '', 'url', {required: true, placeholder: 'https://oi.example.com'});
+    edit('连接 Loom OI', [f], async ({url}) => {
+      const input = byId('desk-form').elements.namedItem('url');
+      await connectOi(actor, url.trim(), false, () => editor.open && input.isConnected);
+    }, '连接');
+  }
+  async function oiSettings(instance = null, settings = {}) {
+    const actor = identity;
+    if (!actor?.admin) return;
+    if (settings.transport === 'oi-http') {
+      edit('工作区与工具设置', [
+        field('workspaces', '已发布的项目工作区', settings.workspaces || [], 'json'),
+        field('service_aliases', 'Service 的工具名前缀', settings.service_aliases || {}, 'json'),
+        field('refresh_interval_secs', '刷新间隔（秒）', settings.refresh_interval_secs || 30, 'number'),
+      ], async (values) => {
+        await requestFor(actor, 'settings/' + eid(instance.id), 'PATCH', {...rev(settings), ...values,
+          refresh_interval_secs: Number(values.refresh_interval_secs)});
+        await open('plugins', instance.id, {replace: true});
+      });
+      return;
+    }
     const plugins = instance ? [] : await activeRead('plugins');
     let suggestion = 'office';
     for (let i = 2; plugins.some((p) => p.id === suggestion); i++) suggestion = 'office-' + i;
@@ -739,7 +855,7 @@ window.createLoomDesk = function createLoomDesk(client) {
     ];
     let saved = instance;
     let savedSettings = settings;
-    edit(instance ? '编辑 OI 连接' : '连接 Loom OI', fields, async (v) => {
+    edit(instance ? '编辑旧版 OI 连接' : '连接旧版 OIS', fields, async (v) => {
       const origin = new URL(v.base_url.trim());
       if (!['https:', 'http:'].includes(origin.protocol) || origin.username || origin.password ||
           origin.search || origin.hash || origin.pathname !== '/') throw Error('请填写 OIS 的协议、主机和端口。');
@@ -810,7 +926,9 @@ window.createLoomDesk = function createLoomDesk(client) {
     refresh.dataset.oiRefresh = '';
     refresh.disabled = !instance.enabled || !settings.base_url;
     summary.append(intro, controls(
-      button(settings.base_url ? '连接设置' : '配置连接', () => oiSetup(instance, settings)),
+      button(settings.base_url ? '连接设置' : '配置连接', () => settings.base_url ? oiSettings(instance, settings) : oiSetup()),
+      settings.transport === 'oi-http' && button('管理服务授权', () =>
+        connectOi(identity, settings.base_url, true, () => view.isConnected)),
       refresh,
     ));
     view.append(summary);
@@ -885,19 +1003,37 @@ window.createLoomDesk = function createLoomDesk(client) {
   async function oiView() {
     if (!identity.admin) throw Error('请使用管理员账户配置 OI 连接。');
     const items = (await activeRead('plugins')).filter((p) => p.package === 'internal-tools');
+    const actor = identity;
+    const scan = button('查找本机 Loom OI', async () => {
+      const found = await scanLocalOi(actor);
+      if (!scan.isConnected || identity !== actor) return;
+      scanResult.replaceChildren();
+      const candidates = found.filter(c => !c.connected);
+      if (candidates.length) {
+        for (const c of candidates) scanResult.append(node('small', '', c.url),
+          button('一键连接', () => connectOi(actor, c.url, false, () => scanResult.isConnected)));
+      } else scanResult.textContent = found.length ? '本机发现的 OIS 已连接。' : '未发现本机 OIS，可手动填写地址。';
+    });
+    const scanResult = node('div', 'desk-controls');
+    scanResult.setAttribute('role', 'status');
+    const legacy = node('details', 'oi-advanced');
+    legacy.append(node('summary', '', '兼容旧版 OIS'), button('使用旧版目录连接', () => oiSettings()));
+    const connectionControls = controls(button('连接 Loom OI', oiSetup, 'desk-button primary'), scan);
     if (items.length === 1) {
       const instance = items[0];
       const [settings, discovery, agents] = await Promise.all([
         activeRead('settings/' + eid(instance.id)), activeRead('plugins/' + eid(instance.id) + '/discovery'), activeRead('agents'),
       ]);
       return [
-        controls(link(instance.id + ' · 实例详情', 'plugins', instance.id), button('添加连接', () => oiSetup())),
+        connectionControls, scanResult, link(instance.id + ' · 实例详情', 'plugins', instance.id),
         serviceWorkspace(instance, settings, discovery, agents),
+        legacy,
       ];
     }
     return [
-      controls(button('连接 Loom OI', () => oiSetup(), 'desk-button primary')),
+      connectionControls, scanResult,
       list(items, (p) => [p.id, 'Loom OI', p.enabled ? '已启用' : '已停用', move('plugins', p.id)], '还没有 OI 连接。'),
+      legacy,
     ];
   }
 

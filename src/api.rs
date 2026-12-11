@@ -8,6 +8,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
+pub(crate) mod oi_connect;
 mod openapi;
 mod stream;
 mod webui;
@@ -153,6 +154,12 @@ async fn route(
 ) -> ApiResult {
     let o = who.owner.as_str();
     let db = &app.db;
+    if let ["oi", rest @ ..] = p {
+        if !who.admin {
+            return Err(deny());
+        }
+        return oi_connect::handle(app, who, method, rest, &body).await;
+    }
     if matches!(p.first(), Some(&"dispatches") | Some(&"replies"))
         && let Some(v) = crate::dispatch::routes(app, who, method, p, body.clone(), key).await?
     {

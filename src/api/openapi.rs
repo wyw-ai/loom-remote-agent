@@ -53,6 +53,9 @@ const PUBLIC: &[(&str, &str)] = &[
     ("openapi.json", "get"),
 ];
 const ADMIN: &[(&str, &str)] = &[
+    ("oi/local", "get"),
+    ("oi/connect", "post"),
+    ("oi/pairings/{pairing_id}/complete", "post"),
     ("plugins", "get post"),
     ("plugins/{instance}", "get patch"),
     ("plugins/{instance}/versions", "get post"),
@@ -158,6 +161,25 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
             if matches!(method, "post" | "patch") {
                 op["requestBody"] =
                     json!({"content":{"application/json":{"schema":{"type":"object"}}}});
+            }
+            if path == "oi/local" {
+                op["summary"] =
+                    json!("Find OIS instances on the RA host and indicate existing connections");
+            }
+            if path == "oi/connect" {
+                op["summary"] = json!("Connect an OIS by origin or start a scoped OIS approval");
+                op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{
+                    "type":"object","additionalProperties":false,"required":["url"],"properties":{
+                    "url":{"type":"string","format":"uri"},"authorize":{"type":"boolean","default":false}}}}}});
+                op["responses"]["200"]["description"] = json!(
+                    "connected (instance) or authorization_required (pairing_id, verification_url, user_code, expires_in)"
+                );
+            }
+            if path == "oi/pairings/{pairing_id}/complete" {
+                op["summary"] = json!("Poll OIS approval and activate the authorized connection");
+                op["responses"]["200"]["description"] =
+                    json!("pending or connected; the RA retains the token");
+                op["responses"]["410"] = json!({"description":"Pairing expired or rejected"});
             }
             if matches!(
                 (path, method),

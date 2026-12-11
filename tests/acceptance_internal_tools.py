@@ -180,9 +180,41 @@ class OiPeer(BaseHTTPRequestHandler):
         self.reply({"jsonrpc": "2.0", "id": req["id"], "result": result})
 
 
+class NativeOiPeer(OiPeer):
+    def do_GET(self):
+        if self.path != "/api/v1/consumer/services":
+            self.reply({}, 404)
+            return
+        if self.headers.get("Loom-Expected-Instance") != "ois-native":
+            self.reply({}, 409)
+            return
+        self.reply({"services": [
+            {"id": key, "actions": [{"name": name, "inputSchema": {"type": "object"},
+                                     "source": source(name, key)} for name in names]}
+            for key, names in self.server.services.items()
+        ], "requires_pairing": False})
+
+    def do_POST(self):
+        if self.path.endswith("/chat/completions"):
+            super().do_POST()
+            return
+        if self.path != "/api/v1/exec":
+            self.reply({}, 404)
+            return
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.calls.append((self.headers.get("Loom-Expected-Instance"), body))
+        if self.server.tool_error:
+            self.reply(self.server.tool_error, 409)
+            return
+        self.reply({"call_id": "http-42", "result_format": "content.v1", "result": {
+            "content": [{"type": "image", "mimeType": "image/png", "data": self.server.image}],
+            "structuredContent": {"kind": "preview"},
+        }})
+
+
 class InternalTools(unittest.TestCase):
-    def start_peer(self):
-        peer = ThreadingHTTPServer(("127.0.0.1", 0), OiPeer)
+    def start_peer(self, handler=OiPeer):
+        peer = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         self.addCleanup(peer.server_close)
         self.addCleanup(peer.shutdown)
         threading.Thread(target=peer.serve_forever, daemon=True).start()
@@ -208,6 +240,48 @@ class InternalTools(unittest.TestCase):
             ),
         }
         return peer, base, env
+
+    def test_http_catalog_and_dispatch_keep_source_and_receipt_without_mcp(self):
+        peer, base, env = self.start_peer(NativeOiPeer)
+        with Instance(env) as app:
+            admin = lambda method, path, body=None: app.api(method, path, body, token="admin-token")
+            admin("POST", "plugins", {"id": "office", "enabled": True, "package": "internal-tools", "version": "1.0.0"})
+            admin("PATCH", "settings/office", {"base_url": base, "transport": "oi-http",
+                  "ois_instance_id": "ois-native", "refresh_interval_secs": 300})
+            deadline = time.monotonic() + 10
+            while not admin("GET", "plugins/office/discovery")["healthy"]:
+                if time.monotonic() > deadline:
+                    self.fail("native OI service discovery did not finish")
+                time.sleep(0.08)
+            ts = "office.workbench"
+            admin("POST", "agents", {"id": "native", "tools": [{"toolset": ts}], "grants": {"toolsets": [ts]}})
+            def invoke():
+                sid = app.api("POST", "sessions", {"agent_id": "native"})["id"]
+                rid = app.send(sid, "Read the image")["run_id"]
+                self.assertEqual(app.wait(rid)["status"], "completed")
+                return app.api("GET", f"runs/{rid}/tool-calls")[-1]
+            call = invoke()
+            self.assertEqual(peer.calls, [("ois-native", {"service": "workbench", "action": "view_on_a",
+                             "arguments": {}, "expected_source": source("view_on_a")})])
+            self.assertEqual(call["binding"]["transport"], "http")
+            self.assertEqual(call["oi_call_id"], "http-42")
+            self.assertEqual(call["result"]["content"][0]["data"], peer.image)
+            peer.tool_error = {"call_id": "http-error", "error": {"code": "BINDING_CHANGED", "message": "source changed"}}
+            failed = invoke()
+            self.assertEqual((failed["status"], failed["oi_call_id"]), ("failed", "http-error"))
+            peer.tool_error = {"call_id": "uncertain-42", "error": {"code": "CALL_RESULT_UNKNOWN",
+                               "message": "worker disconnected after accepting call"}}
+            sid = app.api("POST", "sessions", {"agent_id": "native"})["id"]
+            rid = app.send(sid, "Read the image")["run_id"]
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                calls = app.api("GET", f"runs/{rid}/tool-calls")
+                if any(c.get("oi_call_id") == "uncertain-42" and c["status"] == "unknown" for c in calls):
+                    break
+                time.sleep(0.08)
+            else:
+                self.fail("unknown HTTP outcome was recorded as terminal or lost its OI call ID")
+            self.assertEqual(len(peer.calls), 3)
 
     def test_one_agent_two_workspaces_and_an_ordinary_service(self):
         peer, base, env = self.start_peer()

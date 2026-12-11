@@ -1,4 +1,12 @@
 /* Connections keep discovery, membership and the next action together. */
+#oi-local-offer:not([hidden]), .oi-pairing {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+.oi-scan-status, .oi-pairing small { overflow-wrap: anywhere; }
+.oi-pairing p { margin: 0; }
+.oi-user-code { font-size: 1.3rem; letter-spacing: .12em; user-select: all; }
 .oi-workspace, .oi-services {
   display: grid;
   gap: 12px;

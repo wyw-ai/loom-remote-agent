@@ -72,7 +72,9 @@ fn inject_workspace_session(
     };
     if tool["source"] != "oi"
         || tool["binding"]["service"].as_str() != Some(service)
-        || tool.pointer("/input_schema/properties/session_id").is_none()
+        || tool
+            .pointer("/input_schema/properties/session_id")
+            .is_none()
     {
         return Ok(());
     }
@@ -326,6 +328,16 @@ fn settle(app: &App, w: &Work, call: &Value, result: Result<Value>) -> Result<Va
                 receipt["binding"] = def["binding"].clone();
                 receipt["binding_revision"] = def["revision"].clone();
                 if v["isError"] == true {
+                    if def["binding"]["transport"] == "http"
+                        && v.pointer("/structuredContent/error/code")
+                            == Some(&json!("CALL_RESULT_UNKNOWN"))
+                    {
+                        receipt["status"] = json!("unknown");
+                        receipt["recovery_status"] = json!("awaiting_verification");
+                        receipt["result"] = v;
+                        app.db.update_call(w, "tool_call", id, receipt)?;
+                        return Ok(pending(id));
+                    }
                     receipt["status"] = json!("failed");
                     receipt["error"] = json!(format!("OI tool error: {}", v["content"]));
                 }

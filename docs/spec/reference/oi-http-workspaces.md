@@ -1,6 +1,6 @@
 # 通过 HTTP 接入 OIS 与选择 Session 工作区
 
-RA 管理 Session 的选择、模型工具目录、Run 和回执。OI 管理工作区和工具的实际执行。下节为已实现的 RA 接口，适用于当前已通过 MCP 发布的 OI Service。后文的原生 HTTP、自动准备工作区 Service、随装本机 OIC 和 Mac 联验描述两仓的目标契约。[专项目标](../goals/oi-http-workspaces.md) · [项目目标](../goals/project.md) · [OI 连接设置](oi-workspace-tools.md)
+RA 管理 Session、模型可见工具和调用回执。支持 `loom-oi-connect.v1` 的 OIS 通过 HTTP 发布消费目录和执行接口；已配置的 MCP 连接沿用原传输。自动准备托管工作区与随装本机 OIC 的目标见后文。[专项目标](../goals/oi-http-workspaces.md) · [旧版 OI 连接设置](oi-workspace-tools.md)
 
 <a id="tool-exposure"></a>
 
@@ -38,11 +38,11 @@ RA 管理 Session 的选择、模型工具目录、Run 和回执。OI 管理工�
 
 既有部署可继续用 `LOOM_WORKSPACE_SERVICE` 指定按 Session 隔离的 OI Service。仅当该 Service 的 Action 签名声明 `session_id` 时，RA 在参数校验、派发与恢复时采用当前 Run 的真实 Session ID，覆盖调用方传值。项目来源仍由 Run 固定的 Workspace 绑定决定。
 
-1. 首次打开管理控制台，向导要求填写 OIS 地址并按 OIS 的要求完成授权。目录读取与连接验证成功后保存稳定的连接 ID、显示名称、地址和凭据引用，将该连接设为默认。管理员可添加其他连接并更改默认项。默认项只预选新配置；已保存的 Agent、Session、Run 和 ToolCall 继续引用原连接。OI 未就绪时，RA 的纯对话和历史查询仍可使用。
-2. 每个 `internal-tools` 实例负责一套 OIS。插件通过 OIS 原生 HTTP API 发现有权查看的 Host、Service、成员签名及来源，通过 `POST /api/v1/exec` 请求调用。关闭 Service 的 MCP 发布仍可以工作。部署者分别授权目录读取、Service 消费和自动准备工作区所需的操作。Agent spec 只引用连接和能力范围，凭据由宿主管理。
+1. 管理员登录后，RA 后台检查已知回环地址、默认端口 25100、示例端口 25220 和宿主指定的 `LOOM_OI_LOCAL_URL`。打开「OI 连接」也可手动重查。通过 `/.well-known/loom-oi` 的协议和稳定实例 ID 识别新版 OIS，页面仅向管理员提供连接操作。
+2. 「连接 Loom OI」只提交 OIS 的 URL。已有连接复用；新实例从 `GET /api/v1/consumer/services` 读取可消费 Service 和成员签名。公开服务直接连接；仅有受保护服务时显示 OIS 授权地址和验证码。公开与受保护服务共存时可先连接公开部分，再点「管理服务授权」。管理员在 OIS 侧选择允许的 Service，RA 后台兑换并保存绑定该来源的消费凭据。登录 RA 的令牌与 OIS 管理令牌分别留在各自站点。
 3. Agent 配置可关联多个连接，按「OIS → Host → Service」浏览并保存工具选择。一个 Service 可能同时发布来自多个 Host 的成员。选择 Host A 的 Service 时，只装配其来源属于 A 且获授权的成员；需要多台 Host 时可以显式选取。Service 更新时按照原选择范围重新取交集。不同连接和 Host 的同名成员保留各自身份，存在模型命名冲突时须消除歧义后才可装配。
 
-既有 OI 支持 HTTP 查询和 `POST /api/v1/exec`。本次对接受限目录、工作区准备与选择、HTTP 派发时对预期来源和工作区绑定修订的核对，属于两仓协同交付的契约。已有 MCP 实例迁移时，沿用能核实为相同 OIS、Service 和成员的逻辑身份、Agent 绑定及授权。历史 ToolCall 仍按发生当时的传输和来源查询；首批 HTTP 同步失败时保留诊断，禁止用 MCP 或其他 Host 默默替代新的调用。
+管理 API 为 `GET /api/oi/local`、`POST /api/oi/connect`（`{url}`，主动授权可附 `authorize:true`）和 `POST /api/oi/pairings/{pairing_id}/complete`。RA 通过 HTTP 执行时固定 OIS 实例和 Action 来源。远端配对须使用 HTTPS，本机可用回环 HTTP。已配旧版实例继续使用原有凭据与 Service 授权。
 
 ## 每台 Host 自动准备一份工作区 Service
 

@@ -8,11 +8,26 @@ const base = process.env.LOOM_BROWSER_BASE;
 const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jV90AAAAASUVORK5CYII=';
 
 const button = (p, name) => p.getByRole('button', { name, exact: true });
-const nav = async (p, id) => {
+async function openRail(p) {
   const drawer = p.locator('#sidebar-toggle');
   if (await drawer.isVisible() && await drawer.getAttribute('aria-expanded') !== 'true') await drawer.click();
+}
+const nav = async (p, id) => {
+  if (await p.locator('#desk-panel').isHidden()) {
+    await openRail(p);
+    await p.locator('#settings-button').click();
+    await p.locator('#desk-panel').waitFor();
+  }
+  await openRail(p);
   await p.locator('#desk-nav [data-section="' + id + '"]').click();
 };
+const agentRow = (p, id) => p.locator('#agent-list .agent-row[data-agent-id="' + id + '"]');
+async function selectAgent(p, id) {
+  await openRail(p);
+  const agent = agentRow(p, id);
+  if (await agent.getAttribute('aria-expanded') !== 'true') await agent.click();
+  await p.locator('#agent-list .agent-row[data-agent-id="' + id + '"][aria-expanded=true]').waitFor();
+}
 const row = (p, text) => p.locator('#desk-content button.desk-row').filter({ hasText: text });
 const field = (p, name) => p.locator('#desk-form [name="' + name + '"]');
 
@@ -68,6 +83,7 @@ async function capture(page, name) {
 async function consoleWorkflow(p) {
   const recentRuns = p.locator('#overview-runs');
   const recentSessions = p.locator('#overview-sessions');
+  await p.locator('#settings-button').click();
   await p.getByRole('heading', {name:'总览', exact:true}).waitFor();
   await recentRuns.getByText('暂无运行记录', {exact:true}).waitFor();
   assert.equal(await p.locator('#desk-nav [data-section=overview]').getAttribute('aria-current'), 'page');
@@ -89,12 +105,11 @@ async function consoleWorkflow(p) {
   await waitRun(handoff.run_id, 'completed');
   await p.locator('#messages').getByRole('cell', {name:'值班', exact:true}).waitFor();
   await p.locator('#session-usage [data-metric=tokens]').filter({hasText:/^1K$/}).waitFor();
-  await capture(p, 'conversation-desktop');
   await p.locator('#new-session').click();
   const pending = await send(p, '核对生产发布的审计记录');
   await waitRun(pending.run_id, 'waiting');
 
-  await p.locator('#agent-select').selectOption('monitor');
+  await selectAgent(p, 'monitor');
   await p.locator('#new-session').click();
   const live = await send(p, '检查当前发布队列的执行进度');
   await p.locator('#messages').getByText('已读取发布队列。', {exact:true}).waitFor();
@@ -135,7 +150,7 @@ async function consoleWorkflow(p) {
   const finalText = p.locator('#messages').getByText('当前批次的检查均已结束，可以开始发布。', {exact:true});
   await finalText.waitFor({state:'attached'});
   await p.setViewportSize({width:1440, height:900});
-  await p.locator('#nav-chats').click();
+  await p.locator('#desk-chat').click();
   await finalText.waitFor();
   assert.equal(await p.locator('#prompt').inputValue(), draft);
   assert.equal(await p.locator('#messages .message-assistant').count(), 1);
@@ -145,6 +160,43 @@ async function consoleWorkflow(p) {
   await recentSessions.locator('[data-session-id="' + handoff.session_id + '"]').click();
   await p.locator('#messages').getByRole('cell', {name:'值班', exact:true}).waitFor();
   assert.equal(new URLSearchParams(new URL(p.url()).hash.slice(1)).get('session'), handoff.session_id);
+  await capture(p, 'conversation-desktop');
+  const currentAgent = agentRow(p, 'desktop');
+  await currentAgent.click();
+  assert.ok(await p.locator('#session-list').isHidden());
+  assert.equal(await p.locator('#messages').getByRole('cell', {name:'值班', exact:true}).isVisible(), true);
+  await currentAgent.click();
+  await p.locator('#session-list .session-button[aria-current=true]').waitFor();
+
+  // Navigate through the agent's actual session list on a phone. Selecting a
+  // different agent leaves its sessions in reach; selecting a session closes the drawer.
+  await p.setViewportSize({width:390, height:844});
+  await capture(p, 'conversation-mobile');
+  const longTitle = '下次上线前复核最近的部署记录、值班安排和所有待验证的审计项';
+  const named = await p.request.post(base + '/api/sessions', {
+    headers: {Authorization:'Bearer admin-token'}, data:{agent_id:'monitor', title:longTitle},
+  });
+  assert.ok(named.ok());
+  await selectAgent(p, 'monitor');
+  const activeSessions = p.locator('.agent-entry:has(.agent-row[aria-expanded=true]) #session-list');
+  await activeSessions.getByRole('button', {name:'检查当前发布队列的执行进度'}).waitFor();
+  const clippedTitle = activeSessions.getByRole('button', {name:longTitle, exact:true});
+  assert.equal(await clippedTitle.getAttribute('title'), longTitle);
+  assert.ok(await clippedTitle.evaluate(node =>
+    node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis'
+  ), 'Long session titles fit the rail while keeping their full accessible name');
+  assert.equal(await activeSessions.getByRole('button', {name:'整理本次发布的交接事项'}).count(), 0);
+  await selectAgent(p, 'desktop');
+  await activeSessions.getByRole('button', {name:'核对生产发布的审计记录'}).waitFor();
+  await capture(p, 'conversation-navigation-mobile');
+  await activeSessions.getByRole('button', {name:'核对生产发布的审计记录'}).click();
+  await p.waitForURL(url => new URLSearchParams(url.hash.slice(1)).get('session') === pending.session_id);
+  assert.equal(await p.locator('#sidebar-toggle').getAttribute('aria-expanded'), 'false');
+  await nav(p, 'overview');
+  await p.locator('#desk-chat').click();
+  await p.waitForURL(url => new URLSearchParams(url.hash.slice(1)).get('session') === pending.session_id);
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await p.setViewportSize({width:1440, height:900});
 }
 
 async function usageFigures(page) {
@@ -308,10 +360,10 @@ async function pluginSuggestion(p) {
   assert.deepEqual(tools.find(t => t.id === 'inspection.status').webui.suggestion,suggestion);
   const reader = await read('agents/author/tools','user-token');
   assert.ok(reader.every(t => t.id !== 'inspection.status'));
-  await p.locator('#agent-select').selectOption('author');
+  await selectAgent(p, 'author');
   await p.locator('#new-session:not(:disabled)').waitFor();
   assert.equal(await button(p, suggestion.label).count(),0);
-  await p.locator('#agent-select').selectOption('desktop');
+  await selectAgent(p, 'desktop');
   const card = button(p, suggestion.label);
   await card.waitFor();
   assert.equal(await card.textContent(),suggestion.label);
@@ -332,7 +384,7 @@ async function pluginSuggestion(p) {
 }
 
 async function keyboardAndRendering(p) {
-  await p.locator('#agent-select').selectOption('desktop');
+  await selectAgent(p, 'desktop');
   await p.locator('#new-session').click();
   const prompt = p.locator('#prompt');
   await prompt.fill('@home.au');
@@ -399,6 +451,14 @@ async function catalog(p) {
 
   await nav(p, 'plugins');
   await button(p, '连接 Loom OI').click();
+  assert.deepEqual(await p.locator('#desk-form input').evaluateAll(inputs => inputs.map(input => input.name)), ['url']);
+  await field(p, 'url').fill('http://127.0.0.1:9');
+  await button(p.locator('#desk-dialog'), '连接').click();
+  await p.waitForFunction(() => document.querySelector('.desk-form-error')?.textContent.length > 0);
+  await button(p.locator('#desk-dialog'), '关闭').click();
+  await nav(p, 'oi');
+  await p.locator('summary').filter({hasText: '兼容旧版 OIS'}).click();
+  await button(p, '使用旧版目录连接').click();
   await field(p, 'instance').fill('test-office');
   await field(p, 'base_url').fill('http://127.0.0.1:9');
   await field(p, 'catalog_service').fill('catalog');
@@ -496,8 +556,7 @@ async function conversation(p) {
 async function approvalAndGoal(p) {
   await login(p, 'approve-token');
   assert.equal(await p.locator('#desk-nav [data-section=plugins]').count(), 0);
-  await p.locator('#nav-chats').click();
-  await p.locator('#agent-select').selectOption('desktop');
+  await selectAgent(p, 'desktop');
   await p.locator('#new-session').click();
   const r = await send(p, '审批笔记测试');
   await waitRun(r.run_id, 'waiting');
@@ -571,9 +630,11 @@ async function inaccessibleLinks(p) {
     const errors = [];
     p.on('pageerror', (err) => errors.push(err.message));
     await login(p, 'user-token');
-    await p.locator('#overview-runs').waitFor();
+    await p.locator('#prompt').waitFor();
+    assert.ok(await p.locator('#desk-panel').isHidden());
+    assert.ok(await p.locator('#desk-nav').isHidden());
+    await agentRow(p, 'desktop').waitFor();
     assert.equal(await p.locator('#desk-nav [data-section=plugins]').count(), 0);
-    await p.locator('#nav-chats').click();
     await pluginSuggestion(p);
     console.log('PASS Lua plugin Toolset exposes a plain-text draft only to the authorized Agent and expires on disable');
     await login(p, 'admin-token');

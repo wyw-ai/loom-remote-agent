@@ -8,7 +8,8 @@
     queued: '已排队，等待 Agent 接手…', running: 'Agent 正在处理…',
     waiting: '正在等待工具或外部结果…', waiting_delivery: '正在交付回复…',
   };
-  const agentPicker = el('agent-select');
+  const agentList = el('agent-list');
+  const sessionList = el('session-list');
   const projectPicker = el('workspace-select');
   const prompt = el('prompt');
   const dialog = el('credential-dialog');
@@ -44,7 +45,7 @@
     request: (path, options) => request(account, path, options),
     signIn: showCredentials,
     closeDrawer: () => drawer(false),
-    currentAgent: () => workspace?.agent.id || agentPicker.value,
+    currentAgent,
     listAgents: () => account?.agents || [],
     canChat: agentId => !!account?.chatAgents.some(agent => agent.id === agentId),
     currentSession: () => thread?.session.id,
@@ -65,7 +66,7 @@
         const updated = account.chatAgents.find(a => a.id === workspace.agent.id);
         if (updated) {
           workspace.agent = updated;
-          agentPicker.value = updated.id;
+          updateAgentSelection();
           loadHints(workspace);
           loadProjects(workspace);
         } else {
@@ -80,6 +81,7 @@
     },
   });
   window.createLoomShell?.({
+    currentAgent,
     listAgents: () => account?.chatAgents || [],
     listHints: () => {
       const w=workspace;
@@ -88,11 +90,11 @@
     openAgent: id => showChat({ agentId: id }),
     openSession: (agentId, sessionId) => showChat({agentId, sessionId}),
     async listSessions() {
-      const who = account, agent = agentPicker.value;
+      const who = account, agent = currentAgent();
       if (!who || !agent) return [];
       const rows = workspace?.agent.id === agent && workspace.listed ? workspace.sessions :
         (await request(who,'sessions?agent_id=' + pathId(agent) + '&include=preview')).reverse();
-      if (account !== who || agentPicker.value !== agent) return [];
+      if (account !== who || currentAgent() !== agent) return [];
       return rows.filter(s => s.owner === who.identity.owner).map(s => ({id: s.id, agent, title: titleFor(s)}));
     },
     listTools: async () => {
@@ -106,6 +108,10 @@
     newChat,
     openDesk: section => desk.open(section, undefined, { root: true }),
   });
+
+  function currentAgent() {
+    return workspace?.agent.id || account?.chatAgents?.[0]?.id;
+  }
 
   function creatorAgent() {
     const matches = agent => agent?.template?.id === 'creator' && agent.template.source === 'loom'
@@ -253,7 +259,8 @@
     stopThread();
     workspace?.controller.abort();
     workspace = null;
-    el('session-list').replaceChildren();
+    sessionList.replaceChildren();
+    updateAgentSelection();
     el('capability-prompts').replaceChildren();
     el('capability-prompts').hidden = true;
   }
@@ -268,7 +275,8 @@
       disconnectedDrafts = {identity, drafts, emptyDrafts, extras, reading, titles, lastSessions, pending, controls};
     } else if (!keepDrafts) disconnectedDrafts = null;
     account = null;
-    agentPicker.replaceChildren(new Option('请选择 Agent', ''));
+    agentList.replaceChildren();
+    updateAgentSelection();
     if (!keepDrafts) history.replaceState(null, '', location.pathname + location.search);
     el('token-input').value = '';
     updateControls();
@@ -290,7 +298,6 @@
     el('suggested-draft').hidden=!thread?.suggestion || !ready || !!prompt.value.trim();
     el('suggested-draft').textContent=thread?.suggestion||'';
     renderAttachment(options);
-    agentPicker.disabled = !account?.chatAgents.length;
     el('new-session').disabled = !!account && (!account.chatAgents.length || !!workspace?.creating);
     el('create-agent').hidden = !account || !!account.chatAgents.length;
     el('create-agent').disabled = !!account?.creating;
@@ -304,7 +311,8 @@
     el('send').disabled = !ready || !!options?.uploading || (blank && !canContinue) || (active?.status === 'waiting_delivery' && !retry);
     stop.hidden = !active || active.status === 'waiting_delivery';
     stop.disabled = !!control?.busy || !!pending?.busy;
-    prompt.placeholder = thread?.question ? '回答 Agent 的问题…' : active && active.status !== 'waiting_delivery' ? '补充说明，发给这次运行…' : '发消息，/ 选操作，@ 选工具';
+    const agentName = workspace?.agent.name || workspace?.agent.id || 'Agent';
+    prompt.placeholder = thread?.question ? '回答 Agent 的问题…' : active && active.status !== 'waiting_delivery' ? '补充说明，发给这次运行…' : '给 ' + agentName + ' 发消息，/ 选操作，@ 选工具';
     const sendLabel = canContinue ? (thread?.historyLength ? '继续运行' : '运行') :
       thread?.question ? '发送回答' : active && active.status !== 'waiting_delivery' ? '补充输入' : '发送消息';
     el('send-label').textContent = canContinue ? sendLabel : '';
@@ -320,9 +328,8 @@
       workspace.listFailed ? '重新读取会话' : '新建会话';
     action.disabled = !!account?.creating || !!workspace?.creating;
     if (!thread) {
-      el('empty-title').textContent = account ? '想一起处理什么？' : '连接云端工作区';
-      el('empty-description').textContent = !account ? '使用账户令牌管理 Agent、查看运行记录并开始对话。' :
-        !workspace ? '创建一个标准 Agent，开始第一段对话。' : '';
+      el('empty-title').textContent = !account ? '开始对话' : !workspace ? '创建你的第一个 Agent' : '想一起处理什么？';
+      el('empty-description').textContent = !account ? '连接 Loom 账户，继续和你的 Agent 聊天。' : '';
     } else {
       el('empty-title').textContent = '想一起处理什么？';
       el('empty-description').textContent = '';
@@ -331,11 +338,99 @@
 
   function renderAgents() {
     account.chatAgents = account.agents.filter(a => a.owner === account.identity.owner);
-    agentPicker.replaceChildren(...account.chatAgents.map(a => new Option(
-      a.name && !['standard', 'creator', a.id].includes(a.name) ? a.name + ' · ' + a.id : a.id, a.id
-    )));
-    if (!account.chatAgents.length) agentPicker.add(new Option('暂无 Agent', ''));
+    agentList.replaceChildren(...account.chatAgents.map(agent => {
+      const entry = element('div', 'agent-entry');
+      const button = element('button', 'agent-row');
+      button.type = 'button';
+      button.dataset.agentId = agent.id;
+      button.setAttribute('aria-label', agent.name || agent.id);
+      const copy = element('span', 'agent-copy');
+      const name = element('span', 'agent-name', agent.name || agent.id);
+      name.title = agent.name || agent.id;
+      const preview = element('span', 'agent-preview');
+      setAgentPreview(preview, account.agentPreviews.get(agent.id) || previewLine(agent.description));
+      copy.append(name, preview);
+      button.append(agentAvatar(agent), copy);
+      button.addEventListener('click', () => {
+        if (workspace?.agent.id === agent.id && workspace.listed) {
+          button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') !== 'true'));
+          return;
+        }
+        showChat({agentId: agent.id, keepDrawer: true});
+      });
+      entry.append(button);
+      return entry;
+    }));
+    updateAgentSelection();
     updateControls();
+  }
+
+  function avatarTone(agent) {
+    let hash = 0;
+    for (const char of agent.id) hash = (Math.imul(hash, 31) + char.codePointAt(0)) >>> 0;
+    return String(((hash ^ (hash >>> 16)) >>> 0) % 6);
+  }
+
+  function agentAvatar(agent) {
+    const avatar = element('span', 'agent-avatar');
+    avatar.setAttribute('aria-hidden', 'true');
+    avatar.dataset.tone = avatarTone(agent);
+    return avatar;
+  }
+
+  function setAgentPreview(node, value = '') {
+    node.textContent = value || '';
+    node.title = value || '';
+    node.hidden = !value;
+  }
+
+  function updateAgentSelection() {
+    const agent = workspace?.agent;
+    let listParent = el('session-list-parking');
+    for (const button of agentList.querySelectorAll('.agent-row')) {
+      const selected = button.dataset.agentId === agent?.id;
+      button.setAttribute('aria-expanded', String(selected));
+      button.parentElement.classList.toggle('active', selected);
+      if (selected) {
+        button.setAttribute('aria-current', 'true');
+        button.setAttribute('aria-controls', 'session-list');
+        listParent = button.parentElement;
+      } else {
+        button.removeAttribute('aria-current');
+        button.removeAttribute('aria-controls');
+      }
+    }
+    if (sessionList.parentElement !== listParent) listParent.append(sessionList);
+    el('thread-agent-name').textContent = agent ? (agent.name || agent.id) : account ? '对话' : 'Loom';
+    const avatar = el('thread-agent-avatar');
+    if (agent) avatar.dataset.tone = avatarTone(agent);
+    else delete avatar.dataset.tone;
+  }
+
+  function previewLine(text = '') {
+    const line = (text || '').trimStart().slice(0, 240).split(/[\r\n\u2028\u2029]/, 1)[0];
+    return Array.from(line.trim().replace(/\s+/g, ' ')).slice(0, 100).join('');
+  }
+
+  function updateConversationPreview(items, from) {
+    const agent = workspace.agent;
+    for (let i = items.length - 1; i >= from; i--) {
+      const {role, content} = items[i];
+      if (role !== 'user' && role !== 'assistant') continue;
+      let text = typeof content === 'string' ? content : '';
+      if (Array.isArray(content)) {
+        text = content.find(part => part.type === 'text')?.text ||
+          (content.some(part => part.type === 'attachment') ? '图片' : '');
+      }
+      const preview = previewLine(text);
+      if (!preview) continue;
+      if (account.agentPreviews.get(agent.id) !== preview) {
+        account.agentPreviews.set(agent.id, preview);
+        const node = agentList.querySelector('.agent-entry.active .agent-preview');
+        if (node) setAgentPreview(node, preview);
+      }
+      break;
+    }
   }
 
   function selectedProject(w) {
@@ -428,13 +523,14 @@
   }
 
   function renderSessions() {
-    el('session-list').replaceChildren(...workspace.sessions.map(s => {
+    const agentId = workspace.agent.id;
+    sessionList.replaceChildren(...workspace.sessions.map(s => {
       const item = document.createElement('li');
       const button = element('button', 'session-button', titleFor(s));
       button.type = 'button';
       button.title = titleFor(s);
       if (s.id === thread?.session.id) button.setAttribute('aria-current', 'true');
-      button.addEventListener('click', () => showChat({agentId: workspace.agent.id, sessionId: s.id}));
+      button.addEventListener('click', () => showChat({agentId, sessionId: s.id}));
       item.append(button);
       return item;
     }));
@@ -523,8 +619,10 @@
     if (!agent) { updateControls(); return; }
     const w = {agent, preferredSession, sessions: [], hints: [], hintCheck: 0, controller: new AbortController()};
     workspace = w;
+    sessionList.setAttribute('aria-busy', 'true');
+    delete sessionList.dataset.state;
     renderProjectPicker(w);
-    agentPicker.value = agent.id;
+    updateAgentSelection();
     prompt.value = account.emptyDrafts.get(agent.id) || '';
     updateControls();
     loadHints(w);
@@ -540,6 +638,7 @@
         return;
       }
       w.listed = true;
+      sessionList.setAttribute('aria-busy', 'false');
       renderSessions();
       const selected = preferredSession || account.lastSessions.get(agent.id);
       const initial = !blank && (w.sessions.find(s => s.id === selected) || w.sessions[0]);
@@ -549,6 +648,8 @@
     } catch (e) {
       if (w === workspace) {
         w.listFailed = true;
+        sessionList.setAttribute('aria-busy', 'false');
+        sessionList.dataset.state = 'error';
         setStatus('无法读取会话。' + e.message, 'error');
       }
     } finally {
@@ -642,6 +743,7 @@
       runAnchors: new Map(), runBadges: new Map(),
       following: reading?.following ?? true, restoreTop: reading?.top, work: null};
     thread = t;
+    agentList.querySelector('.agent-row[aria-current]')?.setAttribute('aria-expanded', 'true');
     renderProjectPicker(workspace);
     loadHints(workspace);
     meter.start();
@@ -660,7 +762,9 @@
     const body = element('div', 'message-content');
     if (role === 'assistant' && content && window.LoomText) window.LoomText.render(body, content);
     else body.textContent = content;
-    row.append(element('div', 'message-label', label), body);
+    const heading = element('div', 'message-label', label);
+    if (role === 'assistant') heading.prepend(agentAvatar(workspace.agent));
+    row.append(heading, body);
     return row;
   }
 
@@ -680,11 +784,12 @@
     writeLocation(params, replace);
   }
 
-  function rememberDeskLocation(section, id, replace = false) {
+  function rememberDeskLocation(section, id, replace = false, restoring = false) {
     ++navigationVersion;
     const params = new URLSearchParams({view: section});
     if (id) params.set('id', id);
-    const chat = workspace ? {agent: workspace.agent.id, session: thread?.session.id} : history.state?.chat;
+    const current = workspace ? {agent: workspace.agent.id, session: thread?.session.id} : undefined;
+    const chat = restoring || !el('desk-panel').hidden ? history.state?.chat || current : current;
     writeLocation(params, replace, chat);
   }
 
@@ -695,21 +800,21 @@
     return desk.open('overview', undefined, { root: true, replace: true, message });
   }
 
-  async function showChat({agentId, sessionId, fromLocation = false} = {}) {
+  async function showChat({agentId, sessionId, fromLocation = false, keepDrawer = false} = {}) {
     const version = ++navigationVersion;
-    drawer(false);
+    if (!keepDrawer) drawer(false);
     if (!account) {
       rememberDeskLocation('chat');
       showCredentials();
       return;
     }
-    const saved = history.state?.chat;
-    const id = agentId || workspace?.agent.id || saved?.agent;
+    const saved = sessionId || agentId ? null : history.state?.chat;
+    const id = agentId || saved?.agent || workspace?.agent.id;
     const requested = account.chatAgents.find(a => a.id === id);
     if (agentId && !requested) return unavailableChat('agent');
     const agent = requested || account.chatAgents[0];
     if (sessionId && !agent) return unavailableChat('session');
-    const session = sessionId || (!workspace && !agentId && agent?.id === saved?.agent && saved?.session);
+    const session = sessionId || (agent?.id === saved?.agent && saved?.session);
     desk.close({ silent: true });
     if (agent && (workspace?.agent.id !== agent.id || !workspace?.listed)) {
       await openAgent(agent.id, session, false, fromLocation);
@@ -720,6 +825,7 @@
     }
     if (!el('desk-panel').hidden || navigationVersion !== version || workspace?.listFailed) return;
     rememberChatLocation(fromLocation);
+    if (document.body.classList.contains('sidebar-open')) return;
     if (!prompt.disabled) prompt.focus({preventScroll: true});
     else el('empty-action').focus({preventScroll: true});
   }
@@ -729,7 +835,7 @@
     if (!account) return showChat();
     if (!account.chatAgents.length) return showChat();
     const fromDesk = !el('desk-panel').hidden && location.hash;
-    const w = workspace?.listed ? workspace : await openAgent(agentPicker.value, null, true);
+    const w = workspace?.listed ? workspace : await openAgent(currentAgent(), null, true);
     if (!w || w !== workspace || !w.listed || (fromDesk && location.hash !== fromDesk)) return;
     desk.close({ silent: true });
     await createSession();
@@ -737,7 +843,7 @@
 
   function restoreLocation(params = new URLSearchParams(location.hash.slice(1))) {
     if (!account) return;
-    const section = params.get('view') || (params.has('agent') ? 'chat' : 'overview');
+    const section = params.get('view') || 'chat';
     if (section === 'chat') {
       return showChat({agentId: params.get('agent'), sessionId: params.get('session'), fromLocation: true});
     }
@@ -928,10 +1034,28 @@
     return details;
   }
 
+  function timeMarker(t, seconds) {
+    if (!Number.isFinite(seconds)) return null;
+    const date = new Date(seconds * 1000);
+    if (!Number.isFinite(date.getTime())) return null;
+    const previous = t.lastMessageTime;
+    t.lastMessageTime = date;
+    if (previous && previous.toDateString() === date.toDateString() && date - previous < 30 * 60 * 1000) return null;
+    const marker = element('time', 'chat-timestamp', date.toLocaleString('zh-CN', {
+      year:'numeric', month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false,
+    }));
+    marker.dateTime = date.toISOString();
+    return marker;
+  }
+
   function showHistory(t, items) {
     const fragment = document.createDocumentFragment();
     for (let index=t.historyLength; index<items.length; index++) {
       const item=items[index];
+      if (item.role === 'user' || item.role === 'control') {
+        const marker = timeMarker(t, item.event?.created_at);
+        if (marker) fragment.append(marker);
+      }
       if (item.role === 'control') {
         const label = item.action === 'continue' ? '继续运行' : '停止运行';
         const row = message('system', '运行控制', item.reason ? label + ' · ' + item.reason : label);
@@ -968,6 +1092,7 @@
           fragment.append(row);
         }else {
           const row=message(role,names[role],text);
+          if (role === 'assistant' && item.status === 'progress') row.classList.add('message-progress');
           if (item.run_id && (role==='user' || (role==='assistant' && item.status!=='progress'))) t.runAnchors.set(item.run_id,row);
           if (role==='assistant' && (!item.status || item.status==='completed')) {
             row.append(replyActions(t,item,text,index+1));
@@ -1166,6 +1291,7 @@
       t.question = calls.find(c => c.tool_id === 'ask_user' && c.status === 'awaiting_input');
       watchRun(t, active);
       updateActivity(t, calls);
+      updateConversationPreview(items, t.historyLength);
       showHistory(t, items);
       refreshUsage(t);
       const final = items.at(-1);
@@ -1315,7 +1441,8 @@
     const token = el('token-input').value.trim();
     if (!token) { credentialsError('请输入 Bearer 令牌。'); return; }
     const candidate = {token, controller: new AbortController(), drafts: new Map(), emptyDrafts: new Map(),
-      pending: new Map(), controls: new Map(), extras:new Map(), reading:new Map(), titles:new Map(), lastSessions:new Map()};
+      pending: new Map(), controls: new Map(), extras:new Map(), reading:new Map(), titles:new Map(),
+      lastSessions:new Map(), agentPreviews:new Map()};
     login = candidate;
     credentialsError();
     el('credential-save').disabled = true;
@@ -1364,7 +1491,7 @@
   el('connection-button').addEventListener('click', showCredentials);
   el('logout').addEventListener('click', () => { disconnect(); dialog.close(); });
   el('new-session').addEventListener('click', newChat);
-  el('console-home').addEventListener('click', () => desk.open('overview', undefined, { root: true }));
+  el('settings-button').addEventListener('click', () => desk.open('overview', undefined, { root: true }));
   el('create-agent').addEventListener('click', createAgent);
   el('empty-action').addEventListener('click', () => {
     if (!account) showCredentials();
@@ -1372,11 +1499,10 @@
     else if (workspace.listFailed) openAgent(workspace.agent.id, workspace.preferredSession);
     else createSession();
   });
-  agentPicker.addEventListener('change', () => showChat({agentId: agentPicker.value}));
   el('sidebar-toggle').addEventListener('click', () => drawer(!document.body.classList.contains('sidebar-open')));
   el('sidebar-close').addEventListener('click', () => drawer(false));
   el('sidebar-scrim').addEventListener('click', () => drawer(false));
-  mobile.addEventListener('change', () => drawer(false));
+  mobile.addEventListener('change', () => drawer(document.body.classList.contains('sidebar-open')));
   document.addEventListener('keydown', e => { if (e.key === 'Escape') drawer(false); });
   prompt.addEventListener('input', () => {
     if(thread){thread.draftVersion=(thread.draftVersion||0)+1;thread.suggestion='';}

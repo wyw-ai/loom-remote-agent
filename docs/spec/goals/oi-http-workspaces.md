@@ -1,6 +1,6 @@
 # 多 OIS 接入与 Session 工作区
 
-**当前交付**涵盖 RA 的 Session 工作区选择、工具命名和按需发现，可用于 OI 已发布的固定项目。将连接迁移到 OI 原生 HTTP、自动准备托管 Service、随装本机 OIC 和 Mac 双仓联验仍是后续交付项。[项目职责边界](project.md) · [RA 接入与绑定契约](../reference/oi-http-workspaces.md)
+**当前交付**涵盖本机 OIS 识别、URL 接入、Service 授权、原生 HTTP 目录与调用，以及 Session 工作区选择和按需工具发现。验收从管理员首次登录开始，检查公开服务接入、受保护服务配对和重复连接复用。自动准备托管 Service、随装本机 OIC 及 Mac 双项目联验仍属于工作区目标。[项目职责边界](project.md) · [RA 接入与绑定契约](../reference/oi-http-workspaces.md)
 
 ## 本轮模型能用哪些工具
 

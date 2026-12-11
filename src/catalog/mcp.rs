@@ -202,6 +202,18 @@ impl Catalog {
         authorize: impl FnOnce() -> R<()>,
     ) -> R<Value> {
         let oi = tool["source"] == "oi";
+        let reauthorize = || -> R<()> {
+            authorize()?;
+            if !self.source_enabled(tool)?
+                || self.get("tool", string(tool, "id")?)?["revision"] != tool["revision"]
+            {
+                return Err("conflict: tool binding changed".into());
+            }
+            Ok(())
+        };
+        if oi && tool["binding"]["transport"] == "http" {
+            return self.oi_http_call(tool, args, tracking, reauthorize).await;
+        }
         let c = if oi {
             self.oi_connection(tool)?
         } else {
@@ -211,12 +223,7 @@ impl Catalog {
             return Err("conflict: MCP connection changed".into());
         }
         let mut peer = self.peer(&c).await?;
-        authorize()?;
-        if !self.source_enabled(tool)?
-            || self.get("tool", string(tool, "id")?)?["revision"] != tool["revision"]
-        {
-            return Err("conflict: MCP binding changed".into());
-        }
+        reauthorize()?;
         let mut req = json!({"name":tool["local_id"],"arguments":args});
         if tool["effectful"] == true {
             req["_meta"] = json!({"loom.tool_call_id":string(tracking,"tool_call_id")?,"loom.idempotency_key":string(tracking,"idempotency_key")?});
