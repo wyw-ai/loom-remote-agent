@@ -23,6 +23,19 @@ const nav = async (p, id) => {
   await p.locator('#desk-nav [data-section="' + id + '"]').click();
 };
 const agentRow = (p, id) => p.locator('#agent-list .agent-row[data-agent-id="' + id + '"]');
+const newChatButton = (p, id) => p.locator('.agent-entry .agent-new-session[data-agent-id="' + id + '"]');
+async function newChat(p, id) {
+  await openRail(p);
+  const created = p.waitForResponse(r => r.request().method() === 'POST' && r.url() === base + '/api/sessions');
+  await newChatButton(p, id).click();
+  const response = await created;
+  assert.ok(response.ok());
+  const session = await response.json();
+  assert.equal(session.agent_id, id);
+  await p.waitForURL(url => new URLSearchParams(url.hash.slice(1)).get('session') === session.id);
+  await p.locator('#prompt:enabled').waitFor();
+  return session;
+}
 async function selectAgent(p, id) {
   await openRail(p);
   const agent = agentRow(p, id);
@@ -101,17 +114,16 @@ async function consoleWorkflow(p) {
   await recentRuns.getByText('暂无运行记录', {exact:true}).waitFor();
 
   await button(p.locator('#overview-agents'), '与 工作助手 对话').click();
-  await p.locator('#new-session').click();
+  await newChat(p, 'desktop');
   const handoff = await send(p, '整理本次发布的交接事项');
   await waitRun(handoff.run_id, 'completed');
   await p.locator('#messages').getByRole('cell', {name:'值班', exact:true}).waitFor();
   await p.locator('#session-usage [data-metric=tokens]').filter({hasText:/^1K$/}).waitFor();
-  await p.locator('#new-session').click();
+  await newChat(p, 'desktop');
   const pending = await send(p, '核对生产发布的审计记录');
   await waitRun(pending.run_id, 'waiting');
 
-  await selectAgent(p, 'monitor');
-  await p.locator('#new-session').click();
+  await newChat(p, 'monitor');
   const live = await send(p, '检查当前发布队列的执行进度');
   await p.locator('#messages').getByText('已读取发布队列。', {exact:true}).waitFor();
   const draft = '发布前再确认一次值班安排。';
@@ -417,7 +429,7 @@ async function pluginSuggestion(p) {
   const reader = await read('agents/author/tools','user-token');
   assert.ok(reader.every(t => t.id !== 'inspection.status'));
   await selectAgent(p, 'author');
-  await p.locator('#new-session:not(:disabled)').waitFor();
+  await newChatButton(p, 'author').waitFor();
   assert.equal(await button(p, suggestion.label).count(),0);
   await selectAgent(p, 'desktop');
   const card = button(p, suggestion.label);
@@ -441,7 +453,7 @@ async function pluginSuggestion(p) {
 
 async function keyboardAndRendering(p) {
   await selectAgent(p, 'desktop');
-  await p.locator('#new-session').click();
+  await newChat(p, 'desktop');
   const prompt = p.locator('#prompt');
   await prompt.fill('@home.au');
   await p.locator('#compose-picker [role=option]').filter({hasText:'home.audit'}).waitFor();
@@ -574,7 +586,7 @@ async function conversation(p) {
   await nav(p, 'agents');
   await row(p, '工作助手').click();
   await button(p, '与 Agent 对话').click();
-  await p.locator('#new-session').click();
+  await newChat(p, 'desktop');
   await p.locator('#attach-image').click({ trial: true });
   await p
     .locator('#image-picker')
@@ -615,7 +627,7 @@ async function approvalAndGoal(p) {
   await login(p, 'approve-token');
   assert.equal(await p.locator('#desk-nav [data-section=plugins]').count(), 0);
   await selectAgent(p, 'desktop');
-  await p.locator('#new-session').click();
+  await newChat(p, 'desktop');
   const r = await send(p, '审批笔记测试');
   await waitRun(r.run_id, 'waiting');
   await nav(p, 'runs');
@@ -642,7 +654,7 @@ async function approvalAndGoal(p) {
   assert.equal((await p.locator('#note-readout pre').textContent()).trim(), 'note audit row\nnote audit row');
 
   await button(p, '返回对话').click();
-  await p.locator('#new-session').click();
+  await newChat(p, 'desktop');
   await p.locator('#goal-toggle').click();
   const g = await send(p, '目标验收');
   const run = await waitRun(g.run_id, 'completed');
@@ -656,6 +668,71 @@ async function approvalAndGoal(p) {
   await p.locator('#desk-content').getByText('目标验收', { exact: true }).waitFor();
   assert.equal(await p.locator('#sidebar-toggle').getAttribute('aria-expanded'), 'false');
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+}
+
+async function sidebarCreation(p) {
+  const original = await newChat(p, 'desktop');
+  const draft = '工作助手的草稿，暂时别发送';
+  const prompt = p.locator('#prompt');
+  await prompt.fill(draft);
+  const before = await read('agents');
+  const name = p.locator('#new-agent-name');
+  await p.locator('#new-agent').click();
+  await name.fill('取消创建');
+  await p.locator('#new-agent-cancel').click();
+  await name.waitFor({state:'hidden'});
+  assert.equal((await read('agents')).length, before.length);
+  assert.equal(new URLSearchParams(new URL(p.url()).hash.slice(1)).get('session'), original.id);
+  assert.equal(await prompt.inputValue(), draft);
+
+  await p.setViewportSize({width:390, height:844});
+  await openRail(p);
+  assert.equal(await agentRow(p, 'monitor').getAttribute('aria-current'), null);
+  assert.equal(await newChatButton(p, 'monitor').getAttribute('aria-label'), '为 巡检助手 新建会话');
+  const priorCount = (await read('sessions?agent_id=monitor')).length;
+  await newChat(p, 'monitor');
+  assert.equal((await read('sessions?agent_id=monitor')).length, priorCount + 1);
+  assert.equal(await agentRow(p, 'monitor').getAttribute('aria-current'), 'true');
+  assert.equal(await p.locator('#sidebar-toggle').getAttribute('aria-expanded'), 'false');
+  assert.equal(await prompt.inputValue(), '');
+  await p.setViewportSize({width:1440, height:900});
+  await p.goBack();
+  await p.waitForURL(url => new URLSearchParams(url.hash.slice(1)).get('session') === original.id);
+  await p.locator('#prompt:enabled').waitFor();
+  await p.waitForFunction(text => document.querySelector('#prompt').value === text, draft);
+  assert.equal(await prompt.inputValue(), draft);
+
+  await p.locator('#new-agent').click();
+  await name.fill('发布记录助手');
+  const selectAvatar = async (key, index) => {
+    const radio = p.locator('#new-agent-dialog input[name="' + key + '"]').nth(index);
+    await radio.check();
+    assert.ok(await radio.isChecked());
+    return radio.inputValue();
+  };
+  const shape = await selectAvatar('shape', 1);
+  const tone = await selectAvatar('tone', 2);
+  await capture(p, 'new-agent');
+  const created = p.waitForResponse(r => r.request().method() === 'POST' && r.url() === base + '/api/agents');
+  await p.locator('#new-agent-submit').click();
+  const response = await created;
+  assert.ok(response.ok());
+  const agent = await response.json();
+  await name.waitFor({state:'hidden'});
+  await p.waitForURL(url => new URLSearchParams(url.hash.slice(1)).get('agent') === agent.id);
+  assert.equal(agent.name, '发布记录助手');
+  assert.deepEqual(agent.webui.avatar, {shape, tone});
+  assert.equal((await read('agents')).length, before.length + 1);
+  assert.equal(await agentRow(p, agent.id).getAttribute('aria-current'), 'true');
+  assert.equal(await prompt.inputValue(), '');
+  const avatar = agentRow(p, agent.id).locator('.agent-avatar');
+  const checkAvatar = async () => {
+    assert.equal(await avatar.getAttribute('data-shape'), shape);
+    assert.equal(await avatar.getAttribute('data-tone'), tone);
+  };
+  await checkAvatar();
+  await p.reload();
+  await checkAvatar();
 }
 
 async function inaccessibleLinks(p) {
@@ -713,6 +790,8 @@ async function inaccessibleLinks(p) {
     await p.setViewportSize({width:1440, height:900});
     await sessionControls(p);
     console.log('PASS empty Run, idempotent recovery from a lost acknowledgement and Stop with a preserved draft');
+    await sidebarCreation(p);
+    console.log('PASS sidebar Agent creation, cancel, mobile per-Agent new conversation and draft isolation');
     await inaccessibleLinks(p);
     console.log('PASS restricted management, Agent and Session links return to overview');
     assert.deepEqual(errors, []);

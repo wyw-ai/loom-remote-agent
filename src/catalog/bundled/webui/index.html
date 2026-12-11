@@ -29,7 +29,7 @@
       </div>
       <div class="side-actions">
         <button id="quick-open" type="button" title="搜索会话、工具和操作" aria-label="搜索会话、工具和操作"><span class="icon icon-search" aria-hidden="true"></span>搜索<kbd>Ctrl K</kbd></button>
-        <button id="new-session" type="button" aria-label="新建会话" title="新建会话"><span class="icon icon-plus" aria-hidden="true"></span></button>
+        <button id="new-agent" type="button" aria-label="新建 Agent" title="新建 Agent" aria-haspopup="dialog" aria-controls="new-agent-dialog"><span class="icon icon-plus" aria-hidden="true"></span></button>
       </div>
       <div class="console-side-scroll">
         <nav id="desk-nav" aria-label="管理导航"></nav>
@@ -37,7 +37,6 @@
           <h2 id="agent-list-heading" class="section-label">我的 Agent</h2>
           <div id="agent-list"></div>
           <div id="session-list-parking" hidden><ul id="session-list" aria-label="会话列表"></ul></div>
-          <button id="create-agent" class="text-button" type="button" hidden>创建标准 Agent</button>
         </nav>
         <section id="oi-local-offer" class="agent-picker" aria-label="本机 Loom OI" aria-live="polite" hidden></section>
         <div class="agent-picker" id="workspace-picker" hidden>
@@ -133,6 +132,25 @@
     </main>
   </div>
   <dialog id="desk-dialog"><form id="desk-form"></form></dialog>
+  <dialog id="new-agent-dialog" aria-labelledby="new-agent-title">
+    <form id="new-agent-form">
+      <div class="dialog-heading">
+        <h2 id="new-agent-title">新建 Agent</h2>
+        <button id="new-agent-close" class="icon-button" type="button" aria-label="关闭新建 Agent"><span class="icon icon-close" aria-hidden="true"></span></button>
+      </div>
+      <div class="agent-design">
+        <span id="new-agent-preview" class="agent-avatar" aria-hidden="true"></span>
+        <input id="new-agent-name" name="name" type="text" aria-label="Agent 名称" placeholder="给你的 Agent 起个名字" autocomplete="off" required autofocus>
+        <div id="agent-shapes" class="avatar-options" role="radiogroup" aria-label="头像形状"></div>
+        <div id="agent-tones" class="avatar-options" role="radiogroup" aria-label="头像颜色"></div>
+        <p id="new-agent-error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-actions">
+        <button id="new-agent-cancel" class="desk-button" type="button">取消</button>
+        <button id="new-agent-submit" class="desk-button primary" type="submit" disabled>创建</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="quick-dialog" aria-label="搜索会话、工具和操作">
     <div class="quick-input"><span class="icon icon-search" aria-hidden="true"></span>
       <input type="search" id="quick-query" aria-label="搜索" autocomplete="off" placeholder="搜索会话、Agent、工具或操作…">

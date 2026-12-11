@@ -9,6 +9,9 @@
     waiting: '正在等待工具或外部结果…', waiting_delivery: '正在交付回复…',
   };
   const agentList = el('agent-list');
+  const agentDialog = el('new-agent-dialog');
+  const agentForm = el('new-agent-form');
+  const agentNameInput = el('new-agent-name');
   const sessionList = el('session-list');
   const projectPicker = el('workspace-select');
   const prompt = el('prompt');
@@ -275,6 +278,8 @@
 
   function disconnect(keepDrafts = false) {
     ++navigationVersion;
+    agentDialog.close();
+    agentForm.reset();
     desk.reset();
     stopWorkspace();
     account?.controller.abort();
@@ -310,9 +315,7 @@
     el('suggested-draft').hidden = !suggestion;
     el('suggested-draft').disabled = !!thread?.accepting;
     renderAttachment(options);
-    el('new-session').disabled = !!account && (!account.chatAgents.length || !!workspace?.creating);
-    el('create-agent').hidden = !account || !!account.chatAgents.length;
-    el('create-agent').disabled = !!account?.creating;
+    el('new-agent').disabled = !!account?.creating;
     el('logout').hidden = !account;
     el('connection-state').textContent = account ? account.identity.owner : '连接账户';
     prompt.disabled = !ready;
@@ -336,7 +339,7 @@
     el('capability-prompts').hidden = !ready || !workspace?.hints.length || !!thread?.historyLength || !!thread?.active;
     const action = el('empty-action');
     action.hidden = !!thread || (!!workspace && !workspace.listFailed);
-    action.textContent = !account ? '连接账户' : !workspace ? '创建标准 Agent' :
+    action.textContent = !account ? '连接账户' : !workspace ? '新建 Agent' :
       workspace.listFailed ? '重新读取会话' : '新建会话';
     action.disabled = !!account?.creating || !!workspace?.creating;
     if (!thread) {
@@ -352,6 +355,7 @@
     account.chatAgents = account.agents.filter(a => a.owner === account.identity.owner);
     agentList.replaceChildren(...account.chatAgents.map(agent => {
       const entry = element('div', 'agent-entry');
+      const heading = element('div', 'agent-heading');
       const button = element('button', 'agent-row');
       button.type = 'button';
       button.dataset.agentId = agent.id;
@@ -370,7 +374,21 @@
         }
         showChat({agentId: agent.id, keepDrawer: true});
       });
-      entry.append(button);
+      const add = element('button', 'icon-button agent-new-session');
+      add.type = 'button';
+      add.dataset.agentId = agent.id;
+      add.title = '为 ' + (agent.name || agent.id) + ' 新建会话';
+      add.setAttribute('aria-label', add.title);
+      const plus = element('span', 'icon icon-plus');
+      plus.setAttribute('aria-hidden', 'true');
+      add.append(plus);
+      add.addEventListener('click', async () => {
+        add.disabled = true;
+        try { await newChat(agent.id); }
+        finally { add.disabled = false; }
+      });
+      heading.append(button, add);
+      entry.append(heading);
       return entry;
     }));
     updateAgentSelection();
@@ -383,10 +401,18 @@
     return String(((hash ^ (hash >>> 16)) >>> 0) % 6);
   }
 
+  function setAvatar(avatar, agent) {
+    const style = agent?.webui?.avatar;
+    if (agent) avatar.dataset.tone = style?.tone ?? avatarTone(agent);
+    else delete avatar.dataset.tone;
+    if (style?.shape) avatar.dataset.shape = style.shape;
+    else delete avatar.dataset.shape;
+  }
+
   function agentAvatar(agent) {
     const avatar = element('span', 'agent-avatar');
     avatar.setAttribute('aria-hidden', 'true');
-    avatar.dataset.tone = avatarTone(agent);
+    setAvatar(avatar, agent);
     return avatar;
   }
 
@@ -402,11 +428,12 @@
     for (const button of agentList.querySelectorAll('.agent-row')) {
       const selected = button.dataset.agentId === agent?.id;
       button.setAttribute('aria-expanded', String(selected));
-      button.parentElement.classList.toggle('active', selected);
+      const entry = button.closest('.agent-entry');
+      entry.classList.toggle('active', selected);
       if (selected) {
         button.setAttribute('aria-current', 'true');
         button.setAttribute('aria-controls', 'session-list');
-        listParent = button.parentElement;
+        listParent = entry;
       } else {
         button.removeAttribute('aria-current');
         button.removeAttribute('aria-controls');
@@ -414,9 +441,7 @@
     }
     if (sessionList.parentElement !== listParent) listParent.append(sessionList);
     el('thread-agent-name').textContent = agent ? (agent.name || agent.id) : account ? '对话' : 'Loom';
-    const avatar = el('thread-agent-avatar');
-    if (agent) avatar.dataset.tone = avatarTone(agent);
-    else delete avatar.dataset.tone;
+    setAvatar(el('thread-agent-avatar'), agent);
   }
 
   function previewLine(text = '') {
@@ -669,35 +694,88 @@
     }
   }
 
-  async function createAgent() {
+  function avatarOptions(group, key, choices, initial) {
+    el(group).replaceChildren(...choices.map((title, index) => {
+      const label = element('label');
+      label.title = title;
+      const input = element('input');
+      input.type = 'radio';
+      input.name = key;
+      input.value = String(index);
+      input.setAttribute('aria-label', title);
+      input.defaultChecked = input.value === initial;
+      const preview = element('span', 'agent-avatar');
+      preview.dataset[key] = input.value;
+      preview.setAttribute('aria-hidden', 'true');
+      label.append(input, preview);
+      return label;
+    }));
+  }
+
+  function showAgentForm() {
+    if (!account) { drawer(false); showCredentials(); return; }
+    if (account.creating || agentDialog.open) return;
+    agentForm.reset();
+    agentForm.dataset.agentId = 'assistant-' + uid().slice(0, 12);
+    avatarOptions('agent-shapes', 'shape', ['圆形','方形','拱形','水滴','花朵','菱形'], '0');
+    avatarOptions('agent-tones', 'tone', ['石墨','紫色','蓝色','绿色','橙色','玫红','红色','琥珀','青色','灰色'],
+      avatarTone({id:agentForm.dataset.agentId}));
+    el('new-agent-error').hidden = true;
+    updateAgentForm();
+    agentDialog.showModal();
+  }
+
+  function updateAgentForm() {
+    const busy = !!account?.creating;
+    const {shape, tone} = agentForm.elements;
+    const preview = el('new-agent-preview');
+    preview.dataset.shape = shape.value;
+    preview.dataset.tone = tone.value;
+    for (const item of el('agent-shapes').querySelectorAll('.agent-avatar')) item.dataset.tone = tone.value;
+    for (const input of agentForm.elements) input.disabled = busy;
+    el('new-agent-submit').disabled = busy || !agentNameInput.value.trim();
+    el('new-agent-submit').textContent = busy ? '创建中…' : '创建';
+  }
+
+  async function createAgent(event) {
+    event.preventDefault();
     const identity = account;
-    if (!identity || identity.creating) return;
+    const name = agentNameInput.value.trim();
+    if (!identity || identity.creating || !name) return;
+    const id = agentForm.dataset.agentId;
+    const avatar = {shape: agentForm.elements.shape.value, tone: agentForm.elements.tone.value};
     identity.creating = true;
+    el('new-agent-error').hidden = true;
+    updateAgentForm();
     updateControls();
     try {
-      const id = identity.newAgentId ||= 'assistant-' + uid().slice(0, 12);
       let agent;
       try {
         agent = await request(identity, 'agents', {body: {
-          id, name: '工作助手', template: {id: 'standard', source: 'loom'},
+          id, name, webui: {avatar}, template: {id: 'standard', source: 'loom'},
         }});
       } catch (e) {
         if (e.status !== 409) throw e;
         agent = await request(identity, 'agents/' + pathId(id));
       }
       if (identity !== account) return;
-      identity.agents.push(agent);
+      agentDialog.close();
+      identity.agents = [agent, ...identity.agents.filter(a => a.id !== agent.id)];
       renderAgents();
-      await openAgent(agent.id);
+      await showChat({agentId: agent.id});
+      agentList.querySelector('.agent-row[aria-current]')?.scrollIntoView({block:'nearest'});
     } catch (e) {
-      if (identity === account) setStatus('创建 Agent 失败。' + e.message, 'error');
+      if (identity === account) {
+        el('new-agent-error').textContent = '创建 Agent 失败。' + e.message;
+        el('new-agent-error').hidden = false;
+      }
     } finally {
       identity.creating = false;
-      if (identity === account) updateControls();
+      if (identity === account) { updateAgentForm(); updateControls(); }
     }
   }
 
-  async function createSession(sendFirstMessage = false) {
+  async function createSession(sendFirstMessage = false, replaceLocation = false) {
     if (!account) { drawer(false); showCredentials(); return; }
     const w = workspace;
     if (!w?.listed || w.creating) return;
@@ -733,7 +811,7 @@
         identity.extras.delete('agent:'+w.agent.id);
       }
       drawer(false);
-      await openThread(session);
+      await openThread(session, replaceLocation);
       if (thread?.session.id === session.id) {
         w.creating = false;
         updateControls();
@@ -842,15 +920,18 @@
     else el('empty-action').focus({preventScroll: true});
   }
 
-  async function newChat() {
+  async function newChat(agentId = currentAgent()) {
     drawer(false);
     if (!account) return showChat();
-    if (!account.chatAgents.length) return showChat();
+    if (!agentId) return showAgentForm();
+    const version = ++navigationVersion;
     const fromDesk = !el('desk-panel').hidden && location.hash;
-    const w = workspace?.listed ? workspace : await openAgent(currentAgent(), null, true);
-    if (!w || w !== workspace || !w.listed || (fromDesk && location.hash !== fromDesk)) return;
+    const switching = workspace?.agent.id !== agentId || !workspace.listed;
+    const w = switching ? await openAgent(agentId, null, true) : workspace;
+    if (version !== navigationVersion || !w || w !== workspace || !w.listed || (fromDesk && location.hash !== fromDesk)) return;
     desk.close({ silent: true });
-    await createSession();
+    // Replace the intermediate blank Agent view so Back returns to the previous conversation.
+    await createSession(false, switching && !fromDesk);
   }
 
   function restoreLocation(params = new URLSearchParams(location.hash.slice(1))) {
@@ -1588,12 +1669,16 @@
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && account?.session) restoreLogin();
   });
-  el('new-session').addEventListener('click', newChat);
+  el('new-agent').addEventListener('click', showAgentForm);
+  agentForm.addEventListener('submit', createAgent);
+  agentForm.addEventListener('input', updateAgentForm);
+  agentDialog.addEventListener('cancel', event => { if (account?.creating) event.preventDefault(); });
+  el('new-agent-close').addEventListener('click', () => agentDialog.close());
+  el('new-agent-cancel').addEventListener('click', () => agentDialog.close());
   el('settings-button').addEventListener('click', () => desk.open('overview', undefined, { root: true }));
-  el('create-agent').addEventListener('click', createAgent);
   el('empty-action').addEventListener('click', () => {
     if (!account) showCredentials();
-    else if (!workspace) createAgent();
+    else if (!workspace) showAgentForm();
     else if (workspace.listFailed) openAgent(workspace.agent.id, workspace.preferredSession);
     else createSession();
   });
