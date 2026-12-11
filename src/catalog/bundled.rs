@@ -3,7 +3,7 @@ use rusqlite::TransactionBehavior;
 
 const WEBUI_MANIFEST: &str = include_str!("bundled/webui/plugin.yaml");
 const WEBUI_ENTRYPOINT: &str = include_str!("bundled/webui/plugin.lua");
-const WEBUI_VERSION: &str = "1.6.3";
+const WEBUI_VERSION: &str = "1.7.0";
 const WEBUI_1_2_ASSETS: &[&str] = &[
     "index.html",
     "app.css",
@@ -14,56 +14,76 @@ const WEBUI_1_2_ASSETS: &[&str] = &[
     "chat-flow.css",
     "desk-workspace.css",
 ];
-const WEBUI_ASSETS: &[(&str, &str, &str)] = &[
+const WEBUI_ASSETS: &[(&str, &str, &[u8])] = &[
     (
         "index.html",
         "text/html; charset=utf-8",
-        include_str!("bundled/webui/index.html"),
+        include_bytes!("bundled/webui/index.html"),
     ),
     (
         "app.css",
         "text/css; charset=utf-8",
-        include_str!("bundled/webui/app.css"),
+        include_bytes!("bundled/webui/app.css"),
     ),
     (
         "app.js",
         "text/javascript; charset=utf-8",
-        include_str!("bundled/webui/app.js"),
+        include_bytes!("bundled/webui/app.js"),
     ),
     (
         "desk.js",
         "text/javascript; charset=utf-8",
-        include_str!("bundled/webui/desk.js"),
+        include_bytes!("bundled/webui/desk.js"),
     ),
     (
         "shell.js",
         "text/javascript; charset=utf-8",
-        include_str!("bundled/webui/shell.js"),
+        include_bytes!("bundled/webui/shell.js"),
     ),
     (
         "richtext.js",
         "text/javascript; charset=utf-8",
-        include_str!("bundled/webui/richtext.js"),
+        include_bytes!("bundled/webui/richtext.js"),
     ),
     (
         "usage.js",
         "text/javascript; charset=utf-8",
-        include_str!("bundled/webui/usage.js"),
+        include_bytes!("bundled/webui/usage.js"),
     ),
     (
         "chat-flow.css",
         "text/css; charset=utf-8",
-        include_str!("bundled/webui/chat-flow.css"),
+        include_bytes!("bundled/webui/chat-flow.css"),
     ),
     (
         "desk-workspace.css",
         "text/css; charset=utf-8",
-        include_str!("bundled/webui/desk-workspace.css"),
+        include_bytes!("bundled/webui/desk-workspace.css"),
     ),
     (
         "console-shell.css",
         "text/css; charset=utf-8",
-        include_str!("bundled/webui/console-shell.css"),
+        include_bytes!("bundled/webui/console-shell.css"),
+    ),
+    (
+        "avatar-original.webp",
+        "image/webp",
+        include_bytes!("bundled/webui/avatar-original.webp"),
+    ),
+    (
+        "avatar-moods.webp",
+        "image/webp",
+        include_bytes!("bundled/webui/avatar-moods.webp"),
+    ),
+    (
+        "avatar-studio.webp",
+        "image/webp",
+        include_bytes!("bundled/webui/avatar-studio.webp"),
+    ),
+    (
+        "avatar-seasons.webp",
+        "image/webp",
+        include_bytes!("bundled/webui/avatar-seasons.webp"),
     ),
 ];
 
@@ -141,7 +161,7 @@ impl Catalog {
             }
             if id == "webui" {
                 for &(name, _, body) in WEBUI_ASSETS {
-                    seed(&safe(&self.home, &pkg.join(name))?, body.as_bytes())?;
+                    seed(&safe(&self.home, &pkg.join(name))?, body)?;
                 }
             }
             let instance = json!({"apiVersion":"loom/v1alpha1","kind":"PluginInstance","id":id,"package":id,"version":version,"enabled":true});
@@ -177,7 +197,7 @@ impl Catalog {
             Some("1.3.0") => ("1.3.0", json!([WEBUI_1_2_ASSETS, &["usage.js"]].concat())),
             Some(
                 version @ ("1.4.0" | "1.4.1" | "1.4.2" | "1.4.3" | "1.4.4" | "1.5.0" | "1.6.0"
-                | "1.6.1" | "1.6.2"),
+                | "1.6.1" | "1.6.2" | "1.6.3"),
             ) => (
                 version,
                 json!([WEBUI_1_2_ASSETS, &["usage.js", "console-shell.css"]].concat()),
@@ -206,7 +226,7 @@ impl Catalog {
         }
         Ok(())
     }
-    pub fn webui_asset(&self, name: &str) -> R<Option<(&'static str, &'static str)>> {
+    pub fn webui_asset(&self, name: &str) -> R<Option<(&'static str, &'static [u8])>> {
         let Some(&(_, content_type, body)) = WEBUI_ASSETS.iter().find(|a| a.0 == name) else {
             return Ok(None);
         };
@@ -312,8 +332,16 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let catalog = Catalog::open(home.path()).unwrap();
         let package_dir = home.path().join("packages/webui").join(WEBUI_VERSION);
+        let manifest: Value = serde_yaml::from_str(WEBUI_MANIFEST).unwrap();
+        let assets = manifest["webui"]["assets"].as_array().unwrap();
+        assert_eq!(assets.len(), WEBUI_ASSETS.len());
         for &(name, content_type, body) in WEBUI_ASSETS {
-            assert_eq!(fs::read_to_string(package_dir.join(name)).unwrap(), body);
+            assert!(assets.contains(&json!(name)), "unlisted WebUI asset {name}");
+            assert_eq!(fs::read(package_dir.join(name)).unwrap(), body);
+            if name.ends_with(".webp") {
+                assert_eq!(content_type, "image/webp");
+                assert!(body.len() >= 12 && body.starts_with(b"RIFF") && &body[8..12] == b"WEBP");
+            }
             assert_eq!(
                 catalog.webui_asset(name).unwrap(),
                 Some((content_type, body))
@@ -322,7 +350,7 @@ mod tests {
         fs::write(package_dir.join("app.js"), "untrusted").unwrap();
         assert_ne!(
             catalog.webui_asset("app.js").unwrap().unwrap().1,
-            "untrusted"
+            b"untrusted"
         );
         for path in ["plugin.lua", "../index.html", "foo/app.js", "%2e%2e/app.js"] {
             assert!(catalog.webui_asset(path).unwrap().is_none());
@@ -352,6 +380,10 @@ mod tests {
     #[test]
     fn official_webui_upgrade_preserves_disabled_instances_and_owner_scope() {
         for (version, assets) in [
+            (
+                "1.6.3",
+                json!([WEBUI_1_2_ASSETS, &["usage.js", "console-shell.css"]].concat()),
+            ),
             (
                 "1.6.2",
                 json!([WEBUI_1_2_ASSETS, &["usage.js", "console-shell.css"]].concat()),
@@ -432,6 +464,12 @@ mod tests {
             assert_eq!(selected["enabled"], false);
             assert_eq!(selected["allowed_owners"], instance["allowed_owners"]);
             assert!(catalog.webui_asset("desk.js").unwrap().is_none());
+            assert!(
+                catalog
+                    .webui_asset("avatar-original.webp")
+                    .unwrap()
+                    .is_none()
+            );
         }
     }
 

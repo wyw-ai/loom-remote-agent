@@ -12,6 +12,12 @@
   const agentDialog = el('new-agent-dialog');
   const agentForm = el('new-agent-form');
   const agentNameInput = el('new-agent-name');
+  const portraitSets = [
+    ['日常', {'original':'原版', 'moods-0':'眨眼', 'moods-1':'大笑', 'moods-2':'专注', 'moods-3':'犯困'}],
+    ['工作', {'studio-0':'研究员', 'studio-1':'调音师', 'studio-2':'画师', 'studio-3':'探险家'}],
+    ['四季', {'seasons-0':'春日', 'seasons-1':'盛夏', 'seasons-2':'秋枫', 'seasons-3':'冬雪'}],
+  ];
+  const portraits = portraitSets.flatMap(([, choices]) => Object.keys(choices));
   const sessionList = el('session-list');
   const projectPicker = el('workspace-select');
   const prompt = el('prompt');
@@ -49,6 +55,7 @@
   el('send').before(stop);
   const desk = window.createLoomDesk({
     uid,
+    agentAvatar,
     recordChat: rememberChatLocation,
     recordView: rememberDeskLocation,
     showChat,
@@ -395,18 +402,17 @@
     updateControls();
   }
 
-  function avatarTone(agent) {
+  function portraitFor(agent) {
+    const saved = agent.webui?.avatar?.preset;
+    if (portraits.includes(saved)) return saved;
+    // Existing agents keep a stable visual identity without writing their specs on load.
     let hash = 0;
     for (const char of agent.id) hash = (Math.imul(hash, 31) + char.codePointAt(0)) >>> 0;
-    return String(((hash ^ (hash >>> 16)) >>> 0) % 6);
+    return portraits[((hash ^ (hash >>> 16)) >>> 0) % portraits.length];
   }
 
   function setAvatar(avatar, agent) {
-    const style = agent?.webui?.avatar;
-    if (agent) avatar.dataset.tone = style?.tone ?? avatarTone(agent);
-    else delete avatar.dataset.tone;
-    if (style?.shape) avatar.dataset.shape = style.shape;
-    else delete avatar.dataset.shape;
+    avatar.dataset.portrait = agent ? portraitFor(agent) : 'original';
   }
 
   function agentAvatar(agent) {
@@ -442,6 +448,10 @@
     if (sessionList.parentElement !== listParent) listParent.append(sessionList);
     el('thread-agent-name').textContent = agent ? (agent.name || agent.id) : account ? '对话' : 'Loom';
     setAvatar(el('thread-agent-avatar'), agent);
+    const changeAvatar = el('thread-avatar-button');
+    changeAvatar.disabled = !agent;
+    changeAvatar.title = agent ? '更换头像' : '';
+    changeAvatar.setAttribute('aria-label', agent ? '更换 ' + (agent.name || agent.id) + ' 的头像' : 'Loom');
   }
 
   function previewLine(text = '') {
@@ -694,61 +704,82 @@
     }
   }
 
-  function avatarOptions(group, key, choices, initial) {
-    el(group).replaceChildren(...choices.map((title, index) => {
-      const label = element('label');
-      label.title = title;
-      const input = element('input');
-      input.type = 'radio';
-      input.name = key;
-      input.value = String(index);
-      input.setAttribute('aria-label', title);
-      input.defaultChecked = input.value === initial;
-      const preview = element('span', 'agent-avatar');
-      preview.dataset[key] = input.value;
-      preview.setAttribute('aria-hidden', 'true');
-      label.append(input, preview);
-      return label;
-    }));
+  function avatarOptions(initial) {
+    const groups = portraitSets.map(([name, choices]) => {
+      const group = element('div', 'avatar-options');
+      group.append(element('span', 'portrait-group', name));
+      for (const [value, title] of Object.entries(choices)) {
+        const label = element('label');
+        label.title = title;
+        const input = element('input');
+        input.type = 'radio';
+        input.name = 'portrait';
+        input.value = value;
+        input.setAttribute('aria-label', title);
+        input.defaultChecked = value === initial;
+        const preview = element('span', 'agent-avatar');
+        preview.dataset.portrait = value;
+        preview.setAttribute('aria-hidden', 'true');
+        label.append(input, preview);
+        group.append(label);
+      }
+      return group;
+    });
+    el('agent-portraits').replaceChildren(...groups);
   }
 
-  function showAgentForm() {
+  function showAgentForm(editing = null) {
     if (!account) { drawer(false); showCredentials(); return; }
     if (account.creating || agentDialog.open) return;
     agentForm.reset();
-    agentForm.dataset.agentId = 'assistant-' + uid().slice(0, 12);
-    avatarOptions('agent-shapes', 'shape', ['圆形','方形','拱形','水滴','花朵','菱形'], '0');
-    avatarOptions('agent-tones', 'tone', ['石墨','紫色','蓝色','绿色','橙色','玫红','红色','琥珀','青色','灰色'],
-      avatarTone({id:agentForm.dataset.agentId}));
+    agentForm.dataset.agentId = editing?.id || 'assistant-' + uid().slice(0, 12);
+    agentForm.dataset.revision = editing?.revision || '';
+    el('new-agent-title').textContent = editing ? '更换头像' : '新建 Agent';
+    agentNameInput.hidden = !!editing;
+    agentNameInput.required = !editing;
+    avatarOptions(editing ? portraitFor(editing) : 'original');
     el('new-agent-error').hidden = true;
     updateAgentForm();
     agentDialog.showModal();
+    if (editing) agentForm.querySelector('input:checked').focus({preventScroll:true});
   }
 
   function updateAgentForm() {
     const busy = !!account?.creating;
-    const {shape, tone} = agentForm.elements;
-    const preview = el('new-agent-preview');
-    preview.dataset.shape = shape.value;
-    preview.dataset.tone = tone.value;
-    for (const item of el('agent-shapes').querySelectorAll('.agent-avatar')) item.dataset.tone = tone.value;
+    const editing = agentNameInput.hidden;
+    el('new-agent-preview').dataset.portrait = agentForm.elements.portrait.value;
     for (const input of agentForm.elements) input.disabled = busy;
-    el('new-agent-submit').disabled = busy || !agentNameInput.value.trim();
-    el('new-agent-submit').textContent = busy ? '创建中…' : '创建';
+    el('new-agent-submit').disabled = busy || (!editing && !agentNameInput.value.trim());
+    el('new-agent-submit').textContent = editing ? (busy ? '保存中…' : '保存') : (busy ? '创建中…' : '创建');
   }
 
-  async function createAgent(event) {
+  async function saveAgentForm(event) {
     event.preventDefault();
     const identity = account;
     const name = agentNameInput.value.trim();
-    if (!identity || identity.creating || !name) return;
+    const editing = agentNameInput.hidden;
+    if (!identity || identity.creating || (!editing && !name)) return;
     const id = agentForm.dataset.agentId;
-    const avatar = {shape: agentForm.elements.shape.value, tone: agentForm.elements.tone.value};
+    const avatar = {preset:agentForm.elements.portrait.value};
     identity.creating = true;
     el('new-agent-error').hidden = true;
     updateAgentForm();
     updateControls();
     try {
+      if (editing) {
+        const saved = await request(identity, 'agents/' + pathId(id), {method:'PATCH', body:{
+          expected_revision:agentForm.dataset.revision, webui:{avatar},
+        }});
+        if (identity !== account) return;
+        agentDialog.close();
+        identity.agents = identity.agents.map(agent => agent.id === id ? saved : agent);
+        if (workspace?.agent.id === id) {
+          workspace.agent = saved;
+          for (const node of messages.querySelectorAll('.message-label .agent-avatar')) setAvatar(node, saved);
+        }
+        renderAgents();
+        return;
+      }
       let agent;
       try {
         agent = await request(identity, 'agents', {body: {
@@ -766,7 +797,7 @@
       agentList.querySelector('.agent-row[aria-current]')?.scrollIntoView({block:'nearest'});
     } catch (e) {
       if (identity === account) {
-        el('new-agent-error').textContent = '创建 Agent 失败。' + e.message;
+        el('new-agent-error').textContent = (editing ? '更换头像失败。' : '创建 Agent 失败。') + e.message;
         el('new-agent-error').hidden = false;
       }
     } finally {
@@ -1669,8 +1700,11 @@
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && account?.session) restoreLogin();
   });
-  el('new-agent').addEventListener('click', showAgentForm);
-  agentForm.addEventListener('submit', createAgent);
+  el('new-agent').addEventListener('click', () => showAgentForm());
+  el('thread-avatar-button').addEventListener('click', () => {
+    if (workspace) showAgentForm(workspace.agent);
+  });
+  agentForm.addEventListener('submit', saveAgentForm);
   agentForm.addEventListener('input', updateAgentForm);
   agentDialog.addEventListener('cancel', event => { if (account?.creating) event.preventDefault(); });
   el('new-agent-close').addEventListener('click', () => agentDialog.close());

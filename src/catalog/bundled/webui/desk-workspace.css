@@ -187,10 +187,6 @@
   border: 0; background: transparent; text-align: start;
 }
 .overview-agent-resource:hover strong { color: var(--accent-ink); text-decoration: underline; }
-.overview-avatar {
-  display: grid; place-items: center; flex: none; width: 33px; height: 33px; border-radius: 8px;
-  background: #e1eeeb; color: #295c54; font-size: 15px; font-weight: 620;
-}
 .overview-agent-list .overview-empty { grid-column: 1 / -1; background: white; border: 0; }
 .overview-chat {
   flex: none; min-height: 30px; padding: 3px 9px; border: 1px solid #c8ddd6;

@@ -184,6 +184,10 @@ class WebUi(unittest.TestCase):
                 "/webui/chat-flow.css": "text/css",
                 "/webui/desk-workspace.css": "text/css",
                 "/webui/console-shell.css": "text/css",
+                "/webui/avatar-original.webp": "image/webp",
+                "/webui/avatar-moods.webp": "image/webp",
+                "/webui/avatar-studio.webp": "image/webp",
+                "/webui/avatar-seasons.webp": "image/webp",
             }
             for path, content_type in assets.items():
                 with urlopen(loom.base + path) as response:

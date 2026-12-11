@@ -1402,8 +1402,7 @@ window.createLoomDesk = function createLoomDesk(client) {
       const name = a.name || a.id;
       const resource = button('', move('agents', a.id), 'overview-agent-resource');
       resource.setAttribute('aria-label', '查看 Agent 配置 · ' + name);
-      const mark = node('span', 'overview-avatar', Array.from(name)[0].toUpperCase());
-      mark.setAttribute('aria-hidden', 'true');
+      const mark = client.agentAvatar(a);
       const copy = node('span', 'overview-row-name');
       const model = typeof a.model === 'string' ? a.model : a.model?.default;
       const detail = a.owner !== identity.owner ? a.owner : model;

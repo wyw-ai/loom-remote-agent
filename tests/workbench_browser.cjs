@@ -704,14 +704,11 @@ async function sidebarCreation(p) {
 
   await p.locator('#new-agent').click();
   await name.fill('发布记录助手');
-  const selectAvatar = async (key, index) => {
-    const radio = p.locator('#new-agent-dialog input[name="' + key + '"]').nth(index);
-    await radio.check();
-    assert.ok(await radio.isChecked());
-    return radio.inputValue();
-  };
-  const shape = await selectAvatar('shape', 1);
-  const tone = await selectAvatar('tone', 2);
+  const dialog = p.locator('#new-agent-dialog');
+  const portrait = preset => dialog.locator('input[type=radio][name=portrait][value="' + preset + '"]');
+  assert.equal(await dialog.locator('input[type=radio][name=portrait]').count(), 13);
+  assert.ok(await portrait('original').isChecked());
+  await portrait('studio-1').check();
   await capture(p, 'new-agent');
   const created = p.waitForResponse(r => r.request().method() === 'POST' && r.url() === base + '/api/agents');
   await p.locator('#new-agent-submit').click();
@@ -721,18 +718,48 @@ async function sidebarCreation(p) {
   await name.waitFor({state:'hidden'});
   await p.waitForURL(url => new URLSearchParams(url.hash.slice(1)).get('agent') === agent.id);
   assert.equal(agent.name, '发布记录助手');
-  assert.deepEqual(agent.webui.avatar, {shape, tone});
+  assert.deepEqual(agent.webui.avatar, {preset:'studio-1'});
   assert.equal((await read('agents')).length, before.length + 1);
   assert.equal(await agentRow(p, agent.id).getAttribute('aria-current'), 'true');
   assert.equal(await prompt.inputValue(), '');
-  const avatar = agentRow(p, agent.id).locator('.agent-avatar');
-  const checkAvatar = async () => {
-    assert.equal(await avatar.getAttribute('data-shape'), shape);
-    assert.equal(await avatar.getAttribute('data-tone'), tone);
+  const checkAvatar = async preset => {
+    await p.locator('#prompt:enabled').waitFor();
+    await agentRow(p, agent.id).locator('.agent-avatar[data-portrait="' + preset + '"]').waitFor();
+    await p.locator('#thread-agent-avatar[data-portrait="' + preset + '"]').waitFor();
+    assert.equal(await p.locator('#thread-agent-name').textContent(), agent.name);
   };
-  await checkAvatar();
+  await checkAvatar('studio-1');
   await p.reload();
-  await checkAvatar();
+  await checkAvatar('studio-1');
+
+  const editAvatar = p.locator('#thread-avatar-button');
+  const unsent = '换头像时保留这条草稿';
+  await prompt.fill(unsent);
+  await editAvatar.click();
+  assert.ok(await portrait('studio-1').isChecked());
+  await portrait('seasons-2').check();
+  await p.locator('#new-agent-cancel').click();
+  await dialog.waitFor({state:'hidden'});
+  await checkAvatar('studio-1');
+  assert.equal(await prompt.inputValue(), unsent);
+  assert.deepEqual((await read('agents/' + agent.id)).webui.avatar, {preset:'studio-1'});
+
+  await editAvatar.click();
+  assert.ok(await portrait('studio-1').isChecked());
+  await portrait('seasons-2').check();
+  const updated = p.waitForResponse(r =>
+    r.request().method() === 'PATCH' && r.url() === base + '/api/agents/' + agent.id
+  );
+  await p.locator('#new-agent-submit').click();
+  assert.ok((await updated).ok());
+  await dialog.waitFor({state:'hidden'});
+  await checkAvatar('seasons-2');
+  assert.equal(await prompt.inputValue(), unsent);
+  const saved = await read('agents/' + agent.id);
+  assert.deepEqual(saved.webui.avatar, {preset:'seasons-2'});
+  assert.equal(saved.name, agent.name);
+  await p.reload();
+  await checkAvatar('seasons-2');
 }
 
 async function inaccessibleLinks(p) {
@@ -791,7 +818,7 @@ async function inaccessibleLinks(p) {
     await sessionControls(p);
     console.log('PASS empty Run, idempotent recovery from a lost acknowledgement and Stop with a preserved draft');
     await sidebarCreation(p);
-    console.log('PASS sidebar Agent creation, cancel, mobile per-Agent new conversation and draft isolation');
+    console.log('PASS sidebar Agent creation, portrait edits and cancellation, mobile per-Agent chats and draft isolation');
     await inaccessibleLinks(p);
     console.log('PASS restricted management, Agent and Session links return to overview');
     assert.deepEqual(errors, []);

@@ -1,9 +1,23 @@
 apiVersion: loom/v1alpha1
 kind: PluginPackage
 id: webui
-version: "1.6.3"
+version: "1.7.0"
 entrypoint: plugin.lua
 description: A browser client for Loom conversations and agent management.
 webui:
   path: /webui/
-  assets: [index.html, app.css, app.js, desk.js, shell.js, richtext.js, chat-flow.css, desk-workspace.css, usage.js, console-shell.css]
+  assets:
+    - index.html
+    - app.css
+    - app.js
+    - desk.js
+    - shell.js
+    - richtext.js
+    - chat-flow.css
+    - desk-workspace.css
+    - usage.js
+    - console-shell.css
+    - avatar-original.webp
+    - avatar-moods.webp
+    - avatar-studio.webp
+    - avatar-seasons.webp
