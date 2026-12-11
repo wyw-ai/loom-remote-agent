@@ -357,7 +357,8 @@ window.createLoomDesk = function createLoomDesk(client) {
       }
     };
     if (!editor.open) editor.showModal();
-    form.querySelector('input:not(:disabled),select:not(:disabled),textarea:not(:disabled)')?.focus();
+    const selectedTab = form.querySelector('[role=tab][aria-selected=true]');
+    (selectedTab || form.querySelector('input:not(:disabled),select:not(:disabled),textarea:not(:disabled)'))?.focus();
   }
   const call = (path, method = 'GET', body, key) => client.request(path, { method, body, key });
   function requestFor(actor, path, method, body) {
@@ -494,11 +495,6 @@ window.createLoomDesk = function createLoomDesk(client) {
   function rev(item) {
     return item.revision ? { expected_revision: item.revision } : {};
   }
-  function bindingKeys(items = []) {
-    return items
-      .map((i) => (typeof i === 'string' ? 'tool:' + i : i.toolset ? 'set:' + i.toolset : 'tool:' + i.tool))
-      .filter(Boolean);
-  }
   function agentToolRows(tools, agent) {
     return list(
       tools,
@@ -511,101 +507,77 @@ window.createLoomDesk = function createLoomDesk(client) {
       '这个 Agent 当前没有获授的工具',
     );
   }
-  async function editAgent(agent = null) {
-    const [templates, models] = await Promise.all([
-      activeRead('agent-templates'), activeRead('models'),
-    ]);
-    const model = agent?.model;
-    const currentModel = (typeof model === 'string' ? model : model?.default) || '';
+  async function createAgent() {
+    const [templates, models] = await Promise.all([activeRead('agent-templates'), activeRead('models')]);
     const form = [
-      ...(!agent
-        ? [
-            ident(),
-            field('template', '模板', '0', 'select', {
-              options: templates.map((t, i) => [String(i), t.id + ' · ' + t.source]),
-            }),
-          ]
-        : []),
-      field('name', '名称', agent?.name || ''),
-      field('description', '描述', agent?.description || '', 'textarea'),
-      field('model', '默认模型', currentModel, 'select', {
-        options: [
-          ['', '继承宿主默认值'],
-          ...Array.from(new Set([...models.map((x) => x.id), ...(currentModel ? [currentModel] : [])])),
-        ],
+      ident(),
+      field('template', '模板', '0', 'select', {
+        options: templates.map((t, i) => [String(i), t.id + ' · ' + t.source]),
       }),
-      field('fallbacks', '备用模型（逗号分隔）', model?.fallbacks?.join(', ') || ''),
-      field('system_prompt', '系统指令', agent?.system_prompt || '', 'textarea'),
+      field('name', '名称'),
+      field('description', '描述', '', 'textarea'),
+      field('model', '默认模型', '', 'select', {
+        options: [['', '继承宿主默认值'], ...models.map(x => x.id)],
+      }),
+      field('fallbacks', '备用模型（逗号分隔）'),
+      field('system_prompt', '系统提示词', '', 'textarea'),
     ];
-    if (identity.admin) form.push(field('grants', '授权范围', agent?.grants || {}, 'json'));
-    edit(agent ? '编辑 Agent' : '创建 Agent', form, async (v) => {
-      const patch = { name: v.name, description: v.description, system_prompt: v.system_prompt };
-      if (v.model || agent?.model || v.fallbacks.trim())
-        patch.model = {
-          ...(typeof model === 'object' ? model : {}),
-          default: v.model || null,
-          fallbacks: v.fallbacks
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean),
-        };
-      if (identity.admin) patch.grants = v.grants;
-      if (!agent) {
-        const t = templates[Number(v.template)];
-        patch.id = v.id;
-        patch.template = { id: t.id, source: t.source, version: t.version };
-        if (!v.name) delete patch.name;
-        if (!v.system_prompt) delete patch.system_prompt;
-        if (!v.description) delete patch.description;
-      }
-      const saved = await call(agent ? 'agents/' + eid(agent.id) : 'agents', agent ? 'PATCH' : 'POST', {
-        ...patch,
-        ...(agent ? rev(agent) : {}),
-      });
+    if (identity.admin) form.push(field('grants', '授权范围', {}, 'json'));
+    edit('创建 Agent', form, async v => {
+      const t = templates[Number(v.template)];
+      const body = {id:v.id, template:{id:t.id, source:t.source, version:t.version}};
+      for (const key of ['name','description','system_prompt']) if (v[key]) body[key] = v[key];
+      if (v.model || v.fallbacks.trim())
+        body.model = {default:v.model || null, fallbacks:v.fallbacks.split(',').map(s => s.trim()).filter(Boolean)};
+      if (identity.admin) body.grants = v.grants;
+      const saved = await call('agents', 'POST', body);
       await client.reloadAgents();
-      await open('agents', saved.id, { replace: true });
+      await open('agents', saved.id, {replace:true});
     });
   }
-  async function bind(a) {
-    const existing = bindingKeys(a.tools);
-    const [ts, tools] = identity.admin
-      ? await Promise.all([activeRead('catalog/toolsets'), activeRead('catalog/tools')])
-      : [[], await activeRead('agents/' + eid(a.id) + '/tools')];
-    const options = Array.from(
-      new Set([...existing, ...ts.map((x) => 'set:' + x.id), ...tools.map((x) => 'tool:' + x.id)]),
-    );
-    const fields = [
-      field('choices', '工具集与单个工具', existing, 'multiple', {
-        options: options.map((x) => [
-          x,
-          (x.startsWith('set:') ? '工具集 · ' : '工具 · ') + x.slice(x.indexOf(':') + 1),
-        ]),
-        hint: 'Ctrl 或 ⌘ 可选择多项。授权范围决定生效成员。',
-      }),
-      field('extra', '其他已知工具集 ID（逗号分隔）', ''),
-    ];
-    edit('绑定工具', fields, async (v) => {
-      const keys = new Set([
-        ...v.choices,
-        ...v.extra
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .map((s) => 'set:' + s),
-      ]);
-      const bindings = Array.from(keys, (x) =>
-        x.startsWith('set:') ? { toolset: x.slice(4) } : { tool: x.slice(5) },
-      );
-      await call('agents/' + eid(a.id), 'PATCH', { ...rev(a), tools: bindings });
-      await client.reloadAgents();
-      await open('agents', a.id, { replace: true });
+
+  // Chat and management share one revision, one draft and one PATCH. A slow
+  // secondary panel never blocks opening the profile or editing the prompt.
+  async function configureAgent(id, {initial, signal, canOpen, onSaved} = {}) {
+    const actor = identity, path = 'agents/' + eid(id);
+    const agent = await client.request(path, {signal});
+    if (identity !== actor || signal?.aborted || editor.open || (canOpen && !canOpen())) return;
+    const controller = new AbortController();
+    editor.addEventListener('close', () => controller.abort(), {once:true});
+    const pending = new Map();
+    function read(url) {
+      if (actor !== identity || controller.signal.aborted) return Promise.reject(Error('设置已关闭。'));
+      if (!pending.has(url)) {
+        const data = client.request(url, {signal:controller.signal}).catch(e => {
+          pending.delete(url);
+          throw e;
+        });
+        pending.set(url, data);
+      }
+      return pending.get(url);
+    }
+    const settings = window.LoomAgentSettings({
+      agent, actor, client, node, read, initial, time, access:workspaceViews.access,
+    });
+    edit('Agent 设置 · ' + (agent.name || id), [field('patch', 'Agent 设置', settings, 'custom')], async ({patch}) => {
+      if (!Object.keys(patch).length) return;
+      let saved;
+      try {
+        saved = await requestFor(actor, path, 'PATCH', {...rev(agent), ...patch});
+      } catch (e) {
+        if (e.status === 409) throw Error('Agent 已在别处更新。请先复制要保留的修改，再重新打开设置。');
+        throw e;
+      }
+      if (identity !== actor) return;
+      await client.reloadAgents(saved);
+      if (identity === actor && !signal?.aborted) await onSaved?.();
     });
   }
   async function agentView(id) {
     if (!id) {
       const rows = await activeRead('agents');
       return [
-        controls(button('创建 Agent', () => editAgent(), 'desk-button primary'),
+        controls(button('创建 Agent', createAgent, 'desk-button primary'),
           creatorAction('我想创建一个 Agent。请先和我确认用途，再检查可用的工具和授权。')),
         list(
           rows,
@@ -623,14 +595,22 @@ window.createLoomDesk = function createLoomDesk(client) {
       activeRead('agents/' + eid(id)),
       activeRead('agents/' + eid(id) + '/tools'),
     ]);
+    const configure = initial => configureAgent(id, {
+      initial, signal:reader.signal, onSaved:() => open('agents', id, {replace:true}),
+    });
     return [
       controls(
         client.canChat(id) && button('与 Agent 对话', () => client.chat(id), 'desk-button primary'),
-        button('编辑 Agent', () => editAgent(a)),
-        button('工作区与服务', () => workspaceViews.access(id, {
-          signal: reader.signal, onSaved: () => open('agents', id, {replace:true}),
-        })),
-        button('绑定工具', () => bind(a)),
+        button('编辑 Agent', () => configure('profile')),
+        button('工作区与服务', () => configure('workspaces')),
+        button('绑定工具', () => configure('tools')),
+        identity.admin && button('高级授权', () => {
+          edit('高级授权 · ' + (a.name || id), [field('grants', '授权范围', a.grants || {}, 'json')], async v => {
+            const saved = await call('agents/' + eid(id), 'PATCH', {...rev(a), grants:v.grants});
+            await client.reloadAgents(saved);
+            await open('agents', id, {replace:true});
+          });
+        }),
         creatorAction('请和我一起检查 Agent ' + id + ' 的用途与工具配置，先给出改进建议。'),
       ),
       facts([
@@ -641,7 +621,7 @@ window.createLoomDesk = function createLoomDesk(client) {
         ['模板', a.template?.id],
         ['所有者', a.owner],
       ]),
-      data('系统指令', a.system_prompt || '使用默认指令'),
+      data('系统提示词', a.system_prompt === '' ? '已留空' : a.system_prompt ?? '使用宿主默认提示词'),
       data('工具绑定与授权', { tools: a.tools, grants: a.grants }),
       group('实际可用工具', agentToolRows(tools, id)),
       data('Agent spec', a),
@@ -1440,7 +1420,7 @@ window.createLoomDesk = function createLoomDesk(client) {
     panel.append(rows);
     const actions = node('div', 'overview-agent-actions');
     if (permitted('agents', 'post')) {
-      actions.append(button('创建 Agent', () => editAgent(), 'desk-button'));
+      actions.append(button('创建 Agent', createAgent, 'desk-button'));
     }
     if (client.hasCreator()) {
       actions.append(creatorAction('请先和我确认要管理哪些 Agent 和工具，再检查当前的配置与权限。'));
@@ -2097,5 +2077,5 @@ window.createLoomDesk = function createLoomDesk(client) {
     reply: async (id) => [data('回复与交付状态', await activeRead('replies/' + eid(id)), true)],
   };
   connect(null);
-  return { reset, connect, open, close, imageBlock, configureAgentAccess: workspaceViews.access };
+  return { reset, connect, open, close, imageBlock, configureAgent };
 };

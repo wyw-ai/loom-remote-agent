@@ -272,7 +272,7 @@ window.LoomWorkspaces = (() => {
       const wasAllowed = byId.has(s.id) || !!bound;
       const partial = !bound && byId.has(s.id);
       const individual = (agent.tools || []).some(b => s.members?.includes(b?.tool || b));
-      const note = partial ? '部分工具已单独授权，请在 Agent 的「绑定工具」中调整' :
+      const note = partial ? '部分工具已单独授权，请在「工具管理」中调整' :
         individual ? '另有单独绑定的工具，取消整组授权后可能仍可用' : '';
       const row = permission(manager ? managers : ordinary, serviceLabel(s), [serviceNote(s), note].filter(Boolean).join(' · '), wasAllowed,
         !manager && preferred.services.includes(s.id), s.ready !== false, !manager);
@@ -299,7 +299,13 @@ window.LoomWorkspaces = (() => {
         if (changes.length) {
           const added = changes.filter(r => r.allow.checked).map(r => r.id);
           const removed = new Set(changes.filter(r => !r.allow.checked).map(r => r.id));
-          patch.tools = (agent.tools || []).filter(b => !removed.has(b.toolset));
+          patch.tools = (agent.tools || []).flatMap(binding => {
+            if (!removed.has(binding.toolset)) return [binding];
+            if (!binding.tool) return [];
+            const remaining = {...binding};
+            delete remaining.toolset;
+            return [remaining];
+          });
           for (const id of added)
             if (!patch.tools.some(b => b.toolset === id)) patch.tools.push({toolset:id});
           const ids = new Set([...(agent.grants?.toolsets || []).filter(id => !removed.has(id)), ...added]);
@@ -313,24 +319,25 @@ window.LoomWorkspaces = (() => {
 
   function attachDesk({client, activeRead, open, button, edit, field, group, link, controls, data, getActor, requestFor, rev}) {
     const eid = encodeURIComponent;
-    async function access(id, {signal, canOpen, onSaved} = {}) {
-      const actor = getActor(), path = 'agents/' + eid(id);
-      const read = url => client.request(url, {signal});
-      const [agent, projects, sets, services] = await Promise.all([
-        read(path),
+    async function access(agent, read) {
+      const actor = getActor(), path = 'agents/' + eid(agent.id);
+      const [projects, sets, services] = await Promise.all([
         read(path + '/workspaces' + (actor.admin ? '?all=true' : '')),
         actor.admin ? read('catalog/toolsets') : [],
         read(path + '/oi-services'),
       ]);
-      if (actor !== getActor() || signal?.aborted || (canOpen && !canOpen())) return;
       const control = accessControl(agent, projects, sets, services, actor.admin);
-      edit('工作区与服务 · ' + (agent.name || agent.id), [field('access', 'Agent 可用范围与新会话默认项', control, 'custom')],
-        async values => {
-          await requestFor(actor, path, 'PATCH', {...rev(agent), ...values.access});
-          if (getActor() !== actor) return;
-          await client.reloadAgents();
-          if (getActor() === actor && !signal?.aborted) await onSaved?.();
-        });
+      // Rendering legacy defaults is not an edit. Do not materialize inherited
+      // selections or change their representation on an unrelated save.
+      const initial = control.read();
+      return {element:control.element, apply(patch) {
+        const values = control.read();
+        for (const [key, value] of Object.entries(values))
+          if (JSON.stringify(value) !== JSON.stringify(initial[key])) patch[key] = value;
+        // Legacy agents default to all granted services. Granting access alone
+        // must not silently select the newly available service in future chats.
+        if (values.tools && agent.default_services == null) patch.default_services = values.default_services;
+      }};
     }
 
     const actionPath = (host, action) => 'workspace-managers/' + eid(host.instance) + '/' +

@@ -58,7 +58,7 @@
   el('send').before(stop);
   const desk = window.createLoomDesk({
     uid,
-    agentAvatar,
+    agentAvatar, avatarOptions,
     projectLabel:resources.projectLabel,
     recordChat: rememberChatLocation,
     recordView: rememberDeskLocation,
@@ -77,17 +77,27 @@
       if (!creator) throw new Error('当前账户没有可用的创造者 Agent');
       return draftWithAgent(creator.id,text);
     },
-    async reloadAgents() {
+    async reloadAgents(saved) {
       const who=account;
-      const agents=await request(who,'agents');
+      const agents=saved ? who.agents.map(a => a.id === saved.id ? saved : a) : await request(who,'agents');
       if(account!==who)return;
       account.agents=agents;
       renderAgents();
       if (workspace) {
         const updated = account.chatAgents.find(a => a.id === workspace.agent.id);
         if (updated) {
+          const previous = workspace.agent;
           workspace.agent = updated;
           updateAgentSelection();
+          if (previous.name !== updated.name || portraitFor(previous) !== portraitFor(updated)) {
+            for (const label of messages.querySelectorAll('.message-assistant .message-label')) {
+              const avatar = label.querySelector('.agent-avatar');
+              if (avatar) setAvatar(avatar, updated);
+              const name = Array.from(label.childNodes).find(n => n.nodeType === Node.TEXT_NODE);
+              if (name && name.data === (previous.name || previous.id)) name.data = updated.name || updated.id;
+            }
+          }
+          updateControls();
           loadHints(workspace);
           loadProjects(workspace);
         } else {
@@ -363,13 +373,13 @@
     }
   }
 
-  async function configureAgentAccess(agentId) {
+  async function configureAgent(agentId, initial = 'profile') {
     const who = account, version = navigationVersion;
     const current = () => account === who && navigationVersion === version && !document.querySelector('dialog[open]');
     try {
-      await desk.configureAgentAccess(agentId, {canOpen:current});
+      await desk.configureAgent(agentId, {initial, canOpen:current});
     } catch (e) {
-      if (current()) setStatus('无法读取 Agent 的工作区与服务。' + e.message, 'error');
+      if (current()) setStatus('无法读取 Agent 设置。' + e.message, 'error');
     }
   }
 
@@ -398,7 +408,7 @@
       });
       const access = element('button', 'icon-button agent-access');
       access.type = 'button';
-      access.title = '设置 ' + (agent.name || agent.id) + ' 的工作区与服务';
+      access.title = 'Agent 设置 · ' + (agent.name || agent.id);
       access.setAttribute('aria-label', access.title);
       access.setAttribute('aria-haspopup', 'dialog');
       access.setAttribute('aria-controls', 'desk-dialog');
@@ -407,7 +417,7 @@
       access.append(sliders);
       access.addEventListener('click', async () => {
         access.disabled = true;
-        try { await configureAgentAccess(agent.id); }
+        try { await configureAgent(agent.id); }
         finally { access.disabled = false; }
       });
       const add = element('button', 'icon-button agent-new-session');
@@ -481,8 +491,8 @@
     setAvatar(el('thread-agent-avatar'), agent);
     const changeAvatar = el('thread-avatar-button');
     changeAvatar.disabled = !agent;
-    changeAvatar.title = agent ? '更换头像' : '';
-    changeAvatar.setAttribute('aria-label', agent ? '更换 ' + (agent.name || agent.id) + ' 的头像' : 'Loom');
+    changeAvatar.title = agent ? 'Agent 设置' : '';
+    changeAvatar.setAttribute('aria-label', agent ? '打开 ' + (agent.name || agent.id) + ' 的设置' : 'Loom');
   }
 
   function previewLine(text = '') {
@@ -771,7 +781,7 @@
     }
   }
 
-  function avatarOptions(initial) {
+  function avatarOptions(initial, container = el('agent-portraits')) {
     const groups = portraitSets.map(([name, choices]) => {
       const group = element('div', 'avatar-options');
       group.append(element('span', 'portrait-group', name));
@@ -792,42 +802,34 @@
       }
       return group;
     });
-    el('agent-portraits').replaceChildren(...groups);
+    container.replaceChildren(...groups);
   }
 
-  function showAgentForm(editing = null) {
+  function showAgentForm() {
     if (!account) { drawer(false); showCredentials(); return; }
     if (account.creating || agentDialog.open) return;
     agentForm.reset();
-    agentForm.dataset.agentId = editing?.id || 'assistant-' + uid().slice(0, 12);
-    agentForm.dataset.revision = editing?.revision || '';
-    el('new-agent-title').textContent = editing ? '更换头像' : '新建 Agent';
-    el('new-agent-access').hidden = !!editing;
-    agentNameInput.hidden = !!editing;
-    agentNameInput.required = !editing;
-    avatarOptions(editing ? portraitFor(editing) : 'original');
+    agentForm.dataset.agentId = 'assistant-' + uid().slice(0, 12);
+    avatarOptions('original');
     el('new-agent-error').hidden = true;
     updateAgentForm();
     agentDialog.showModal();
-    if (editing) agentForm.querySelector('input:checked').focus({preventScroll:true});
   }
 
   function updateAgentForm() {
     const busy = !!account?.creating;
-    const editing = agentNameInput.hidden;
     el('new-agent-preview').dataset.portrait = agentForm.elements.portrait.value;
     for (const input of agentForm.elements) input.disabled = busy;
-    el('new-agent-submit').disabled = busy || (!editing && !agentNameInput.value.trim());
-    el('new-agent-submit').textContent = editing ? (busy ? '保存中…' : '保存') : (busy ? '创建中…' : '创建');
+    el('new-agent-submit').disabled = busy || !agentNameInput.value.trim();
+    el('new-agent-submit').textContent = busy ? '创建中…' : '创建';
   }
 
   async function saveAgentForm(event) {
     event.preventDefault();
     const identity = account;
     const name = agentNameInput.value.trim();
-    const editing = agentNameInput.hidden;
-    if (!identity || identity.creating || (!editing && !name)) return;
-    const configureAccess = !editing && agentForm.elements.configureAccess.checked;
+    if (!identity || identity.creating || !name) return;
+    const configureAccess = agentForm.elements.configureAccess.checked;
     const id = agentForm.dataset.agentId;
     const avatar = {preset:agentForm.elements.portrait.value};
     identity.creating = true;
@@ -835,20 +837,6 @@
     updateAgentForm();
     updateControls();
     try {
-      if (editing) {
-        const saved = await request(identity, 'agents/' + pathId(id), {method:'PATCH', body:{
-          expected_revision:agentForm.dataset.revision, webui:{avatar},
-        }});
-        if (identity !== account) return;
-        agentDialog.close();
-        identity.agents = identity.agents.map(agent => agent.id === id ? saved : agent);
-        if (workspace?.agent.id === id) {
-          workspace.agent = saved;
-          for (const node of messages.querySelectorAll('.message-label .agent-avatar')) setAvatar(node, saved);
-        }
-        renderAgents();
-        return;
-      }
       let agent;
       try {
         agent = await request(identity, 'agents', {body: {
@@ -865,10 +853,10 @@
       await showChat({agentId: agent.id});
       agentList.querySelector('.agent-row[aria-current]')?.scrollIntoView({block:'nearest'});
       if (configureAccess && identity === account && workspace?.agent.id === agent.id)
-        await configureAgentAccess(agent.id);
+        await configureAgent(agent.id, 'workspaces');
     } catch (e) {
       if (identity === account) {
-        el('new-agent-error').textContent = (editing ? '更换头像失败。' : '创建 Agent 失败。') + e.message;
+        el('new-agent-error').textContent = '创建 Agent 失败。' + e.message;
         el('new-agent-error').hidden = false;
       }
     } finally {
@@ -1077,6 +1065,7 @@
         ]);
         if (!current() || version !== catalogVersion) return;
         catalog = options;
+        el('new-session-agent').replaceChildren(agentAvatar(fresh), fresh.name || fresh.id);
         preferred = resources.defaults(fresh, catalog.services, catalog.projects);
         previous = editing && originalThread ? resources.selected(originalThread.session, catalog.services, catalog.projects) : undefined;
         selected = keep || previous || draft || preferred;
@@ -1093,8 +1082,8 @@
     async function editAgentAccess() {
       access.disabled = true;
       try {
-        await desk.configureAgentAccess(agent.id, {
-          signal, canOpen: () => current() && sessionDialog.open,
+        await desk.configureAgent(agent.id, {
+          initial:'workspaces', signal, canOpen: () => current() && sessionDialog.open,
           onSaved: () => current() && sessionDialog.open && load(),
         });
       } catch (e) {
@@ -1915,7 +1904,7 @@
   });
   el('new-agent').addEventListener('click', () => showAgentForm());
   el('thread-avatar-button').addEventListener('click', () => {
-    if (workspace) showAgentForm(workspace.agent);
+    if (workspace) configureAgent(workspace.agent.id);
   });
   agentForm.addEventListener('submit', saveAgentForm);
   agentForm.addEventListener('input', updateAgentForm);

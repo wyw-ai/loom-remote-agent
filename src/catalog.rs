@@ -23,6 +23,12 @@ pub type R<T> = Result<T, String>;
 type ToolDefinitions = BTreeMap<String, Value>;
 type Toolsets = BTreeMap<String, Vec<String>>;
 
+struct AuthorizedMembers {
+    tools: ToolDefinitions,
+    sets: Toolsets,
+    automatic: BTreeSet<String>,
+}
+
 #[derive(Clone, Copy)]
 pub struct ToolScope<'a> {
     pub owner: &'a str,
@@ -342,10 +348,10 @@ impl Catalog {
             &format!("{}/{}", string(i, "package")?, string(i, "version")?),
         )
     }
-    fn selected_members(&self, a: &Value, scope: OiScope) -> R<Vec<Value>> {
+    fn authorized_members(&self, a: &Value, scope: OiScope) -> R<AuthorizedMembers> {
         let mut tools = ToolDefinitions::new();
         let mut sets = Toolsets::new();
-        let mut chosen = BTreeSet::new();
+        let mut automatic = BTreeSet::new();
         let mut managed_access = BTreeMap::new();
         let grants = &a["grants"];
         let workspace_enabled = !matches!(scope, OiScope::Exclude) && self.workspace_enabled();
@@ -415,7 +421,7 @@ impl Catalog {
                         if !oi_workspace::admitted(refs, &src["binding"]["managed"]) => {}
                     ManagedAccess::Admitted(_) | ManagedAccess::Automatic => {
                         permitted = true;
-                        chosen.insert(name.to_owned());
+                        automatic.insert(name.to_owned());
                     }
                 }
             }
@@ -462,6 +468,18 @@ impl Catalog {
                 );
             }
         }
+        Ok(AuthorizedMembers {
+            tools,
+            sets,
+            automatic,
+        })
+    }
+    fn selected_members(&self, a: &Value, scope: OiScope) -> R<Vec<Value>> {
+        let AuthorizedMembers {
+            mut tools,
+            sets,
+            automatic: mut chosen,
+        } = self.authorized_members(a, scope)?;
         for b in array(&a["tools"]) {
             if let Some(t) = b["tool"].as_str().or(b.as_str()) {
                 chosen.insert(t.to_string());

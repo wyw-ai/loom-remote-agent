@@ -811,7 +811,7 @@ async function sidebarCreation(p) {
   assert.equal(agent.name, '发布记录助手');
   assert.deepEqual(agent.webui.avatar, {preset:'studio-1'});
   const agentScope = p.locator('#desk-dialog');
-  await agentScope.getByRole('heading',{name:'工作区与服务 · 发布记录助手'}).waitFor();
+  await agentScope.getByRole('heading',{name:'Agent 设置 · 发布记录助手'}).waitFor();
   await agentScope.getByLabel('允许使用的工作区').selectOption('none');
   await agentScope.getByRole('button',{name:'保存',exact:true}).click();
   await agentScope.waitFor({state:'hidden'});
@@ -830,35 +830,126 @@ async function sidebarCreation(p) {
   await p.reload();
   await checkAvatar('studio-1');
 
-  const editAvatar = p.locator('#thread-avatar-button');
-  const unsent = '换头像时保留这条草稿';
+  const openSettings = async () => {
+    await p.locator('#thread-avatar-button').click();
+    await agentScope.waitFor({state:'visible'});
+  };
+  const tab = name => agentScope.getByRole('tab',{name,exact:true}).click();
+  const editPortrait = preset => agentScope.locator('input[name=portrait][value="' + preset + '"]');
+  const unsent = '调整 Agent 设置时保留这条草稿';
+  const saveSettings = async () => {
+    const updated = p.waitForResponse(r =>
+      r.request().method() === 'PATCH' && r.url() === base + '/api/agents/' + agent.id);
+    await submit(p);
+    const result = await updated;
+    assert.ok(result.ok());
+    assert.equal(await prompt.inputValue(), unsent);
+    return result.request().postDataJSON();
+  };
   await prompt.fill(unsent);
-  await editAvatar.click();
-  assert.ok(await p.locator('#new-agent-access').isHidden());
-  assert.ok(await portrait('studio-1').isChecked());
-  await portrait('seasons-2').check();
-  await p.locator('#new-agent-cancel').click();
-  await dialog.waitFor({state:'hidden'});
+  await openSettings();
+  await field(p, 'name').waitFor();
+  await capture(p, 'agent-settings-profile');
+  assert.ok(await editPortrait('studio-1').isChecked());
+  await editPortrait('seasons-2').check();
+  await tab('系统提示词');
+  await field(p,'system_prompt').fill('这次编辑不保存');
+  await button(agentScope,'取消').click();
+  await agentScope.waitFor({state:'hidden'});
   await checkAvatar('studio-1');
   assert.equal(await prompt.inputValue(), unsent);
   assert.deepEqual((await read('agents/' + agent.id)).webui.avatar, {preset:'studio-1'});
 
-  await editAvatar.click();
-  assert.ok(await portrait('studio-1').isChecked());
-  await portrait('seasons-2').check();
-  const updated = p.waitForResponse(r =>
-    r.request().method() === 'PATCH' && r.url() === base + '/api/agents/' + agent.id
-  );
-  await p.locator('#new-agent-submit').click();
-  assert.ok((await updated).ok());
-  await dialog.waitFor({state:'hidden'});
+  await openSettings();
+  await editPortrait('seasons-2').check();
+  await tab('系统提示词');
+  assert.equal(await field(p,'system_prompt').inputValue(),agent.system_prompt ?? '');
+  await tab('工作区与服务');
+  await agentScope.getByLabel('允许使用的工作区').waitFor();
+  const avatarPatch = await saveSettings();
+  assert.deepEqual(Object.keys(avatarPatch).sort(),['expected_revision','webui']);
   await checkAvatar('seasons-2');
-  assert.equal(await prompt.inputValue(), unsent);
   const saved = await read('agents/' + agent.id);
   assert.deepEqual(saved.webui.avatar, {preset:'seasons-2'});
   assert.equal(saved.name, agent.name);
+
+  const firstPrompt = '请按时间整理发布记录。';
+  await openSettings();
+  await field(p,'name').fill('版本记录助手');
+  await tab('系统提示词');
+  await field(p,'system_prompt').fill(firstPrompt);
+  await tab('模型与运行');
+  await field(p,'model').selectOption('stream');
+  await field(p,'fallbacks').fill('fixture');
+  await field(p,'max_rounds').fill('0');
+  await tab('工具管理');
+  const searchTools = agentScope.getByRole('searchbox',{name:'搜索工具集和工具'});
+  await searchTools.waitFor();
+  await capture(p, 'agent-settings-tools');
+  await searchTools.fill('agents.get');
+  await agentScope.getByLabel('工具 · agents.get',{exact:true}).check();
+  await button(agentScope,'已绑定').click();
+  assert.ok(await agentScope.getByLabel('工具 · agents.get',{exact:true}).isChecked());
+  await button(agentScope,'保存').click();
+  await agentScope.getByText(/运行轮数上限请填写正整数/).waitFor();
+  await field(p,'max_rounds').fill('12');
+  const patch = await saveSettings();
+  assert.deepEqual(Object.keys(patch).sort(),['expected_revision','max_rounds','model','name','system_prompt','tools']);
+  const edited = await read('agents/' + agent.id);
+  assert.equal(edited.name,'版本记录助手');
+  assert.equal(edited.system_prompt,firstPrompt);
+  assert.equal(edited.workspace_policy,'none');
+  assert.equal(edited.model.default,'stream');
+  assert.deepEqual(edited.model.fallbacks,['fixture']);
+  assert.equal(edited.max_rounds,12);
+  assert.ok(edited.tools.some(t => t.tool === 'agents.get'));
+  agent.name = edited.name;
+  await checkAvatar('seasons-2');
+
+  await openSettings();
+  await tab('系统提示词');
+  await button(agentScope,'留空').click();
+  assert.equal((await saveSettings()).system_prompt,'');
+  await openSettings();
+  await tab('系统提示词');
+  await agentScope.locator('.as-history summary').click();
+  await agentScope.getByLabel('提示词版本').selectOption('1');
+  await agentScope.locator('.as-history pre').filter({hasText:firstPrompt}).waitFor();
+  await capture(p, 'agent-settings-prompt');
+  await button(agentScope,'载入编辑框').click();
+  assert.equal(await field(p,'system_prompt').inputValue(),firstPrompt);
+  assert.equal((await read('agents/' + agent.id)).system_prompt,'');
+  assert.equal((await saveSettings()).system_prompt,firstPrompt);
+  await openSettings();
+  await tab('系统提示词');
+  await button(agentScope,'恢复默认').click();
+  assert.equal((await saveSettings()).system_prompt,null);
+  assert.equal((await read('agents/' + agent.id)).system_prompt,null);
+  // Saving a stale draft must not overwrite another client's changes.
+  await openSettings();
+  await field(p,'name').fill('本页未保存的名字');
+  const concurrent = await p.request.patch(base + '/api/agents/' + agent.id, {
+    headers:{Authorization:'Bearer admin-token'}, data:{description:'另一页保存的描述'},
+  });
+  assert.ok(concurrent.ok());
+  await button(agentScope,'保存').click();
+  await agentScope.getByText(/Agent 已在别处更新/).waitFor();
+  assert.equal(await field(p,'name').inputValue(), '本页未保存的名字');
+  assert.equal((await read('agents/' + agent.id)).description,'另一页保存的描述');
+  await button(agentScope,'取消').click();
+  await p.setViewportSize({width:390,height:844});
+  await openSettings();
+  assert.ok(await agentScope.locator('.as-nav').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await capture(p, 'agent-settings-profile-mobile');
+  await tab('工具管理');
+  await searchTools.waitFor();
+  assert.ok(await agentScope.locator('#as-panel-tools').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await capture(p, 'agent-settings-tools-mobile');
+  await button(agentScope,'取消').click();
+  await p.setViewportSize({width:1440,height:900});
   await p.reload();
   await checkAvatar('seasons-2');
+  console.log('PASS Agent settings, minimal patch, model, tools, prompt history, blank and default prompts');
   await firstMessageWorkspace(p, agent.id);
 }
 
@@ -899,7 +990,23 @@ async function inaccessibleLinks(p) {
     await agentRow(p, 'desktop').waitFor();
     assert.equal(await p.locator('#desk-nav [data-section=plugins]').count(), 0);
     const ownScope = p.locator('#desk-dialog');
-    await p.locator('.agent-heading:has(.agent-row[data-agent-id="desktop"]) .agent-access').click();
+    const ownSettings = p.locator('.agent-heading:has(.agent-row[data-agent-id="desktop"]) .agent-access');
+    await ownSettings.click();
+    await ownScope.getByRole('tab',{name:'工具管理'}).click();
+    const audit = ownScope.getByLabel('工具 · home.audit',{exact:true});
+    await audit.uncheck();
+    await submit(p);
+    assert.ok(!(await read('agents/desktop/tools','user-token')).some(t => t.id === 'home.audit'));
+    await ownSettings.click();
+    await ownScope.getByRole('tab',{name:'工具管理'}).click();
+    await audit.check();
+    await submit(p);
+    assert.ok((await read('agents/desktop/tools','user-token')).some(t => t.id === 'home.audit'));
+    await ownSettings.click();
+    await ownScope.getByRole('tab',{name:'工具管理'}).click();
+    await button(ownScope,'已生效').click();
+    await ownScope.locator('.agent-tools-list').waitFor();
+    await ownScope.getByRole('tab',{name:'工作区与服务'}).click();
     await ownScope.getByText(/可用范围由管理员设置/).waitFor();
     assert.ok(await ownScope.getByLabel('允许使用的工作区').isDisabled());
     assert.equal(await ownScope.locator('.ws-permission').getByLabel('允许').filter({visible:true}).evaluateAll(

@@ -47,6 +47,38 @@ impl Catalog {
         Ok(())
     }
 
+    // An owner can rebind previously removed tools without reading the admin
+    // catalog. Apply the same grants and source checks as Run admission, but
+    // project only display fields and omit workspace-managed bindings.
+    pub fn tool_options(&self, owner: &str, admin: bool, agent_id: &str) -> R<Value> {
+        let agent = self.get_agent(owner, admin, agent_id)?;
+        let AuthorizedMembers {
+            mut tools, sets, ..
+        } = self.authorized_members(&agent, OiScope::ListWorkspaces)?;
+        tools.retain(|_, t| {
+            t["source"] != "oi"
+                || (t["binding"]["managed"].is_null() && t["binding"]["manager"] != true)
+        });
+        let toolsets: Vec<_> = sets
+            .into_iter()
+            .filter_map(|(id, mut members)| {
+                members.retain(|key| tools.contains_key(key));
+                if members.is_empty() {
+                    return None;
+                }
+                Some(json!({"id":id,"members":members}))
+            })
+            .collect();
+        let tools: Vec<_> = tools
+            .into_values()
+            .map(|t| {
+                json!({"id":t["id"], "source":t["source"], "description":t["description"],
+                "model_name":t["model_name"], "toolset":t["toolset"]})
+            })
+            .collect();
+        Ok(json!({"tools":tools,"toolsets":toolsets}))
+    }
+
     pub fn catalog_entries(&self, kind: &str) -> R<Value> {
         let mut values = self.all(kind)?;
         for v in &mut values {

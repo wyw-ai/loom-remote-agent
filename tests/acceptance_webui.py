@@ -177,6 +177,9 @@ class WebUi(unittest.TestCase):
                 "/webui/": "text/html",
                 "/webui/app.css": "text/css",
                 "/webui/app.js": "text/javascript",
+                "/webui/agent-settings.js": "text/javascript",
+                "/webui/agent-tools.js": "text/javascript",
+                "/webui/agent-settings.css": "text/css",
                 "/webui/desk.js": "text/javascript",
                 "/webui/shell.js": "text/javascript",
                 "/webui/usage.js": "text/javascript",
@@ -214,6 +217,35 @@ class WebUi(unittest.TestCase):
             loom.api("PATCH", "plugins/webui", {"enabled": True}, token="admin-token")
             with urlopen(loom.base + "/webui") as reopened:
                 self.assertEqual(reopened.headers.get_content_type(), "text/html")
+
+    def test_tool_options_allow_rebinding_without_exposing_the_admin_catalog(self):
+        with Instance({"LOOM_ROLE": "api"}) as loom:
+            for name in ["allowed", "private"]:
+                loom.api("POST", "catalog/tools", {
+                    "id": name, "description": name,
+                    "code": "return function(ctx,args) return 'test' end",
+                    "allowed_agents": ["reader"] if name == "allowed" else ["writer"],
+                }, token="admin-token")
+            loom.api("POST", "catalog/toolsets", {
+                "id": "mixed", "members": ["home.allowed", "home.private"],
+            }, token="admin-token")
+            loom.api("POST", "agents", {"id": "reader", "tools": []})
+            self.assertEqual(loom.api("GET", "agents/reader/tools"), [])
+            options = loom.api("GET", "agents/reader/tool-options")
+            tools = {t["id"]: t for t in options["tools"]}
+            self.assertEqual(tools["home.allowed"]["description"], "allowed")
+            self.assertNotIn("code", tools["home.allowed"])
+            self.assertNotIn("allowed_agents", tools["home.allowed"])
+            self.assertNotIn("home.private", json.dumps(options))
+            self.assertNotIn("agents.update", json.dumps(options))
+            sets = {s["id"]: s["members"] for s in options["toolsets"]}
+            self.assertEqual(sets["home.mixed"], ["home.allowed"])
+            with self.assertRaises(HTTPError) as hidden:
+                loom.api("GET", "agents/reader/tool-options", token="other-token")
+            self.assertEqual(hidden.exception.code, 404)
+            hidden.exception.close()
+            loom.api("PATCH", "agents/reader", {"tools": [{"toolset": "home.mixed"}]})
+            self.assertEqual([t["id"] for t in loom.api("GET", "agents/reader/tools")], ["home.allowed"])
 
     def test_management_updates_home_revisions_and_checks_identity(self):
         with Instance() as loom:

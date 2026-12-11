@@ -10,6 +10,7 @@ const PUBLIC: &[(&str, &str)] = &[
     ("agents", "get post"),
     ("agents/{id}", "get patch"),
     ("agents/{id}/tools", "get"),
+    ("agents/{id}/tool-options", "get"),
     ("agents/{id}/workspaces", "get"),
     ("agents/{id}/oi-services", "get"),
     ("agents/{id}/tools/preview", "post"),
@@ -138,6 +139,11 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                         {"name":"agent_id","in":"query","schema":{"type":"string"},"description":"Filter sessions by Agent ID."},
                         {"name":"include","in":"query","schema":{"type":"string","enum":["preview"]},"description":"Include first_user_preview for untitled sessions with user text. The first message is flattened to at most 48 Unicode characters."}
                     ]);
+                }
+                if path == "agents/{id}/tool-options" {
+                    op["summary"] = json!(
+                        "List authorized tools and toolset members available for binding, including unbound tools. Workspace-managed tools are excluded."
+                    );
                 }
                 if path == "agents/{id}/tools" {
                     op["parameters"] = json!([

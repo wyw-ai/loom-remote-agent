@@ -303,6 +303,10 @@ async fn route(
             .catalog
             .patch_agent(o, who.admin, id, body)
             .map_err(catalog_err),
+        ("GET", ["agents", id, "tool-options"]) => app
+            .catalog
+            .tool_options(o, who.admin, id)
+            .map_err(catalog_err),
         ("GET", ["agents", id, "tools"]) => match (q.get("instance"), q.get("workspace_ref")) {
             (None, None) => app.catalog.tools(o, who.admin, id).map_err(catalog_err),
             (Some(instance), Some(reference)) => {

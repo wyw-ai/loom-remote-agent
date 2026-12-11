@@ -9,10 +9,13 @@
   <link rel="stylesheet" href="desk-workspace.css">
   <link rel="stylesheet" href="console-shell.css">
   <link rel="stylesheet" href="chat-flow.css">
+  <link rel="stylesheet" href="agent-settings.css">
   <script src="richtext.js" defer></script>
   <script src="usage.js" defer></script>
   <script src="shell.js" defer></script>
   <script src="workspaces.js" defer></script>
+  <script src="agent-tools.js" defer></script>
+  <script src="agent-settings.js" defer></script>
   <script src="desk.js" defer></script>
   <script src="app.js" defer></script>
 </head>
@@ -59,7 +62,7 @@
         </button>
         <button id="sidebar-show" class="icon-button" type="button" title="展开侧栏" aria-label="展开侧栏"><span class="icon icon-menu" aria-hidden="true"></span></button>
         <div class="thread-identity">
-          <button type="button" id="thread-avatar-button" class="identity-pill" aria-haspopup="dialog" aria-controls="new-agent-dialog" disabled><span id="thread-agent-avatar" class="agent-avatar" aria-hidden="true"></span><span id="thread-agent-name">Loom</span></button>
+          <button type="button" id="thread-avatar-button" class="identity-pill" aria-haspopup="dialog" aria-controls="desk-dialog" disabled><span id="thread-agent-avatar" class="agent-avatar" aria-hidden="true"></span><span id="thread-agent-name">Loom</span></button>
           <h1 id="thread-title">对话</h1>
         </div>
         <span class="desk-crumb">管理</span><span class="bar-divider" aria-hidden="true">/</span>

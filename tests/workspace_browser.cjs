@@ -82,7 +82,8 @@ async function serve(route) {
   }
   if (dest === 'agents/desktop/oi-services') return respond(services.filter(s => agent.grants.toolsets.includes(s.id)));
   if (dest === 'agents/desktop/tools/preview') {lastPreview = body;return respond([]);}
-  if (dest === 'catalog/toolsets') return respond(services);
+  if (dest === 'catalog/toolsets') return respond([...services, {id:'loom.daily', source:'builtin', members:['read_note']}]);
+  if (dest === 'catalog/tools') return respond([{id:'read_note', source:'builtin', description:'读取会话笔记'}]);
   if (dest === 'sessions' && request.method() === 'POST') {
     session = {...body,owner:'qa'};
     return respond(session);
@@ -295,7 +296,11 @@ async function test(p) {
   await p.locator('#prompt').fill(draft);
   const patchCount = () => requests.filter(r => r.action === 'patch_session').length;
   const sessionWrites = patchCount();
-  await button('设置 工作助手 的工作区与服务').click();
+  await button('Agent 设置 · 工作助手').click();
+  const tab = name => dialog.getByRole('tab',{name,exact:true});
+  await tab('工具管理').click();
+  await dialog.getByLabel('工具集 · loom.daily').check();
+  await tab('工作区与服务').click();
   await permission('mac / Loom OI').getByLabel('允许').uncheck();
   await permission('search').getByLabel('允许').uncheck();
   assert.ok(await permission('search').getByLabel('默认').isDisabled());
@@ -307,6 +312,7 @@ async function test(p) {
   assert.deepEqual(agent.allowed_workspaces,[ref('alpha')]);
   assert.deepEqual(agent.default_services,['office.docs']);
   assert.deepEqual(agent.grants.toolsets,['other','office.docs','office.manager']);
+  assert.deepEqual(agent.tools.map(t=>t.toolset),['other','office.docs','office.manager','loom.daily']);
   assert.ok(p.url().includes(cleared));
   assert.equal(await p.locator('#prompt').inputValue(),draft);
   await picker.filter({hasText:'本会话未选工作区或服务'}).waitFor();
@@ -341,7 +347,7 @@ async function test(p) {
   await p.setViewportSize({width:390,height:800});
   await picker.click();
   await p.locator('#session-agent-access').click();
-  await dialog.waitFor();
+  await permission('mac / Loom OI').waitFor();
   assert.ok(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth));
   await capture('agent-scope-mobile');
   await p.keyboard.press('Escape');
