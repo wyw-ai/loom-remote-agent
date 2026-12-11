@@ -544,7 +544,7 @@ window.createLoomDesk = function createLoomDesk(client) {
         (agent.default_workspace ? 'saved' : ''), 'select', {
         options: [['', '无工作区'],
           ...(current < 0 && agent.default_workspace ? [['saved', agent.default_workspace.workspace_ref + '（未列出）']] : []),
-          ...projects.map((p, i) => [String(i), p.instance + ' · ' + p.host + ' / ' + p.workspace_ref])],
+          ...projects.map((p, i) => [String(i), p.instance + ' · ' + client.projectLabel(p)])],
       }));
     }
     if (identity.admin) form.push(field('grants', '授权范围', agent?.grants || {}, 'json'));
@@ -989,7 +989,7 @@ window.createLoomDesk = function createLoomDesk(client) {
       card.append(items);
       if (service.workspaces?.length) {
         for (const project of service.workspaces) {
-          card.append(node('p', 'oi-notice', project.host + ' / ' + project.workspace_ref +
+          card.append(node('p', 'oi-notice', client.projectLabel(project) +
             (settings.auto_workspaces ? ' · 新建会话时可选' : ' · 自动接入已关闭')));
         }
         cards.append(card);

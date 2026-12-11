@@ -58,6 +58,7 @@
   const desk = window.createLoomDesk({
     uid,
     agentAvatar,
+    projectLabel,
     recordChat: rememberChatLocation,
     recordView: rememberDeskLocation,
     showChat,
@@ -502,12 +503,16 @@
     return p?.instance === ref?.instance && p?.workspace_ref === ref?.workspace_ref;
   }
 
+  function projectLabel({host, workspace_ref}) {
+    return host === workspace_ref ? host : host + ' / ' + workspace_ref;
+  }
+
   function fillProjects(select, projects, selected, preferred) {
     const index = projects.findIndex(p => sameProject(p, selected));
     const options = [new Option('无工作区', '')];
     const instances = new Set(projects.map(p => p.instance));
     projects.forEach((p, i) => options.push(new Option(
-      (instances.size > 1 ? p.instance + ' · ' : '') + p.host + ' / ' + p.workspace_ref +
+      (instances.size > 1 ? p.instance + ' · ' : '') + projectLabel(p) +
         (sameProject(p, preferred) ? '（默认）' : ''), String(i)
     )));
     if (selected && index < 0) {

@@ -686,13 +686,16 @@ const projects = ['one', 'two'].map(workspace_ref => ({
 async function firstMessageWorkspace(p, id) {
   // The empty Agent can acquire workspaces after its sidebar has already loaded.
   const url = base + '/api/agents/' + id + '/workspaces';
-  await p.route(url, route => route.fulfill({json:projects}));
+  const named = {...projects[0], host:'studio-windows', workspace_ref:'studio-windows'};
+  await p.route(url, route => route.fulfill({json:[...projects, named]}));
   try {
     const draft = '确认项目二的工作区';
     const prompt = p.locator('#prompt');
     await prompt.fill(draft);
     await p.locator('#send').click();
     await p.locator('#new-session-workspace:enabled').waitFor();
+    assert.deepEqual(await p.locator('#new-session-workspace option').allTextContents(),
+      ['无工作区', 'mac / one', 'mac / two', 'studio-windows']);
     await p.keyboard.press('Escape');
     await p.locator('#new-session-dialog').waitFor({state:'hidden'});
     assert.equal(await prompt.inputValue(), draft);
