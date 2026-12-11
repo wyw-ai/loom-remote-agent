@@ -64,21 +64,6 @@
 .icon-sliders::after { top: 9px; right: 3px; }
 @media (pointer: coarse) { .agent-heading .icon-button { width: 40px; height: 40px; } }
 #sidebar:has(#desk-nav[data-connected="false"]) .agent-directory { display: none; }
-.agent-avatar {
-  display: inline-block; flex: none; width: 34px; height: 34px; vertical-align: middle;
-  position: relative; overflow: hidden;
-}
-/* Scale each whole sheet before clipping it to keep small portraits smooth. */
-.agent-avatar::before {
-  content: ""; display: block; position: absolute; inset: 0 auto auto 0;
-  width: 200%; height: 200%; background: center / contain no-repeat;
-}
-.agent-avatar[data-portrait="original"]::before { background-image: url("avatar-original.webp"); width: 100%; height: 100%; }
-.agent-avatar[data-portrait^="moods-"]::before { background-image: url("avatar-moods.webp"); }
-.agent-avatar[data-portrait^="studio-"]::before { background-image: url("avatar-studio.webp"); }
-.agent-avatar[data-portrait^="seasons-"]::before { background-image: url("avatar-seasons.webp"); }
-.agent-avatar:is([data-portrait$="-1"], [data-portrait$="-3"])::before { left: -100%; }
-.agent-avatar:is([data-portrait$="-2"], [data-portrait$="-3"])::before { top: -100%; }
 :is(#new-agent-dialog, #new-session-dialog) { width: min(420px, calc(100% - 28px)); padding: 0; border-radius: 19px; }
 :is(#new-agent-dialog, #new-session-dialog) .dialog-heading { padding: 12px 15px 12px 21px; border-bottom: 1px solid var(--line); }
 #new-agent-title, #new-session-title { margin: 0; font-size: 16px; }
@@ -96,33 +81,13 @@
 #new-session-hint { color: var(--muted); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 #new-session-hint.error { color: #af3036; }
 .session-setup .desk-link { justify-self: start; font-size: 13px; }
-.agent-design { padding: 22px 20px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 17px; justify-items: center; }
 #new-agent-access { display: flex; align-items: center; gap: 7px; font-size: 13px; cursor: pointer; }
 #new-agent-access input { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
-#new-agent-preview { width: 96px; height: 96px; }
 #new-agent-name {
-  width: 100%; min-width: 0; padding: 11px; font-size: 16px; text-align: center; background: white;
+  width: 100%; min-width: 0; padding: 10px 12px; font-size: 15px; background: white;
   border: 1px solid var(--line); border-radius: 10px;
 }
 #new-agent-name:focus { outline: none; border-color: #94978f; box-shadow: 0 0 0 3px #23242208; }
-#agent-portraits { display: grid; gap: 7px; width: 100%; }
-.avatar-options {
-  display: grid; grid-template-columns: 40px repeat(5, minmax(0, 1fr)); gap: 5px; align-items: center;
-}
-.portrait-group { font-size: 12px; color: var(--muted); }
-.avatar-options label {
-  display: grid; place-items: center; cursor: pointer; position: relative;
-  aspect-ratio: 1; min-width: 0; border-radius: 13px;
-}
-.avatar-options input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; margin: 0; cursor: inherit; }
-.avatar-options label:hover { background: var(--soft); }
-.avatar-options label:has(:checked) { background: #f0f1ff; box-shadow: inset 0 0 0 1.5px #858bef; }
-.avatar-options label:has(:focus-visible) { outline: 2px solid var(--ink); outline-offset: 1px; }
-.avatar-options .agent-avatar { pointer-events: none; width: 81%; height: auto; aspect-ratio: 1; }
-@media (max-width: 400px) {
-  .agent-design { padding-inline: 13px; }
-  .avatar-options { grid-template-columns: 31px repeat(5, minmax(0, 1fr)); gap: 3px; }
-}
 #new-agent-error { margin: 0; color: #af3036; font-size: 13px; overflow-wrap: anywhere; }
 :is(#new-agent-dialog, #new-session-dialog) .dialog-actions { justify-content: flex-end; margin: 0; padding: 14px 18px; border-top: 1px solid var(--line); }
 :is(#new-agent-dialog, #new-session-dialog) .desk-button { min-height: 35px; padding: 7px 16px; border-radius: 20px; }

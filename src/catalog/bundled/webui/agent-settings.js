@@ -29,26 +29,25 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
   }
 
   function profile() {
-    const box = node('div', 'as-profile');
+    const box = node('div', 'appearance-layout');
+    const card = node('figure', 'appearance-card');
+    const fields = node('div', 'appearance-fields');
     const preview = client.agentAvatar(agent);
     const original = preview.dataset.portrait;
     const name = input('name', agent.name || '');
     const originalName = name.value;
     name.placeholder = agent.id;
     name.autocomplete = 'off';
-    const top = node('div', 'as-identity');
+    const top = node('div', 'appearance-identity');
     top.append(preview, field('名称', name));
     const description = input('description', agent.description || '', 'textarea');
     description.rows = 3;
     description.placeholder = '这个 Agent 擅长做什么？';
-    const portraits = node('div', 'as-portraits');
-    portraits.setAttribute('role', 'radiogroup');
-    portraits.setAttribute('aria-label', '头像');
-    client.avatarOptions(original, portraits);
-    portraits.addEventListener('change', event => { preview.dataset.portrait = event.target.value; });
+    const portraits = node('div', 'appearance-picker');
+    client.avatarOptions(card, portraits, preview, original);
     const originalDescription = description.value;
-    box.append(top, field('描述', description), node('h4', '', '头像'), portraits);
-    box.append(node('small', 'as-id', 'Agent ID · ' + agent.id));
+    fields.append(top, portraits, field('描述', description), node('small', 'as-id', 'Agent ID · ' + agent.id));
+    box.append(card, fields);
     return {element:box, apply(patch) {
       if (name.value !== originalName) patch.name = name.value.trim();
       if (description.value !== originalDescription) patch.description = description.value;

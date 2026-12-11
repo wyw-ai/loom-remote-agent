@@ -12,12 +12,7 @@
   const agentDialog = el('new-agent-dialog');
   const agentForm = el('new-agent-form');
   const agentNameInput = el('new-agent-name');
-  const portraitSets = [
-    ['日常', {'original':'原版', 'moods-0':'眨眼', 'moods-1':'大笑', 'moods-2':'专注', 'moods-3':'犯困'}],
-    ['工作', {'studio-0':'研究员', 'studio-1':'调音师', 'studio-2':'画师', 'studio-3':'探险家'}],
-    ['四季', {'seasons-0':'春日', 'seasons-1':'盛夏', 'seasons-2':'秋枫', 'seasons-3':'冬雪'}],
-  ];
-  const portraits = portraitSets.flatMap(([, choices]) => Object.keys(choices));
+  const {portraitFor, setAvatar, agentAvatar, avatarOptions} = window.LoomAppearance;
   const sessionList = el('session-list');
   const resources = window.LoomWorkspaces;
   const projectPicker = el('workspace-select');
@@ -443,26 +438,6 @@
     updateControls();
   }
 
-  function portraitFor(agent) {
-    const saved = agent.webui?.avatar?.preset;
-    if (portraits.includes(saved)) return saved;
-    // Existing agents keep a stable visual identity without writing their specs on load.
-    let hash = 0;
-    for (const char of agent.id) hash = (Math.imul(hash, 31) + char.codePointAt(0)) >>> 0;
-    return portraits[((hash ^ (hash >>> 16)) >>> 0) % portraits.length];
-  }
-
-  function setAvatar(avatar, agent) {
-    avatar.dataset.portrait = agent ? portraitFor(agent) : 'original';
-  }
-
-  function agentAvatar(agent) {
-    const avatar = element('span', 'agent-avatar');
-    avatar.setAttribute('aria-hidden', 'true');
-    setAvatar(avatar, agent);
-    return avatar;
-  }
-
   function setAgentPreview(node, value = '') {
     node.textContent = value || '';
     node.title = value || '';
@@ -781,36 +756,12 @@
     }
   }
 
-  function avatarOptions(initial, container = el('agent-portraits')) {
-    const groups = portraitSets.map(([name, choices]) => {
-      const group = element('div', 'avatar-options');
-      group.append(element('span', 'portrait-group', name));
-      for (const [value, title] of Object.entries(choices)) {
-        const label = element('label');
-        label.title = title;
-        const input = element('input');
-        input.type = 'radio';
-        input.name = 'portrait';
-        input.value = value;
-        input.setAttribute('aria-label', title);
-        input.defaultChecked = value === initial;
-        const preview = element('span', 'agent-avatar');
-        preview.dataset.portrait = value;
-        preview.setAttribute('aria-hidden', 'true');
-        label.append(input, preview);
-        group.append(label);
-      }
-      return group;
-    });
-    container.replaceChildren(...groups);
-  }
-
   function showAgentForm() {
     if (!account) { drawer(false); showCredentials(); return; }
     if (account.creating || agentDialog.open) return;
     agentForm.reset();
     agentForm.dataset.agentId = 'assistant-' + uid().slice(0, 12);
-    avatarOptions('original');
+    avatarOptions(el('new-agent-card'), el('agent-portraits'), el('new-agent-preview'));
     el('new-agent-error').hidden = true;
     updateAgentForm();
     agentDialog.showModal();
@@ -818,7 +769,6 @@
 
   function updateAgentForm() {
     const busy = !!account?.creating;
-    el('new-agent-preview').dataset.portrait = agentForm.elements.portrait.value;
     for (const input of agentForm.elements) input.disabled = busy;
     el('new-agent-submit').disabled = busy || !agentNameInput.value.trim();
     el('new-agent-submit').textContent = busy ? '创建中…' : '创建';

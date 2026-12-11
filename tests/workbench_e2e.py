@@ -156,7 +156,10 @@ def run():
                 },
                 token="admin-token",
             )
-            app.api("POST", "agents", {"id": "monitor", "name": "巡检助手", "model": "stream"})
+            app.api("POST", "agents", {
+                "id": "monitor", "name": "巡检助手", "model": "stream",
+                "webui": {"avatar": {"preset": "original"}},
+            })
             subprocess.run(
                 ["node", str(Path(__file__).with_name("workbench_browser.cjs"))],
                 env={**os.environ, "LOOM_BROWSER_BASE": app.base, "LOOM_BROWSER_RELEASE": stream_url + "/release"},

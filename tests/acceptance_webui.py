@@ -187,11 +187,12 @@ class WebUi(unittest.TestCase):
                 "/webui/chat-flow.css": "text/css",
                 "/webui/desk-workspace.css": "text/css",
                 "/webui/console-shell.css": "text/css",
-                "/webui/avatar-original.webp": "image/webp",
-                "/webui/avatar-moods.webp": "image/webp",
-                "/webui/avatar-studio.webp": "image/webp",
-                "/webui/avatar-seasons.webp": "image/webp",
+                "/webui/appearance.js": "text/javascript",
+                "/webui/appearance.css": "text/css",
             }
+            for character in ("cat", "dog", "sheep", "lion"):
+                for variant in ("anime", "bean", "full"):
+                    assets[f"/webui/thread-{character}-{variant}.webp"] = "image/webp"
             for path, content_type in assets.items():
                 with urlopen(loom.base + path) as response:
                     self.assertEqual(response.headers.get_content_type(), content_type)

@@ -509,12 +509,20 @@ window.createLoomDesk = function createLoomDesk(client) {
   }
   async function createAgent() {
     const [templates, models] = await Promise.all([activeRead('agent-templates'), activeRead('models')]);
+    const appearance = node('div', 'appearance-layout');
+    const card = node('figure', 'appearance-card');
+    const portraits = node('div', 'appearance-picker');
+    client.avatarOptions(card, portraits);
+    appearance.append(card, portraits);
     const form = [
       ident(),
       field('template', '模板', '0', 'select', {
         options: templates.map((t, i) => [String(i), t.id + ' · ' + t.source]),
       }),
       field('name', '名称'),
+      field('portrait', '形象', {
+        element:appearance, read:() => portraits.querySelector('input:checked').value,
+      }, 'custom'),
       field('description', '描述', '', 'textarea'),
       field('model', '默认模型', '', 'select', {
         options: [['', '继承宿主默认值'], ...models.map(x => x.id)],
@@ -526,6 +534,7 @@ window.createLoomDesk = function createLoomDesk(client) {
     edit('创建 Agent', form, async v => {
       const t = templates[Number(v.template)];
       const body = {id:v.id, template:{id:t.id, source:t.source, version:t.version}};
+      body.webui = {avatar:{preset:v.portrait}};
       for (const key of ['name','description','system_prompt']) if (v[key]) body[key] = v[key];
       if (v.model || v.fallbacks.trim())
         body.model = {default:v.model || null, fallbacks:v.fallbacks.split(',').map(s => s.trim()).filter(Boolean)};

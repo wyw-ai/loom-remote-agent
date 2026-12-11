@@ -40,18 +40,14 @@
 .as-panel > h3 { margin: 0 0 18px; font-size: 19px; font-weight: 620; }
 .as-panel h4 { margin: 0; font-size: 13px; font-weight: 560; }
 .as-panel small, .as-id { color: var(--muted); font-size: 12px; line-height: 1.55; }
-.as-field, .as-profile, .as-model { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; }
+.as-field, .as-model { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; }
 .as-field > span { font-weight: 570; }
-.as-profile, .as-model { gap: 19px; }
-.as-identity { display: grid; grid-template-columns: 66px minmax(0, 1fr); align-items: center; gap: 16px; }
-.as-identity .agent-avatar { width: 66px; height: 66px; }
+.as-model { gap: 19px; }
 .as-panel :is(input:not([type=checkbox], [type=radio]), select, textarea) {
   width: 100%; min-width: 0; min-height: 38px; border: 1px solid #dcddd9; border-radius: 10px;
   padding: 9px 12px; font-weight: 400; line-height: 1.5; background: white;
 }
 .as-panel textarea { resize: vertical; }
-.as-portraits { display: grid; width: min(100%, 380px); gap: 4px; margin-top: -11px; }
-.as-portraits .avatar-options input { min-height: 0; padding: 0; }
 .as-prompt-bar, .agent-tools-intro, .agent-tools-controls {
   display: flex; gap: 8px; align-items: center; justify-content: space-between;
 }
@@ -88,6 +84,7 @@ label.agent-tool-option:hover { background: var(--soft); }
 .agent-tool-state { font-size: 12px; color: var(--muted); max-width: 32%; text-align: end; }
 .agent-tools-empty { color: var(--muted); padding: 20px 0; text-align: center; }
 @media (max-width: 680px) {
+  #desk-form:has(.agent-settings) { height: min(780px, calc(100dvh - 44px)); }
   .agent-settings { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
   .as-nav { display: flex; gap: 2px; padding: 8px; border: 0; border-bottom: 1px solid var(--line); }
   .as-nav .as-tab { flex: 1; width: auto; margin: 0; padding: 10px 3px; justify-content: center; }
@@ -95,8 +92,6 @@ label.agent-tool-option:hover { background: var(--soft); }
   .as-short { display: inline; }
   .as-panel { padding: 16px; }
   .as-panel > h3 { font-size: 16px; margin-bottom: 14px; }
-  .as-identity { grid-template-columns: 48px minmax(0,1fr); gap: 10px; }
-  .as-identity .agent-avatar { width: 48px; height: 48px; }
   .as-prompt-bar { flex-wrap: wrap; gap: 0; font-size: 12px; }
   .as-history-body:has(select) { grid-template-columns: minmax(0, 1fr); }
   .as-history-body button { grid-row: 3; justify-self: end; }

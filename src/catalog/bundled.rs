@@ -3,7 +3,7 @@ use rusqlite::TransactionBehavior;
 
 const WEBUI_MANIFEST: &str = include_str!("bundled/webui/plugin.yaml");
 const WEBUI_ENTRYPOINT: &str = include_str!("bundled/webui/plugin.lua");
-const WEBUI_VERSION: &str = "1.10.0";
+const WEBUI_VERSION: &str = "1.11.0";
 const WEBUI_1_2_ASSETS: &[&str] = &[
     "index.html",
     "app.css",
@@ -40,6 +40,19 @@ const WEBUI_1_9_ASSETS: &[&str] = &[
     "avatar-studio.webp",
     "avatar-seasons.webp",
 ];
+const WEBUI_1_10_ADDITIONS: &[&str] =
+    &["agent-tools.js", "agent-settings.js", "agent-settings.css"];
+
+macro_rules! webui_webp {
+    ($name:literal) => {
+        (
+            $name,
+            "image/webp",
+            include_bytes!(concat!("bundled/webui/", $name)),
+        )
+    };
+}
+
 const WEBUI_ASSETS: &[(&str, &str, &[u8])] = &[
     (
         "agent-tools.js",
@@ -112,25 +125,27 @@ const WEBUI_ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("bundled/webui/console-shell.css"),
     ),
     (
-        "avatar-original.webp",
-        "image/webp",
-        include_bytes!("bundled/webui/avatar-original.webp"),
+        "appearance.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("bundled/webui/appearance.js"),
     ),
     (
-        "avatar-moods.webp",
-        "image/webp",
-        include_bytes!("bundled/webui/avatar-moods.webp"),
+        "appearance.css",
+        "text/css; charset=utf-8",
+        include_bytes!("bundled/webui/appearance.css"),
     ),
-    (
-        "avatar-studio.webp",
-        "image/webp",
-        include_bytes!("bundled/webui/avatar-studio.webp"),
-    ),
-    (
-        "avatar-seasons.webp",
-        "image/webp",
-        include_bytes!("bundled/webui/avatar-seasons.webp"),
-    ),
+    webui_webp!("thread-cat-anime.webp"),
+    webui_webp!("thread-cat-bean.webp"),
+    webui_webp!("thread-cat-full.webp"),
+    webui_webp!("thread-dog-anime.webp"),
+    webui_webp!("thread-dog-bean.webp"),
+    webui_webp!("thread-dog-full.webp"),
+    webui_webp!("thread-sheep-anime.webp"),
+    webui_webp!("thread-sheep-bean.webp"),
+    webui_webp!("thread-sheep-full.webp"),
+    webui_webp!("thread-lion-anime.webp"),
+    webui_webp!("thread-lion-bean.webp"),
+    webui_webp!("thread-lion-full.webp"),
 ];
 
 const OFFICIAL: &[(&str, &str, &str)] = &[
@@ -258,6 +273,10 @@ impl Catalog {
                 json!([WEBUI_1_2_ASSETS, WEBUI_1_7_ADDITIONS].concat()),
             ),
             Some(version @ ("1.9.0" | "1.9.1")) => (version, json!(WEBUI_1_9_ASSETS)),
+            Some("1.10.0") => (
+                "1.10.0",
+                json!([WEBUI_1_9_ASSETS, WEBUI_1_10_ADDITIONS].concat()),
+            ),
             _ => return Ok(()),
         };
         let legacy = self.home.join("packages/webui").join(version);
@@ -437,6 +456,10 @@ mod tests {
     #[test]
     fn official_webui_upgrade_preserves_disabled_instances_and_owner_scope() {
         for (version, assets) in [
+            (
+                "1.10.0",
+                json!([WEBUI_1_9_ASSETS, WEBUI_1_10_ADDITIONS].concat()),
+            ),
             ("1.9.1", json!(WEBUI_1_9_ASSETS)),
             ("1.9.0", json!(WEBUI_1_9_ASSETS)),
             (
@@ -541,7 +564,7 @@ mod tests {
             assert!(catalog.webui_asset("desk.js").unwrap().is_none());
             assert!(
                 catalog
-                    .webui_asset("avatar-original.webp")
+                    .webui_asset("thread-cat-full.webp")
                     .unwrap()
                     .is_none()
             );
@@ -556,12 +579,19 @@ mod tests {
             ("1.9.1", Some("plugin.yaml")),
             ("1.9.1", Some("plugin.lua")),
             ("1.9.1", None),
+            ("1.10.0", Some("plugin.yaml")),
+            ("1.10.0", Some("plugin.lua")),
+            ("1.10.0", None),
         ] {
             let home = tempfile::tempdir().unwrap();
             let legacy = home.path().join("packages/webui").join(version);
             let mut manifest: Value = serde_yaml::from_str(WEBUI_MANIFEST).unwrap();
             manifest["version"] = json!(version);
-            manifest["webui"]["assets"] = json!(WEBUI_1_9_ASSETS);
+            manifest["webui"]["assets"] = if version == "1.10.0" {
+                json!([WEBUI_1_9_ASSETS, WEBUI_1_10_ADDITIONS].concat())
+            } else {
+                json!(WEBUI_1_9_ASSETS)
+            };
             let mut code = WEBUI_ENTRYPOINT.to_string();
             if changed_file == Some("plugin.yaml") {
                 manifest["description"] = json!("Custom WebUI");
@@ -590,6 +620,18 @@ mod tests {
             } else {
                 assert_eq!(selected["version"], WEBUI_VERSION);
                 assert!(catalog.webui_asset("index.html").unwrap().is_some());
+                assert!(
+                    catalog
+                        .webui_asset("thread-cat-full.webp")
+                        .unwrap()
+                        .is_some()
+                );
+                assert!(
+                    catalog
+                        .webui_asset("avatar-original.webp")
+                        .unwrap()
+                        .is_none()
+                );
             }
         }
     }

@@ -162,9 +162,11 @@ async function consoleWorkflow(p) {
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await row(p, '巡检助手').click();
   await button(p, '编辑 Agent').click();
+  await checkAppearance(p.locator('#desk-dialog'), 'cat', 'anime');
   await field(p, 'description').fill('用于核对云端发布与巡检记录。');
   await submit(p);
   assert.equal((await read('agents/monitor')).description, '用于核对云端发布与巡检记录。');
+  assert.deepEqual((await read('agents/monitor')).webui.avatar, {preset:'original'});
 
   // The model emits its final chunk only after the real UI has switched to management.
   assert.equal((await read('runs/' + live.run_id)).status, 'running');
@@ -719,6 +721,34 @@ async function firstMessageWorkspace(p, id) {
   }
 }
 
+async function checkAppearance(scope, animal, style) {
+  const key = 'thread-' + animal + '-' + style;
+  const art = scope.locator('.appearance-card img');
+  const preview = scope.locator('.appearance-identity .agent-avatar img');
+  assert.equal(await art.getAttribute('src'), 'thread-' + animal + '-full.webp');
+  assert.equal(await preview.getAttribute('src'), key + '.webp');
+  assert.equal(await scope.locator('input[name=portrait]:checked').inputValue(), key);
+  for (const image of [art, preview]) {
+    await image.evaluate(img => img.decode());
+    assert.ok(await image.isVisible());
+  }
+  assert.ok(await scope.locator('.appearance-layout').evaluate(el => el.scrollWidth <= el.clientWidth));
+}
+
+async function managementAppearance(p) {
+  await p.setViewportSize({width:390, height:844});
+  await nav(p, 'agents');
+  await button(p.locator('#desk-content'), '创建 Agent').click();
+  const dialog = p.locator('#desk-dialog');
+  await field(p,'id').fill('thread-preview');
+  await field(p,'name').fill('线条系列');
+  await dialog.getByRole('radio', {name:/线条狮子 · 豆豆眼/}).check();
+  assert.ok(await dialog.locator('.appearance-layout').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await dialog.locator('.appearance-card img[src="thread-lion-full.webp"]').evaluate(img => img.decode());
+  await submit(p);
+  assert.deepEqual((await read('agents/thread-preview')).webui.avatar, {preset:'thread-lion-bean'});
+}
+
 async function sidebarCreation(p) {
   const original = await newChat(p, 'desktop');
   const draft = '工作助手的草稿，暂时别发送';
@@ -728,6 +758,8 @@ async function sidebarCreation(p) {
   const name = p.locator('#new-agent-name');
   await p.locator('#new-agent').click();
   await name.fill('取消创建');
+  await p.locator('#new-agent-dialog input[value="thread-lion-bean"]').check();
+  await checkAppearance(p.locator('#new-agent-dialog'), 'lion', 'bean');
   await p.locator('#new-agent-cancel').click();
   await name.waitFor({state:'hidden'});
   assert.equal((await read('agents')).length, before.length);
@@ -796,9 +828,16 @@ async function sidebarCreation(p) {
   await name.fill('发布记录助手');
   const dialog = p.locator('#new-agent-dialog');
   const portrait = preset => dialog.locator('input[type=radio][name=portrait][value="' + preset + '"]');
-  assert.equal(await dialog.locator('input[type=radio][name=portrait]').count(), 13);
-  assert.ok(await portrait('original').isChecked());
-  await portrait('studio-1').check();
+  assert.equal(await dialog.locator('input[type=radio][name=portrait]').count(), 8);
+  await checkAppearance(dialog, 'cat', 'anime');
+  for (const animal of ['cat', 'dog', 'sheep', 'lion']) {
+    for (const style of ['anime', 'bean']) {
+      await portrait('thread-' + animal + '-' + style).check();
+      await checkAppearance(dialog, animal, style);
+    }
+  }
+  await portrait('thread-dog-anime').check();
+  await checkAppearance(dialog, 'dog', 'anime');
   await dialog.getByLabel('创建后设置工作区与服务').check();
   await capture(p, 'new-agent');
   const created = p.waitForResponse(r => r.request().method() === 'POST' && r.url() === base + '/api/agents');
@@ -809,7 +848,7 @@ async function sidebarCreation(p) {
   await name.waitFor({state:'hidden'});
   await p.waitForURL(url => new URLSearchParams(url.hash.slice(1)).get('agent') === agent.id);
   assert.equal(agent.name, '发布记录助手');
-  assert.deepEqual(agent.webui.avatar, {preset:'studio-1'});
+  assert.deepEqual(agent.webui.avatar, {preset:'thread-dog-anime'});
   const agentScope = p.locator('#desk-dialog');
   await agentScope.getByRole('heading',{name:'Agent 设置 · 发布记录助手'}).waitFor();
   await agentScope.getByLabel('允许使用的工作区').selectOption('none');
@@ -826,9 +865,9 @@ async function sidebarCreation(p) {
     await p.locator('#thread-agent-avatar[data-portrait="' + preset + '"]').waitFor();
     assert.equal(await p.locator('#thread-agent-name').textContent(), agent.name);
   };
-  await checkAvatar('studio-1');
+  await checkAvatar('thread-dog-anime');
   await p.reload();
-  await checkAvatar('studio-1');
+  await checkAvatar('thread-dog-anime');
 
   const openSettings = async () => {
     await p.locator('#thread-avatar-button').click();
@@ -849,28 +888,30 @@ async function sidebarCreation(p) {
   await prompt.fill(unsent);
   await openSettings();
   await field(p, 'name').waitFor();
+  await checkAppearance(agentScope, 'dog', 'anime');
   await capture(p, 'agent-settings-profile');
-  assert.ok(await editPortrait('studio-1').isChecked());
-  await editPortrait('seasons-2').check();
+  assert.ok(await editPortrait('thread-dog-anime').isChecked());
+  await editPortrait('thread-sheep-bean').check();
+  await checkAppearance(agentScope, 'sheep', 'bean');
   await tab('系统提示词');
   await field(p,'system_prompt').fill('这次编辑不保存');
   await button(agentScope,'取消').click();
   await agentScope.waitFor({state:'hidden'});
-  await checkAvatar('studio-1');
+  await checkAvatar('thread-dog-anime');
   assert.equal(await prompt.inputValue(), unsent);
-  assert.deepEqual((await read('agents/' + agent.id)).webui.avatar, {preset:'studio-1'});
+  assert.deepEqual((await read('agents/' + agent.id)).webui.avatar, {preset:'thread-dog-anime'});
 
   await openSettings();
-  await editPortrait('seasons-2').check();
+  await editPortrait('thread-sheep-bean').check();
   await tab('系统提示词');
   assert.equal(await field(p,'system_prompt').inputValue(),agent.system_prompt ?? '');
   await tab('工作区与服务');
   await agentScope.getByLabel('允许使用的工作区').waitFor();
   const avatarPatch = await saveSettings();
   assert.deepEqual(Object.keys(avatarPatch).sort(),['expected_revision','webui']);
-  await checkAvatar('seasons-2');
+  await checkAvatar('thread-sheep-bean');
   const saved = await read('agents/' + agent.id);
-  assert.deepEqual(saved.webui.avatar, {preset:'seasons-2'});
+  assert.deepEqual(saved.webui.avatar, {preset:'thread-sheep-bean'});
   assert.equal(saved.name, agent.name);
 
   const firstPrompt = '请按时间整理发布记录。';
@@ -904,7 +945,7 @@ async function sidebarCreation(p) {
   assert.equal(edited.max_rounds,12);
   assert.ok(edited.tools.some(t => t.tool === 'agents.get'));
   agent.name = edited.name;
-  await checkAvatar('seasons-2');
+  await checkAvatar('thread-sheep-bean');
 
   await openSettings();
   await tab('系统提示词');
@@ -939,6 +980,7 @@ async function sidebarCreation(p) {
   await button(agentScope,'取消').click();
   await p.setViewportSize({width:390,height:844});
   await openSettings();
+  await checkAppearance(agentScope, 'sheep', 'bean');
   assert.ok(await agentScope.locator('.as-nav').evaluate(el => el.scrollWidth <= el.clientWidth));
   await capture(p, 'agent-settings-profile-mobile');
   await tab('工具管理');
@@ -948,7 +990,7 @@ async function sidebarCreation(p) {
   await button(agentScope,'取消').click();
   await p.setViewportSize({width:1440,height:900});
   await p.reload();
-  await checkAvatar('seasons-2');
+  await checkAvatar('thread-sheep-bean');
   console.log('PASS Agent settings, minimal patch, model, tools, prompt history, blank and default prompts');
   await firstMessageWorkspace(p, agent.id);
 }
@@ -1034,6 +1076,8 @@ async function inaccessibleLinks(p) {
     console.log('PASS empty Run, idempotent recovery from a lost acknowledgement and Stop with a preserved draft');
     await sidebarCreation(p);
     console.log('PASS Agent portraits, mobile workspace selection, retry, cancellation, first send and draft isolation');
+    await managementAppearance(p);
+    console.log('PASS Agent creation from management with a matching full-body portrait');
     await inaccessibleLinks(p);
     console.log('PASS restricted management, Agent and Session links return to overview');
     assert.deepEqual(errors, []);
