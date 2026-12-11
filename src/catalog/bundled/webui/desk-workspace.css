@@ -99,6 +99,26 @@
 
 /* Session and Agent selections share the same two-column labels. */
 .ws-access, .ws-host { display: grid; gap: 14px; min-width: 0; }
+.ws-access-guide { margin: 0; font-weight: 400; line-height: 1.55; color: var(--muted); }
+#desk-dialog:has(.ws-access) { padding: 0; border-radius: 19px; }
+#desk-form:has(.ws-access) {
+  display: grid; grid-template: auto minmax(0, 1fr) auto auto / minmax(0, 1fr);
+  max-height: min(90dvh, 840px);
+}
+#desk-form:has(.ws-access) .desk-dialog-head {
+  padding: 12px 15px 12px 21px; gap: 10px; border-bottom: 1px solid var(--line);
+}
+#desk-form:has(.ws-access) .desk-dialog-head h2 { font-size: 16px; overflow-wrap: anywhere; }
+#desk-form:has(.ws-access) .desk-dialog-head button { flex: none; }
+#desk-form:has(.ws-access) .desk-field {
+  grid-template-columns: minmax(0, 1fr); margin: 0; padding: 16px 20px;
+  overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+}
+#desk-form:has(.ws-access) .desk-form-error { margin: 0 20px; overflow-wrap: anywhere; }
+#desk-form:has(.ws-access) .desk-form-error:not(:empty) { padding-bottom: 12px; }
+#desk-form:has(.ws-access) > .desk-controls { padding: 12px 18px; border-top: 1px solid var(--line); }
+#desk-form:has(.ws-access) .desk-button { border-radius: 18px; padding: 7px 15px; }
+.ws-permission label:has(input:disabled) { cursor: default; color: var(--muted); }
 .ws-host + .ws-host { border-top: 1px solid var(--line); padding-top: 18px; }
 .ws-section, .ws-apps {
   margin: 0; min-width: 0; padding: 5px 8px 7px;

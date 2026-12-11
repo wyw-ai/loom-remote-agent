@@ -142,7 +142,7 @@ OI 官方 `skills` App 提供下列两个只读 Action。RA 通过原有 Toolset
 默认匹配 11 个同名发布成员。发布者用了别名时，可以在工作区条目里写 `"members":{"view_image":"preview","read_file":"read_file"}`，显式列出本项目要提供的映射。RA 核对选定的 Service、Channel、底层 Action 和 Agent 授权，并在派发时核对固定来源。两个项目复用同一固定执行来源会报告冲突。实际文件根、Shell 的执行权限和项目内 Skills 解析由 OI 配置决定。
 
 1. Agent 配置绑定相应 Toolset 或单项并授予权限，可设置 `default_workspace: {"instance":"office","workspace_ref":"loom-one"}`。
-2. `GET /api/agents/{id}/workspaces` 列出该 Agent 可用的选择。`POST /api/sessions` 的 `workspace` 及 `PATCH /api/sessions/{id}` 的同名字段接受这两个标识。显式传 `null` 清除工作区。可在 WebUI 对话侧栏切换项目，输入框的工具提示通过 `GET /api/agents/{id}/tools?instance=office&workspace_ref=loom-one` 取得所选项目的实际工具名。
+2. `GET /api/agents/{id}/workspaces` 列出该 Agent 可用的选择。`POST /api/sessions` 的 `workspace` 及 `PATCH /api/sessions/{id}` 的同名字段接受这两个标识。显式传 `null` 清除工作区。旧版 WebUI 在对话侧栏切换项目，输入框的工具提示通过 `GET /api/agents/{id}/tools?instance=office&workspace_ref=loom-one` 取得所选项目的实际工具名。新版 WebUI 在聊天输入框下方更改本会话的工作区与服务。
 3. 受理 Run 时固定 Session 的选择。模型请求和上下文预览都带一行受信的 Host 和项目提示。首次常规推理固定本次 Run 的 OI 工具目录，后续推理和重启恢复沿用该映射，搜索和派发继续核对实时授权。其他来源沿用各自的装配规则，例如创造者在 Run 中新安装并获授的 Lua 工具可在下一轮使用。切换 Workspace 从下一次 Run 生效。ToolCall 保存实际使用的成员、来源和回执。
 
 ### 升级时保留的行为

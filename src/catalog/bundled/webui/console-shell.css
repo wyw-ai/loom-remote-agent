@@ -51,9 +51,18 @@
   border: 0; border-radius: 13px; background: transparent; color: var(--ink); text-align: start;
 }
 .agent-heading:has(.agent-row[aria-expanded="false"]) + #session-list { display: none; }
-#sidebar .agent-new-session:hover:enabled { background: white; box-shadow: 0 1px 3px #20231c14; }
-.agent-new-session:disabled { opacity: .45; }
-@media (pointer: coarse) { .agent-new-session { width: 40px; height: 40px; } }
+#sidebar .agent-heading .icon-button:hover:enabled { background: white; box-shadow: 0 1px 3px #20231c14; }
+.agent-heading .icon-button:disabled { opacity: .45; }
+.icon-sliders {
+  background: linear-gradient(currentColor 0 0) center 4px / 14px 1.5px no-repeat,
+              linear-gradient(currentColor 0 0) center 11px / 14px 1.5px no-repeat;
+}
+.icon-sliders::before, .icon-sliders::after {
+  box-sizing: border-box; width: 6px; height: 6px; background: white; border: 1.5px solid currentColor; border-radius: 50%;
+}
+.icon-sliders::before { top: 2px; left: 3px; }
+.icon-sliders::after { top: 9px; right: 3px; }
+@media (pointer: coarse) { .agent-heading .icon-button { width: 40px; height: 40px; } }
 #sidebar:has(#desk-nav[data-connected="false"]) .agent-directory { display: none; }
 .agent-avatar {
   display: inline-block; flex: none; width: 34px; height: 34px; vertical-align: middle;
@@ -74,7 +83,11 @@
 :is(#new-agent-dialog, #new-session-dialog) .dialog-heading { padding: 12px 15px 12px 21px; border-bottom: 1px solid var(--line); }
 #new-agent-title, #new-session-title { margin: 0; font-size: 16px; }
 .session-setup { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; padding: 18px 21px 22px; }
-#new-session-agent { display: flex; align-items: center; gap: 10px; font-weight: 600; overflow-wrap: anywhere; margin-bottom: 6px; }
+.session-agent-row, #new-session-agent { display: flex; align-items: center; gap: 10px; }
+.session-agent-row { flex-wrap: wrap; justify-content: space-between; row-gap: 2px; margin-bottom: 6px; }
+#new-session-agent { font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+#session-agent-access { padding-inline: 6px; margin-inline: -6px; font-weight: 550; }
+#session-scope-note { margin: -5px 0 4px; color: var(--muted); font-size: 13px; line-height: 1.6; }
 .session-setup label { font-size: 13px; font-weight: 550; }
 #new-session-dialog { width: min(470px, calc(100% - 28px)); }
 #new-session-dialog form { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: min(82dvh, 780px); }
@@ -84,6 +97,8 @@
 #new-session-hint.error { color: #af3036; }
 .session-setup .desk-link { justify-self: start; font-size: 13px; }
 .agent-design { padding: 22px 20px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 17px; justify-items: center; }
+#new-agent-access { display: flex; align-items: center; gap: 7px; font-size: 13px; cursor: pointer; }
+#new-agent-access input { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
 #new-agent-preview { width: 96px; height: 96px; }
 #new-agent-name {
   width: 100%; min-width: 0; padding: 11px; font-size: 16px; text-align: center; background: white;
@@ -126,18 +141,9 @@
 #session-list[aria-busy="true"]:empty::after { content: "正在读取会话…"; }
 #session-list[data-state="error"]:empty::after { content: "会话列表读取失败"; }
 .agent-picker { margin: 14px 5px 0; padding: 12px 0 0; border-top: 1px solid var(--line); }
-#workspace-select {
-  position: relative; color: var(--ink); background: white; border-color: var(--line);
-  text-align: left; overflow: hidden; white-space: nowrap;
-}
-#workspace-select::after {
-  content: ""; position: absolute; right: 13px; top: 13px; width: 6px; height: 6px;
-  transform: rotate(45deg); border-right: 1.5px solid var(--muted); border-top: 1.5px solid var(--muted);
-}
-#workspace-select:hover { background: var(--soft); }
 #desk-nav { display: none; }
 .in-desk #desk-nav { display: grid; gap: 23px; }
-.in-desk .agent-directory, .in-desk #workspace-picker, .in-desk #new-agent { display: none; }
+.in-desk .agent-directory, .in-desk #new-agent { display: none; }
 .in-desk .side-actions { grid-template-columns: minmax(0, 1fr); }
 .console-nav-group { display: grid; gap: 2px; }
 .desk-nav-item { min-height: 37px; gap: 11px; padding-inline: 10px; font-size: 13px; }

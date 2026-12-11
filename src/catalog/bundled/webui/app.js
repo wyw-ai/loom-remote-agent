@@ -363,6 +363,16 @@
     }
   }
 
+  async function configureAgentAccess(agentId) {
+    const who = account, version = navigationVersion;
+    const current = () => account === who && navigationVersion === version && !document.querySelector('dialog[open]');
+    try {
+      await desk.configureAgentAccess(agentId, {canOpen:current});
+    } catch (e) {
+      if (current()) setStatus('无法读取 Agent 的工作区与服务。' + e.message, 'error');
+    }
+  }
+
   function renderAgents() {
     account.chatAgents = account.agents.filter(a => a.owner === account.identity.owner);
     agentList.replaceChildren(...account.chatAgents.map(agent => {
@@ -386,6 +396,20 @@
         }
         showChat({agentId: agent.id, keepDrawer: true});
       });
+      const access = element('button', 'icon-button agent-access');
+      access.type = 'button';
+      access.title = '设置 ' + (agent.name || agent.id) + ' 的工作区与服务';
+      access.setAttribute('aria-label', access.title);
+      access.setAttribute('aria-haspopup', 'dialog');
+      access.setAttribute('aria-controls', 'desk-dialog');
+      const sliders = element('span', 'icon icon-sliders');
+      sliders.setAttribute('aria-hidden', 'true');
+      access.append(sliders);
+      access.addEventListener('click', async () => {
+        access.disabled = true;
+        try { await configureAgentAccess(agent.id); }
+        finally { access.disabled = false; }
+      });
       const add = element('button', 'icon-button agent-new-session');
       add.type = 'button';
       add.dataset.agentId = agent.id;
@@ -401,7 +425,7 @@
         try { await newChat(agent.id); }
         finally { add.disabled = false; }
       });
-      heading.append(button, add);
+      heading.append(button, access, add);
       entry.append(heading);
       return entry;
     }));
@@ -512,17 +536,42 @@
 
   function renderProjectPicker(w) {
     const selected = selectedResources(w);
-    const projects = w.projects || [];
-    const names = selected.workspaces.map(p => {
-      const row = projects.find(r => resources.projectKey(r) === resources.projectKey(p));
-      return row ? resources.projectLabel(row) : p.workspace_ref + (w.projects ? '（未列出）' : '');
-    });
-    const services = selected.services.length;
-    const summary = [names.length === 1 ? names[0] : names.length ? names.length + ' 个工作区' : '',
-      services ? services + ' 个服务' : ''].filter(Boolean).join(' · ');
+    const projects = new Map((w.projects || []).map(p => [resources.projectKey(p), p]));
+    const services = new Map((w.services || []).map(s => [s.id, s]));
+    const names = selected.workspaces.map(p => projects.get(resources.projectKey(p)))
+      .filter(Boolean).map(resources.projectLabel);
+    const serviceNames = selected.services.map(id => services.get(id)).filter(Boolean)
+      .map(s => s.name || s.service || s.id);
+    const missing = selected.workspaces.length + selected.services.length - names.length - serviceNames.length;
+    const scope = thread?.active ? '下次运行' : thread ? '本会话' : '新会话';
+    const configured = selected.workspaces.length || selected.services.length;
+    const summary = [];
+    if (names.length) summary.push('工作区 ' + names.join('、'));
+    if (serviceNames.length) summary.push('服务 ' + serviceNames.join('、'));
+    if (missing) summary.push(missing + ' 项不可用');
     el('workspace-picker').hidden = false;
-    projectPicker.textContent = summary || '选择工作区与服务';
-    projectPicker.title = [...names, ...selected.services].join('、') || projectPicker.textContent;
+    let caption = scope + '未选工作区或服务';
+    if (configured) caption = names.length || serviceNames.length ? scope + '可用' : scope;
+    if (!w.projects) caption = w.catalogFailed ? '工作区与服务加载失败' : '正在读取工作区与服务…';
+    el('workspace-scope').textContent = caption;
+    el('workspace-projects').hidden = !names.length;
+    el('workspace-names').replaceChildren(names[0] || '');
+    if (names.length > 1) el('workspace-names').append(element('span', 'second-project', '、' + names[1]));
+    el('workspace-extra').hidden = names.length < 2;
+    if (names.length > 1) {
+      el('workspace-extra').replaceChildren(
+        element('span', 'compact-count', '+' + (names.length - 1)),
+        element('span', 'wide-count', names.length > 2 ? '+' + (names.length - 2) : ''));
+    }
+    el('workspace-services').hidden = !serviceNames.length;
+    el('workspace-service-count').textContent = serviceNames.length + ' 个服务';
+    el('workspace-warning').hidden = !w.projects || !missing;
+    el('workspace-warning').textContent = missing + ' 项不可用';
+    const action = w.projects ? (configured ? '更改' : '选择') : (w.catalogFailed ? '重试' : '');
+    el('workspace-action').textContent = action;
+    projectPicker.title = w.projects ? summary.join(' · ') : '';
+    projectPicker.setAttribute('aria-label', w.projects ?
+      [action + scope + '的工作区与服务', projectPicker.title].filter(Boolean).join('，') : caption + action);
   }
 
   async function loadProjects(w) {
@@ -534,6 +583,8 @@
       renderProjectPicker(w);
     } catch (e) {
       if (workspace === w && w.projectRequest === current) {
+        w.catalogFailed = true;
+        renderProjectPicker(w);
         setStatus('无法读取工作区与服务。' + e.message, 'error');
       }
     }
@@ -542,7 +593,6 @@
   projectPicker.addEventListener('click', async () => {
     const w = workspace, t = thread;
     if (!w || projectPicker.disabled || sessionDialog.open) return;
-    drawer(false);
     const selection = await chooseProject(w.agent, false, true);
     if (!selection || workspace !== w || thread !== t) return;
     if (!t) {
@@ -752,6 +802,7 @@
     agentForm.dataset.agentId = editing?.id || 'assistant-' + uid().slice(0, 12);
     agentForm.dataset.revision = editing?.revision || '';
     el('new-agent-title').textContent = editing ? '更换头像' : '新建 Agent';
+    el('new-agent-access').hidden = !!editing;
     agentNameInput.hidden = !!editing;
     agentNameInput.required = !editing;
     avatarOptions(editing ? portraitFor(editing) : 'original');
@@ -776,6 +827,7 @@
     const name = agentNameInput.value.trim();
     const editing = agentNameInput.hidden;
     if (!identity || identity.creating || (!editing && !name)) return;
+    const configureAccess = !editing && agentForm.elements.configureAccess.checked;
     const id = agentForm.dataset.agentId;
     const avatar = {preset:agentForm.elements.portrait.value};
     identity.creating = true;
@@ -812,6 +864,8 @@
       renderAgents();
       await showChat({agentId: agent.id});
       agentList.querySelector('.agent-row[aria-current]')?.scrollIntoView({block:'nearest'});
+      if (configureAccess && identity === account && workspace?.agent.id === agent.id)
+        await configureAgentAccess(agent.id);
     } catch (e) {
       if (identity === account) {
         el('new-agent-error').textContent = (editing ? '更换头像失败。' : '创建 Agent 失败。') + e.message;
@@ -978,12 +1032,13 @@
     const draft = !thread && source?.agent.id === agent.id ? source.draftResources : undefined;
     const hint = el('new-session-hint'), create = el('new-session-create');
     const retry = el('new-session-retry'), manage = el('new-session-manage');
+    const access = el('session-agent-access');
     const controller = new AbortController();
     const {signal} = controller;
     const current = () => !signal.aborted && identity === account &&
       (!editing || (originalThread === thread && source === workspace)) &&
       (!sendFirstMessage || (source === workspace && !thread && el('desk-panel').hidden));
-    let catalog, selected, preferred, poll, target, previous;
+    let catalog, selected, preferred, poll, previous, catalogVersion = 0;
     const render = () => {
       resources.choices(sessionProject, catalog, selected, preferred, (next, missing) => {
         selected = next;
@@ -999,12 +1054,19 @@
         hint.textContent = invalid ? '有已选项目不可用，请移除或重新选择。' :
           stale ? '有不可用的项目，可先保留。其他项目仍可正常使用。' :
           catalog.projects.length || catalog.services.length ?
-            (editing ? '修改将在下一次运行生效。' : '可多选，留空也可以对话。之后可在侧栏调整。') :
+            (previous ? '仅影响本会话，从下一次运行生效。' : '可多选，也可留空。之后可在输入框下方更改。') :
             '暂无可用工作区或服务，可以直接对话。新项目上线后会自动同步。';
       });
     };
     async function load() {
+      const version = ++catalogVersion;
+      // Follow changed Agent defaults only while the new Session is untouched.
+      // Existing Sessions and explicit draft selections keep their own choices.
+      const followDefaults = !draft && !(editing && originalThread) && (!selected || resources.equal(selected, preferred));
+      const keep = !followDefaults && selected;
+      catalog = undefined;
       create.disabled = true;
+      access.disabled = true;
       manage.hidden = retry.hidden = true;
       sessionProject.replaceChildren();
       hint.classList.remove('error');
@@ -1013,25 +1075,42 @@
         const [fresh, options] = await Promise.all([
           request(identity, 'agents/' + pathId(agent.id), {signal}), readCatalog(identity, agent, signal),
         ]);
-        if (!current()) return;
-        target = fresh;
+        if (!current() || version !== catalogVersion) return;
         catalog = options;
-        preferred = resources.defaults(target, catalog.services, catalog.projects);
+        preferred = resources.defaults(fresh, catalog.services, catalog.projects);
         previous = editing && originalThread ? resources.selected(originalThread.session, catalog.services, catalog.projects) : undefined;
-        selected = previous || draft || preferred;
+        selected = keep || previous || draft || preferred;
         render();
       } catch (e) {
         if (!current()) return;
         hint.classList.add('error');
         hint.textContent = '读取失败，请重试。' + e.message;
         retry.hidden = false;
+      } finally {
+        if (current() && version === catalogVersion) access.disabled = false;
+      }
+    }
+    async function editAgentAccess() {
+      access.disabled = true;
+      try {
+        await desk.configureAgentAccess(agent.id, {
+          signal, canOpen: () => current() && sessionDialog.open,
+          onSaved: () => current() && sessionDialog.open && load(),
+        });
+      } catch (e) {
+        if (!current()) return;
+        hint.classList.add('error');
+        hint.textContent = '无法读取 Agent 的工作区与服务。' + e.message;
+      } finally {
+        if (current()) access.disabled = false;
       }
     }
     async function refreshChoices() {
       try {
         if (!catalog || document.hidden) return;
+        const version = catalogVersion;
         const options = await readCatalog(identity, agent, signal);
-        if (!current() || !sessionDialog.open || JSON.stringify(options) === JSON.stringify(catalog)) return;
+        if (!current() || !sessionDialog.open || version !== catalogVersion || JSON.stringify(options) === JSON.stringify(catalog)) return;
         catalog = options;
         render();
       } catch {
@@ -1049,11 +1128,13 @@
         if (!current()) return;
         if (!catalog?.projects.length && !catalog?.services.length && !create.disabled) return selected;
       }
-      el('new-session-title').textContent = editing ? '工作区与服务' : '新建会话';
+      el('new-session-title').textContent = editing ?
+        (originalThread ? '本会话的工作区与服务' : '新会话的工作区与服务') : '新建会话';
       el('new-session-agent').replaceChildren(agentAvatar(agent), agent.name || agent.id);
       create.textContent = editing ? '保存' : !sendFirstMessage ? '创建' : prompt.value.trim() ? '创建并发送' : '创建并运行';
       sessionDialog.returnValue = '';
       retry.addEventListener('click', load, {signal});
+      access.addEventListener('click', editAgentAccess, {signal});
       const closed = new Promise(resolve => sessionDialog.addEventListener('close', resolve, {once:true}));
       if (!sendFirstMessage) load();
       sessionDialog.showModal();
@@ -1061,14 +1142,14 @@
       await closed;
       if (!current()) return;
       if (sessionDialog.returnValue === 'manage' && !manage.hidden) desk.open('workspaces', undefined, {root:true});
-      if (sessionDialog.returnValue === 'create' && !create.disabled) {
-        if (workspace === source && source?.agent.id === agent.id) {
-          source.projectRequest++;
-          Object.assign(source, catalog);
-          renderProjectPicker(source);
-        }
-        return selected;
+      // Refresh the visible names and availability even if the user cancelled.
+      // Never apply unsaved checkbox changes to the conversation.
+      if (catalog && workspace === source && source?.agent.id === agent.id) {
+        source.projectRequest++;
+        Object.assign(source, catalog);
+        renderProjectPicker(source);
       }
+      if (sessionDialog.returnValue === 'create' && !create.disabled) return selected;
     } finally {
       clearTimeout(poll);
       controller.abort();
@@ -1541,7 +1622,9 @@
       const active = runs.filter(r => !terminal.has(r.status)).at(-1);
       const calls = active ? await request(identity, 'runs/' + pathId(active.id) + '/tool-calls', options) : [];
       if (thread !== t || writes !== t.writes) return;
+      const activityChanged = !!t.active !== !!active;
       t.active = active;
+      if (activityChanged) renderProjectPicker(workspace);
       t.question = calls.find(c => c.tool_id === 'ask_user' && c.status === 'awaiting_input');
       watchRun(t, active);
       updateActivity(t, calls);

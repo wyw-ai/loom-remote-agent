@@ -627,7 +627,9 @@ window.createLoomDesk = function createLoomDesk(client) {
       controls(
         client.canChat(id) && button('与 Agent 对话', () => client.chat(id), 'desk-button primary'),
         button('编辑 Agent', () => editAgent(a)),
-        button('工作区与服务', () => workspaceViews.access(a)),
+        button('工作区与服务', () => workspaceViews.access(id, {
+          signal: reader.signal, onSaved: () => open('agents', id, {replace:true}),
+        })),
         button('绑定工具', () => bind(a)),
         creatorAction('请和我一起检查 Agent ' + id + ' 的用途与工具配置，先给出改进建议。'),
       ),
@@ -2095,5 +2097,5 @@ window.createLoomDesk = function createLoomDesk(client) {
     reply: async (id) => [data('回复与交付状态', await activeRead('replies/' + eid(id)), true)],
   };
   connect(null);
-  return { reset, connect, open, close, imageBlock };
+  return { reset, connect, open, close, imageBlock, configureAgentAccess: workspaceViews.access };
 };

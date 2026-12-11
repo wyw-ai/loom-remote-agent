@@ -799,6 +799,7 @@ async function sidebarCreation(p) {
   assert.equal(await dialog.locator('input[type=radio][name=portrait]').count(), 13);
   assert.ok(await portrait('original').isChecked());
   await portrait('studio-1').check();
+  await dialog.getByLabel('创建后设置工作区与服务').check();
   await capture(p, 'new-agent');
   const created = p.waitForResponse(r => r.request().method() === 'POST' && r.url() === base + '/api/agents');
   await p.locator('#new-agent-submit').click();
@@ -809,6 +810,13 @@ async function sidebarCreation(p) {
   await p.waitForURL(url => new URLSearchParams(url.hash.slice(1)).get('agent') === agent.id);
   assert.equal(agent.name, '发布记录助手');
   assert.deepEqual(agent.webui.avatar, {preset:'studio-1'});
+  const agentScope = p.locator('#desk-dialog');
+  await agentScope.getByRole('heading',{name:'工作区与服务 · 发布记录助手'}).waitFor();
+  await agentScope.getByLabel('允许使用的工作区').selectOption('none');
+  await agentScope.getByRole('button',{name:'保存',exact:true}).click();
+  await agentScope.waitFor({state:'hidden'});
+  assert.equal((await read('agents/' + agent.id)).workspace_policy,'none');
+  assert.equal((await read('sessions?agent_id=' + agent.id)).length,0);
   assert.equal((await read('agents')).length, before.length + 1);
   assert.equal(await agentRow(p, agent.id).getAttribute('aria-current'), 'true');
   assert.equal(await prompt.inputValue(), '');
@@ -826,6 +834,7 @@ async function sidebarCreation(p) {
   const unsent = '换头像时保留这条草稿';
   await prompt.fill(unsent);
   await editAvatar.click();
+  assert.ok(await p.locator('#new-agent-access').isHidden());
   assert.ok(await portrait('studio-1').isChecked());
   await portrait('seasons-2').check();
   await p.locator('#new-agent-cancel').click();
@@ -889,6 +898,13 @@ async function inaccessibleLinks(p) {
     assert.ok(await p.locator('#desk-nav').isHidden());
     await agentRow(p, 'desktop').waitFor();
     assert.equal(await p.locator('#desk-nav [data-section=plugins]').count(), 0);
+    const ownScope = p.locator('#desk-dialog');
+    await p.locator('.agent-heading:has(.agent-row[data-agent-id="desktop"]) .agent-access').click();
+    await ownScope.getByText(/可用范围由管理员设置/).waitFor();
+    assert.ok(await ownScope.getByLabel('允许使用的工作区').isDisabled());
+    assert.equal(await ownScope.locator('.ws-permission').getByLabel('允许').filter({visible:true}).evaluateAll(
+      boxes => boxes.every(box => box.disabled)), true);
+    await ownScope.getByRole('button',{name:'取消',exact:true}).click();
     await pluginSuggestion(p);
     console.log('PASS Lua plugin Toolset exposes a plain-text draft only to the authorized Agent and expires on disable');
     await login(p, 'admin-token');

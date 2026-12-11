@@ -40,10 +40,6 @@
           <div id="session-list-parking" hidden><ul id="session-list" aria-label="会话列表"></ul></div>
         </nav>
         <section id="oi-local-offer" class="agent-picker" aria-label="本机 Loom OI" aria-live="polite" hidden></section>
-        <div class="agent-picker" id="workspace-picker" hidden>
-          <div class="section-label">工作区与服务</div>
-          <button id="workspace-select" type="button" aria-haspopup="dialog" aria-controls="new-session-dialog">选择工作区与服务</button>
-        </div>
       </div>
       <div class="sidebar-footer">
         <button id="settings-button" class="icon-button" aria-label="打开管理页" title="管理" type="button">
@@ -113,6 +109,23 @@
             </button>
           </div>
         </form>
+        <div id="workspace-picker" hidden>
+          <button id="workspace-select" type="button" aria-haspopup="dialog" aria-controls="new-session-dialog">
+            <span id="workspace-scope"></span>
+            <span class="resource-item" id="workspace-projects" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h5l2.5 3H19a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 3h18"/></svg>
+              <span class="resource-label">工作区</span>
+              <span id="workspace-names"></span>
+              <span id="workspace-extra" hidden></span>
+            </span>
+            <span class="resource-item" id="workspace-services" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0V8Zm7 10v3"/></svg>
+              <span id="workspace-service-count"></span>
+            </span>
+            <span id="workspace-warning" hidden></span>
+            <span class="resource-change"><span id="workspace-action">更改</span></span>
+          </button>
+        </div>
         <div id="capability-prompts" aria-label="对话建议" hidden></div>
         <details id="session-usage" hidden>
           <summary aria-label="会话用量与压缩详情">
@@ -140,7 +153,11 @@
         <button id="new-session-close" class="icon-button" type="button" aria-label="关闭"><span class="icon icon-close" aria-hidden="true"></span></button>
       </div>
       <div class="session-setup">
-        <div id="new-session-agent"></div>
+        <div class="session-agent-row">
+          <div id="new-session-agent"></div>
+          <button id="session-agent-access" type="button" class="desk-link" aria-haspopup="dialog" aria-controls="desk-dialog">设置 Agent 范围与默认项</button>
+        </div>
+        <p id="session-scope-note">从这个 Agent 允许的工作区和服务中，选择本会话要使用的项目。</p>
         <div id="new-session-workspace" aria-describedby="new-session-hint"></div>
         <div id="new-session-hint" role="status"></div>
         <button id="new-session-retry" type="button" class="desk-link" hidden>重新加载</button>
@@ -162,6 +179,7 @@
         <span id="new-agent-preview" class="agent-avatar" aria-hidden="true"></span>
         <input id="new-agent-name" name="name" type="text" aria-label="Agent 名称" placeholder="给你的 Agent 起个名字" autocomplete="off" required autofocus>
         <div id="agent-portraits" role="radiogroup" aria-label="选择头像"></div>
+        <label id="new-agent-access"><input type="checkbox" name="configureAccess">创建后设置工作区与服务</label>
         <p id="new-agent-error" role="alert" hidden></p>
       </div>
       <div class="dialog-actions">

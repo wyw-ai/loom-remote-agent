@@ -85,7 +85,7 @@ window.LoomWorkspaces = (() => {
       change({workspaces:[...projects.values()], services:[...services]}, missing);
     };
     const projectBox = section('工作区');
-    const serviceBox = section('普通 Service');
+    const serviceBox = section('其他服务');
     const managers = section('工作区管理权限');
     managers.append(node('p', 'ws-explain', '仅在需要用 Agent 创建、修改或停用工作区时勾选。'));
     for (const [k, project] of selectedProjects) {
@@ -140,6 +140,9 @@ window.LoomWorkspaces = (() => {
   // whole OI Services, preserving unrelated tool, plugin and member grants.
   function accessControl(agent, projects, catalog, granted, admin) {
     const root = node('div', 'ws-access');
+    root.append(node('p', 'ws-access-guide', admin ?
+      '「允许」决定这个 Agent 的所有会话能选哪些工作区和服务。「默认」只在新建会话时预选。' :
+      '可用范围由管理员设置。你可以在允许范围内选择新会话的默认项。'));
     const policy = node('select');
     policy.name = 'workspace_policy';
     policy.setAttribute('aria-label', '允许使用的工作区');
@@ -157,6 +160,7 @@ window.LoomWorkspaces = (() => {
     for (const p of [...permitted, ...preferred.workspaces])
       if (!rows.has(projectKey(p))) rows.set(projectKey(p), p);
     workspaceBox.append(policy);
+    if (!rows.size) workspaceBox.append(node('p', 'ws-explain', '暂无可用工作区。'));
     root.append(workspaceBox);
     function checkbox(text, checked) {
       const wrap = node('label');
@@ -168,6 +172,8 @@ window.LoomWorkspaces = (() => {
     }
     function permission(box, label, note, enabled, preferred, available, mayDefault = true) {
       const row = node('div', 'ws-permission');
+      row.setAttribute('role', 'group');
+      row.setAttribute('aria-label', label);
       const copy = node('div');
       copy.append(node('strong', '', label), node('small', '', available ? note : note + ' · 未列出'));
       const allow = checkbox('允许', enabled), preset = checkbox('默认', preferred);
@@ -203,7 +209,7 @@ window.LoomWorkspaces = (() => {
     standard.wrap.className = 'ws-mode';
     workspaceBox.append(standard.wrap);
     const byId = new Map(granted.map(s => [s.id,s]));
-    const ordinary = section('普通 Service');
+    const ordinary = section('普通服务');
     const managers = section('工作区管理权限');
     managers.append(node('p', 'ws-explain', '单独授权后，仍需在具体会话中勾选。'));
     const hostGrants = {...agent.grants?.service_hosts};
@@ -264,15 +270,21 @@ window.LoomWorkspaces = (() => {
       const manager = s.kind === 'manager';
       const bound = (agent.tools || []).some(b => b?.toolset === s.id) && agent.grants?.toolsets?.includes(s.id);
       const wasAllowed = byId.has(s.id) || !!bound;
-      const row = permission(manager ? managers : ordinary, serviceLabel(s), serviceNote(s), wasAllowed,
+      const partial = !bound && byId.has(s.id);
+      const individual = (agent.tools || []).some(b => s.members?.includes(b?.tool || b));
+      const note = partial ? '部分工具已单独授权，请在 Agent 的「绑定工具」中调整' :
+        individual ? '另有单独绑定的工具，取消整组授权后可能仍可用' : '';
+      const row = permission(manager ? managers : ordinary, serviceLabel(s), [serviceNote(s), note].filter(Boolean).join(' · '), wasAllowed,
         !manager && preferred.services.includes(s.id), s.ready !== false, !manager);
       // Whole-service access must not be inferred from a single-member grant.
-      if (!bound && byId.has(s.id)) row.allow.disabled = true;
+      if (partial) row.allow.disabled = true;
       if (!manager) hostFilter(s, row);
       return {id:s.id, wasAllowed, manager, ...row};
     });
-    for (const box of [ordinary, managers]) if (box.querySelector('input')) root.append(box);
-    root.append(node('p', 'ws-explain', '默认项会预选到新会话，已有会话保留各自的选择。撤权会立即限制后续调用。'));
+    if (!ordinary.querySelector('input')) ordinary.append(node('p', 'ws-explain', '暂无可用的普通服务。'));
+    root.append(ordinary);
+    if (managers.querySelector('input')) root.append(managers);
+    root.append(node('p', 'ws-explain', '已有会话保留各自的选择。撤销授权后，后续调用会立即受限。'));
     return {element:root, read() {
       const patch = {
         default_workspaces:projectRows.filter(r => r.preset.checked).map(r => projectRef(r.p)),
@@ -301,21 +313,23 @@ window.LoomWorkspaces = (() => {
 
   function attachDesk({client, activeRead, open, button, edit, field, group, link, controls, data, getActor, requestFor, rev}) {
     const eid = encodeURIComponent;
-    async function access(agent) {
-      const actor = getActor(), path = 'agents/' + eid(agent.id);
-      const [projects, sets, services] = await Promise.all([
-        activeRead(path + '/workspaces' + (actor.admin ? '?all=true' : '')),
-        actor.admin ? activeRead('catalog/toolsets') : [],
-        activeRead(path + '/oi-services'),
+    async function access(id, {signal, canOpen, onSaved} = {}) {
+      const actor = getActor(), path = 'agents/' + eid(id);
+      const read = url => client.request(url, {signal});
+      const [agent, projects, sets, services] = await Promise.all([
+        read(path),
+        read(path + '/workspaces' + (actor.admin ? '?all=true' : '')),
+        actor.admin ? read('catalog/toolsets') : [],
+        read(path + '/oi-services'),
       ]);
-      if (actor !== getActor()) return;
+      if (actor !== getActor() || signal?.aborted || (canOpen && !canOpen())) return;
       const control = accessControl(agent, projects, sets, services, actor.admin);
-      edit('工作区与服务 · ' + (agent.name || agent.id), [field('access', '可用范围与默认项', control, 'custom')],
+      edit('工作区与服务 · ' + (agent.name || agent.id), [field('access', 'Agent 可用范围与新会话默认项', control, 'custom')],
         async values => {
           await requestFor(actor, path, 'PATCH', {...rev(agent), ...values.access});
           if (getActor() !== actor) return;
           await client.reloadAgents();
-          await open('agents', agent.id, {replace:true});
+          if (getActor() === actor && !signal?.aborted) await onSaved?.();
         });
     }
 

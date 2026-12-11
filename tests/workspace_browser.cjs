@@ -74,7 +74,12 @@ async function serve(route) {
     }
     return respond(settings);
   }
-  if (dest === 'agents/desktop/workspaces') return respond(catalog().filter(p => p.admitted));
+  if (dest === 'agents/desktop/workspaces') {
+    const all = new URL(request.url()).searchParams.get('all') === 'true';
+    return respond(catalog().filter(p => p.admitted && (all || !agent.workspace_policy ||
+      agent.workspace_policy === 'all' || (agent.workspace_policy === 'selected' &&
+        agent.allowed_workspaces.some(w => w.instance === p.instance && w.workspace_ref === p.workspace_ref)))));
+  }
   if (dest === 'agents/desktop/oi-services') return respond(services.filter(s => agent.grants.toolsets.includes(s.id)));
   if (dest === 'agents/desktop/tools/preview') {lastPreview = body;return respond([]);}
   if (dest === 'catalog/toolsets') return respond(services);
@@ -100,7 +105,7 @@ async function test(p) {
   const card = p.locator('[data-workspace=beta]');
   const capture = async name => {
     if (process.env.LOOM_WORKBENCH_SCREENSHOTS)
-      await p.screenshot({path:path.join(process.env.LOOM_WORKBENCH_SCREENSHOTS,name + '.png')});
+      await p.screenshot({animations:'disabled',path:path.join(process.env.LOOM_WORKBENCH_SCREENSHOTS,name + '.png')});
   };
   await p.route('**/*',serve);
   await p.goto(base + '/webui/#view=workspaces');
@@ -190,6 +195,12 @@ async function test(p) {
   assert.deepEqual(agent.grants.toolsets,['other','office.docs','office.search','office.manager']);
 
   await button('与 Agent 对话').click();
+  const picker = p.locator('.composer-area #workspace-select');
+  assert.equal(await p.locator('#sidebar #workspace-picker').count(),0);
+  await picker.filter({hasText:'新会话可用'}).waitFor();
+  await picker.filter({hasText:'mac / Loom One'}).waitFor();
+  assert.match(await picker.innerText(), /2 个服务/);
+  await capture('draft-picker');
   await p.locator('.agent-new-session').click();
   const choices = p.locator('#new-session-dialog');
   await p.locator('#new-session-create:enabled').waitFor();
@@ -209,11 +220,28 @@ async function test(p) {
   await p.locator('#prompt:enabled').waitFor();
   assert.deepEqual(session.workspaces,agent.allowed_workspaces);
   assert.deepEqual(session.services,['office.docs','office.search','office.manager']);
+  await picker.filter({hasText:'本会话可用'}).waitFor();
+  assert.equal(await picker.locator('#workspace-names').innerText(),'mac / Loom One');
+  assert.equal(await picker.locator('#workspace-extra').innerText(),'+1');
+  assert.match(await picker.getAttribute('aria-label'),/mac \/ Loom One、mac \/ Loom OI/);
+  assert.equal(await picker.locator('#workspace-service-count').innerText(),'3 个服务');
+  for (const width of [320,390,1280]) {
+    await p.setViewportSize({width,height:800});
+    const input = await p.locator('#composer').boundingBox(), box = await picker.boundingBox();
+    assert.ok(box.y >= input.y + input.height && box.x >= 0 && box.x + box.width <= width);
+    assert.ok(await picker.evaluate(b => b.scrollWidth <= b.clientWidth));
+    if (width === 1280) {
+      assert.equal(await picker.locator('#workspace-names').innerText(),'mac / Loom One、mac / Loom OI');
+      assert.ok(await picker.locator('#workspace-extra').isHidden());
+    }
+    await capture('chat-picker-' + width);
+  }
+  await p.setViewportSize({width:390,height:800});
   // A temporarily offline, already selected workspace doesn't prevent the
   // user from revoking management independently of the workspace selection.
   projects[1].status = 'stopped';
-  await p.locator('#sidebar-toggle').click();
-  await p.locator('#workspace-select').click();
+  await picker.click();
+  await choices.getByRole('heading',{name:'本会话的工作区与服务'}).waitFor();
   await choices.locator('.ws-unavailable input:checked').waitFor();
   await choices.getByLabel(/manager/).uncheck();
   const changed = p.waitForResponse(r => r.url().endsWith('/sessions/' + session.id) && r.request().method() === 'PATCH');
@@ -221,9 +249,9 @@ async function test(p) {
   await changed;
   assert.deepEqual(requests.find(r => r.action === 'patch_session').body,{services:agent.default_services});
   assert.deepEqual(session.workspaces,agent.allowed_workspaces);
+  await picker.filter({hasText:'1 项不可用'}).waitFor();
   projects[1].status = 'ready';
-  await p.locator('#sidebar-toggle').click();
-  await p.locator('#workspace-select').click();
+  await picker.click();
   await choices.getByLabel(/Loom One/).uncheck();
   await choices.getByLabel(/Loom OI/).uncheck();
   const preview = p.waitForResponse(r => r.url().endsWith('/tools/preview') && r.request().postDataJSON().session_id === session.id);
@@ -233,6 +261,97 @@ async function test(p) {
   assert.deepEqual(session.workspaces,[]);
   assert.deepEqual(session.services,agent.default_services);
   assert.deepEqual(lastPreview,{session_id:session.id});
+  assert.ok(await picker.locator('#workspace-projects').isHidden());
+  await picker.filter({hasText:'2 个服务'}).waitFor();
+  await picker.click();
+  await button('全部清空',choices).click();
+  await button('保存',choices).click();
+  await picker.filter({hasText:'本会话未选工作区或服务'}).waitFor();
+  assert.deepEqual(session.services,[]);
+  assert.deepEqual(agent.default_services,['office.docs','office.search']);
+  await picker.click();
+  await button('恢复 Agent 默认',choices).click();
+  await button('取消',choices).click();
+  assert.deepEqual(session.workspaces,[]);
+  assert.deepEqual(session.services,[]);
+  await capture('empty-picker');
+
+  // A new conversation starts with the Agent presets. Switching back to
+  // the cleared conversation must restore its own selection.
+  const cleared = session.id;
+  await p.setViewportSize({width:1280,height:800});
+  await p.locator('.agent-new-session').click();
+  await button('创建',choices).click();
+  await picker.filter({hasText:'mac / Loom One'}).waitFor();
+  assert.notEqual(session.id,cleared);
+  assert.deepEqual(session.workspaces,agent.default_workspaces);
+  await p.locator('#session-list .session-button').last().click();
+  await p.waitForURL(url => url.hash.includes(cleared));
+  await picker.filter({hasText:'本会话未选工作区或服务'}).waitFor();
+
+  // Change the Agent's scope in place, without switching the active Session.
+  await p.setViewportSize({width:1280,height:940});
+  const draft = '本会话的草稿';
+  await p.locator('#prompt').fill(draft);
+  const patchCount = () => requests.filter(r => r.action === 'patch_session').length;
+  const sessionWrites = patchCount();
+  await button('设置 工作助手 的工作区与服务').click();
+  await permission('mac / Loom OI').getByLabel('允许').uncheck();
+  await permission('search').getByLabel('允许').uncheck();
+  assert.ok(await permission('search').getByLabel('默认').isDisabled());
+  await dialog.locator('.ws-access-guide').scrollIntoViewIfNeeded();
+  await capture('agent-scope');
+  await button('保存', dialog).click();
+  await dialog.waitFor({state:'hidden'});
+  assert.deepEqual(agent.default_workspaces,[ref('alpha')]);
+  assert.deepEqual(agent.allowed_workspaces,[ref('alpha')]);
+  assert.deepEqual(agent.default_services,['office.docs']);
+  assert.deepEqual(agent.grants.toolsets,['other','office.docs','office.manager']);
+  assert.ok(p.url().includes(cleared));
+  assert.equal(await p.locator('#prompt').inputValue(),draft);
+  await picker.filter({hasText:'本会话未选工作区或服务'}).waitFor();
+  await p.locator('.agent-new-session').click();
+  await p.locator('#new-session-create:enabled').waitFor();
+  assert.equal(await choices.getByLabel(/Loom OI|search/).count(),0);
+  assert.equal(await choices.locator('input:checked').count(),2);
+  await capture('agent-defaults');
+  await p.locator('#session-agent-access').click();
+  await permission('mac / Loom OI').getByLabel('允许').check();
+  await permission('mac / Loom One').getByLabel('默认').uncheck();
+  await permission('search').getByLabel('允许').check();
+  await permission('search').getByLabel('默认').check();
+  await button('保存',dialog).click();
+  await dialog.waitFor({state:'hidden'});
+  assert.equal(await choices.locator('input:checked').count(),2);
+  assert.ok(!await choices.getByLabel(/Loom One/).isChecked());
+  assert.ok(!await choices.getByLabel(/Loom OI/).isChecked());
+  assert.ok(await choices.getByLabel(/search/).isChecked());
+  assert.ok(await choices.getByLabel(/docs/).isChecked());
+  await choices.getByLabel(/Loom OI/).check();
+  await p.locator('#session-agent-access').click();
+  await permission('docs').getByLabel('默认').uncheck();
+  await button('保存',dialog).click();
+  await dialog.waitFor({state:'hidden'});
+  assert.ok(await choices.getByLabel(/Loom OI/).isChecked());
+  assert.ok(await choices.getByLabel(/docs/).isChecked());
+  await button('恢复 Agent 默认',choices).click();
+  assert.deepEqual(agent.default_services,['office.search']);
+  assert.equal(await choices.locator('input:checked').count(),1);
+  await button('取消',choices).click();
+  await p.setViewportSize({width:390,height:800});
+  await picker.click();
+  await p.locator('#session-agent-access').click();
+  await dialog.waitFor();
+  assert.ok(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth));
+  await capture('agent-scope-mobile');
+  await p.keyboard.press('Escape');
+  await dialog.waitFor({state:'hidden'});
+  assert.ok(await choices.isVisible());
+  assert.equal(await choices.locator('input:checked').count(),0);
+  await button('取消',choices).click();
+  assert.equal(patchCount(),sessionWrites);
+  assert.equal(await p.locator('#prompt').inputValue(), draft);
+  await p.setViewportSize({width:1280,height:800});
 
   await p.goto(base + '/webui/#view=workspaces');
   await button('删除', card).click();

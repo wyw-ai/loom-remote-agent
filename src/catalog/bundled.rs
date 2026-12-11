@@ -3,7 +3,7 @@ use rusqlite::TransactionBehavior;
 
 const WEBUI_MANIFEST: &str = include_str!("bundled/webui/plugin.yaml");
 const WEBUI_ENTRYPOINT: &str = include_str!("bundled/webui/plugin.lua");
-const WEBUI_VERSION: &str = "1.9.0";
+const WEBUI_VERSION: &str = "1.9.1";
 const WEBUI_1_2_ASSETS: &[&str] = &[
     "index.html",
     "app.css",
@@ -15,6 +15,24 @@ const WEBUI_1_2_ASSETS: &[&str] = &[
     "desk-workspace.css",
 ];
 const WEBUI_1_7_ADDITIONS: &[&str] = &[
+    "usage.js",
+    "console-shell.css",
+    "avatar-original.webp",
+    "avatar-moods.webp",
+    "avatar-studio.webp",
+    "avatar-seasons.webp",
+];
+// Historical manifests are compared in declaration order, not embed order.
+const WEBUI_1_9_ASSETS: &[&str] = &[
+    "index.html",
+    "app.css",
+    "app.js",
+    "workspaces.js",
+    "desk.js",
+    "shell.js",
+    "richtext.js",
+    "chat-flow.css",
+    "desk-workspace.css",
     "usage.js",
     "console-shell.css",
     "avatar-original.webp",
@@ -224,6 +242,7 @@ impl Catalog {
                 version,
                 json!([WEBUI_1_2_ASSETS, WEBUI_1_7_ADDITIONS].concat()),
             ),
+            Some("1.9.0") => ("1.9.0", json!(WEBUI_1_9_ASSETS)),
             _ => return Ok(()),
         };
         let legacy = self.home.join("packages/webui").join(version);
@@ -402,6 +421,7 @@ mod tests {
     #[test]
     fn official_webui_upgrade_preserves_disabled_instances_and_owner_scope() {
         for (version, assets) in [
+            ("1.9.0", json!(WEBUI_1_9_ASSETS)),
             (
                 "1.8.1",
                 json!([WEBUI_1_2_ASSETS, WEBUI_1_7_ADDITIONS].concat()),
@@ -508,6 +528,38 @@ mod tests {
                     .unwrap()
                     .is_none()
             );
+        }
+    }
+
+    #[test]
+    fn workspace_picker_upgrade_skips_customized_webui_packages() {
+        for changed_file in ["plugin.yaml", "plugin.lua"] {
+            let home = tempfile::tempdir().unwrap();
+            let legacy = home.path().join("packages/webui/1.9.0");
+            let mut manifest: Value = serde_yaml::from_str(WEBUI_MANIFEST).unwrap();
+            manifest["version"] = json!("1.9.0");
+            manifest["webui"]["assets"] = json!(WEBUI_1_9_ASSETS);
+            let mut code = WEBUI_ENTRYPOINT.to_string();
+            if changed_file == "plugin.yaml" {
+                manifest["description"] = json!("Custom WebUI");
+            } else {
+                code.push_str("\n-- Custom WebUI");
+            }
+            store::write(
+                &legacy.join("plugin.yaml"),
+                serde_yaml::to_string(&manifest).unwrap().as_bytes(),
+            )
+            .unwrap();
+            store::write(&legacy.join("plugin.lua"), code.as_bytes()).unwrap();
+            let instance = json!({"id":"webui","package":"webui","version":"1.9.0","enabled":true});
+            store::write(
+                &home.path().join("plugins/webui/instance.yaml"),
+                instance.to_string().as_bytes(),
+            )
+            .unwrap();
+            let catalog = Catalog::open(home.path()).unwrap();
+            assert_eq!(catalog.get("plugin", "webui").unwrap()["version"], "1.9.0");
+            assert!(catalog.webui_asset("index.html").unwrap().is_none());
         }
     }
 
