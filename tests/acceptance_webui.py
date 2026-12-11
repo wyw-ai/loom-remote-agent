@@ -1,10 +1,11 @@
 """Exercise the official WebUI plugin from the public HTTP entry point."""
 
 import json
+import re
 import sqlite3
 import unittest
 from urllib.error import HTTPError
-from urllib.parse import quote
+from urllib.parse import quote, urljoin
 from urllib.request import Request, urlopen
 
 from harness import Instance
@@ -176,6 +177,7 @@ class WebUi(unittest.TestCase):
             assets = {
                 "/webui/": "text/html",
                 "/webui/app.css": "text/css",
+                "/webui/fonts.css": "text/css",
                 "/webui/app.js": "text/javascript",
                 "/webui/agent-settings.js": "text/javascript",
                 "/webui/agent-tools.js": "text/javascript",
@@ -194,13 +196,31 @@ class WebUi(unittest.TestCase):
             for character in ("cat", "dog", "sheep", "lion"):
                 for variant in ("anime", "bean", "full"):
                     assets[f"/webui/thread-{character}-{variant}.webp"] = "image/webp"
+            font_css = ""
             for path, content_type in assets.items():
                 with urlopen(loom.base + path) as response:
                     self.assertEqual(response.headers.get_content_type(), content_type)
                     self.assertEqual(
                         response.headers["X-Content-Type-Options"], "nosniff"
                     )
-                    self.assertTrue(response.read())
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
+                    body = response.read()
+                    self.assertTrue(body)
+                    if path == "/webui/":
+                        self.assertIn("font-src 'self'", response.headers["Content-Security-Policy"])
+                    if path == "/webui/fonts.css":
+                        font_css = body.decode()
+
+            # Follow a real font reference without depending on its content hash.
+            files = re.findall(r"""url\(\s*['"]?([^'"\s)]+\.woff2)""", font_css)
+            self.assertTrue(files)
+            font = urljoin("/webui/fonts.css", files[0])
+            self.assertTrue(font.startswith("/webui/fonts/"))
+            with urlopen(loom.base + font) as response:
+                self.assertEqual(response.headers.get_content_type(), "font/woff2")
+                self.assertIn("immutable", response.headers["Cache-Control"])
+                self.assertEqual(response.read(4), b"wOF2")
+            assets[font] = "font/woff2"
 
             with self.assertRaises(HTTPError) as denied:
                 urlopen(loom.base + "/api/agents")

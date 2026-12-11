@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { mkdir } = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require(process.env.LOOM_PLAYWRIGHT_MODULE || 'playwright');
+const { assertCenteredRow, assertFitsHorizontally } = require('./browser_layout.cjs');
 const base = process.env.LOOM_BROWSER_BASE;
 const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jV90AAAAASUVORK5CYII=';
 const nextMessage = '再检查一次记录';
@@ -106,6 +107,35 @@ async function capture(page, name) {
   await page.screenshot({path:path.join(dir, name + '.png'), animations:'disabled'});
 }
 
+async function assertBundledFonts(page) {
+  const result = await page.evaluate(async () => {
+    await document.fonts.ready;
+    const faces = name => [...document.fonts].filter(f => f.family.replace(/['"]/g, '') === name);
+    const loaded = face => face.status === 'loaded';
+    const inter = faces('Inter').some(loaded);
+    const chinese = faces('Noto Sans SC');
+    const initial = chinese.filter(loaded).length;
+    // Find an unused Han range from the actual stylesheet, independent of how it is split.
+    const han = /U\+([4-9][0-9A-F]{3})\b/i;
+    const next = chinese.find(f => f.status === 'unloaded' && han.test(f.unicodeRange));
+    if (next) {
+      const probe = document.createElement('span');
+      probe.textContent = String.fromCodePoint(parseInt(next.unicodeRange.match(han)[1], 16));
+      document.body.append(probe);
+      probe.getBoundingClientRect();
+      await document.fonts.ready;
+      probe.remove();
+    }
+    const urls = performance.getEntriesByType('resource')
+      .map(entry => new URL(entry.name)).filter(url => url.pathname.endsWith('.woff2'));
+    return {inter, initial, onDemand: next?.status, local: urls.length > 0 &&
+      urls.every(url => url.origin === location.origin && url.pathname.startsWith('/webui/fonts/'))};
+  });
+  assert.ok(result.inter && result.initial > 0, 'The UI should render both Inter and Noto Sans SC');
+  assert.equal(result.onDemand, 'loaded', 'A new Han character should load a previously unused font subset');
+  assert.ok(result.local, 'Font requests must use bundled WebUI assets');
+}
+
 async function consoleWorkflow(p) {
   const recentRuns = p.locator('#overview-runs');
   const recentSessions = p.locator('#overview-sessions');
@@ -138,8 +168,28 @@ async function consoleWorkflow(p) {
   await newChat(p, 'monitor');
   const live = await send(p, '检查当前发布队列的执行进度');
   await p.locator('#messages').getByText('已读取发布队列。', {exact:true}).waitFor();
+  await assertBundledFonts(p);
   const draft = '发布前再确认一次值班安排。';
   await p.locator('#prompt').fill(draft);
+  // The gated stream has an elapsed time but no token receipt yet.
+  const liveUsage = p.locator('.work-live .run-usage[data-run-id="' + live.run_id + '"]');
+  const elapsed = await liveUsage.innerText();
+  assert.match(elapsed, /秒/);
+  assert.doesNotMatch(elapsed, /token/i);
+  assert.doesNotMatch(await liveUsage.getAttribute('title'), /—\s*token/i);
+  const desktop = p.viewportSize();
+  for (const size of [desktop, {width:768,height:900}, {width:390,height:844}, {width:320,height:640}]) {
+    await p.setViewportSize(size);
+    await capture(p, 'running-' + size.width);
+    await assertFitsHorizontally(p, '.thread-header', '#conversation-scroll', '.work-live',
+      '#composer', '.composer-actions', '#session-usage');
+    await assertCenteredRow(p, '.work-live', ['.work-live-line', '.work-signal', '.work-inspect', '.run-usage']);
+    const sizes = await p.locator('.work-live :is(.work-live-line, .work-inspect, .run-usage)')
+      .evaluateAll(nodes => nodes.map(node => getComputedStyle(node).fontSize));
+    assert.deepEqual(sizes, ['14px', '14px', '14px'], 'Run status, action and elapsed time at ' + size.width + 'px');
+    await assertCenteredRow(p, '.composer-actions', ['#attach-image', '#goal-toggle', '#stop-run', '#send']);
+  }
+  await p.setViewportSize(desktop);
   await nav(p, 'overview');
   const active = recentRuns.locator('[data-run-id="' + live.run_id + '"]');
   await active.waitFor();
@@ -147,6 +197,8 @@ async function consoleWorkflow(p) {
   assert.match(await active.innerText(), /检查当前发布队列的执行进度/);
   assert.match(await recentRuns.locator('[data-run-id="' + pending.run_id + '"]').innerText(), /等待/);
   await recentSessions.locator('[data-session-id="' + handoff.session_id + '"]').waitFor();
+  await assertFitsHorizontally(p, '.thread-header', '#desk-panel', '#desk-content');
+  await assertCenteredRow(p, '.thread-header', ['#desk-title', '#desk-refresh', '#desk-chat']);
   await capture(p, 'overview-desktop');
   await active.click();
   await p.locator('#desk-content .run-usage-details[data-run-id="' + live.run_id + '"]').waitFor();
@@ -161,10 +213,13 @@ async function consoleWorkflow(p) {
   await capture(p, 'navigation-mobile');
   await nav(p, 'agents');
   assert.equal(await p.locator('#sidebar-toggle').getAttribute('aria-expanded'), 'false');
-  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await assertFitsHorizontally(p, '.thread-header', '#desk-panel', '#desk-content');
+  await assertCenteredRow(p, '.thread-header', ['#desk-title', '#desk-refresh', '#desk-chat']);
   await row(p, '巡检助手').click();
   await button(p, '编辑 Agent').click();
   await checkAppearance(p.locator('#desk-dialog'), 'cat', 'anime');
+  await assertFitsHorizontally(p, '#desk-dialog', '#desk-form');
+  await assertCenteredRow(p, '#desk-dialog .desk-dialog-head', ['h2', 'button']);
   await field(p, 'description').fill('用于核对云端发布与巡检记录。');
   await submit(p);
   assert.equal((await read('agents/monitor')).description, '用于核对云端发布与巡检记录。');
@@ -845,6 +900,9 @@ async function checkAppearance(scope, animal, style) {
     await image.evaluate(img => img.decode());
     assert.ok(await image.isVisible());
   }
+  const options = scope.locator('.appearance-layout [role=radiogroup] img');
+  assert.equal(await options.count(), 8);
+  await options.evaluateAll(images => Promise.all(images.map(img => img.decode())));
   assert.ok(await scope.locator('.appearance-layout').evaluate(el => el.scrollWidth <= el.clientWidth));
 }
 

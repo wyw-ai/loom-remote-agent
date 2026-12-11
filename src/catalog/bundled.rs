@@ -3,7 +3,7 @@ use rusqlite::TransactionBehavior;
 
 const WEBUI_MANIFEST: &str = include_str!("bundled/webui/plugin.yaml");
 const WEBUI_ENTRYPOINT: &str = include_str!("bundled/webui/plugin.lua");
-const WEBUI_VERSION: &str = "1.13.0";
+const WEBUI_VERSION: &str = "1.14.1";
 const WEBUI_1_2_ASSETS: &[&str] = &[
     "index.html",
     "app.css",
@@ -73,6 +73,13 @@ const WEBUI_1_11_ASSETS: &[&str] = &[
     "thread-lion-full.webp",
 ];
 
+fn webui_1_13_assets() -> Value {
+    let mut assets = WEBUI_1_11_ASSETS.to_vec();
+    let first_avatar = assets.partition_point(|name| !name.ends_with(".webp"));
+    assets.insert(first_avatar, "motion.css");
+    json!(assets)
+}
+
 macro_rules! webui_webp {
     ($name:literal) => {
         (
@@ -83,7 +90,35 @@ macro_rules! webui_webp {
     };
 }
 
-const WEBUI_ASSETS: &[(&str, &str, &[u8])] = &[
+type WebAsset = (&'static str, &'static str, &'static [u8]);
+
+macro_rules! webui_font {
+    ($name:literal) => {
+        (
+            concat!("fonts/", $name),
+            "font/woff2",
+            include_bytes!(concat!("webui/fonts/", $name)),
+        )
+    };
+}
+
+const WEBUI_FONTS: &[WebAsset] = include!("bundled/webui_fonts.in");
+const WEBUI_ASSETS: &[WebAsset] = &[
+    (
+        "fonts.css",
+        "text/css; charset=utf-8",
+        include_bytes!("bundled/webui/fonts.css"),
+    ),
+    (
+        "fonts/inter-OFL.txt",
+        "text/plain; charset=utf-8",
+        include_bytes!("bundled/webui/fonts/inter-OFL.txt"),
+    ),
+    (
+        "fonts/noto-sans-sc-OFL.txt",
+        "text/plain; charset=utf-8",
+        include_bytes!("bundled/webui/fonts/noto-sans-sc-OFL.txt"),
+    ),
     (
         "agent-tools.js",
         "text/javascript; charset=utf-8",
@@ -261,7 +296,7 @@ impl Catalog {
                 continue;
             }
             if id == "webui" {
-                for &(name, _, body) in WEBUI_ASSETS {
+                for &(name, _, body) in WEBUI_ASSETS.iter().chain(WEBUI_FONTS) {
                     seed(&safe(&self.home, &pkg.join(name))?, body)?;
                 }
             }
@@ -313,6 +348,7 @@ impl Catalog {
                 json!([WEBUI_1_9_ASSETS, WEBUI_1_10_ADDITIONS].concat()),
             ),
             Some(version @ ("1.11.0" | "1.12.0")) => (version, json!(WEBUI_1_11_ASSETS)),
+            Some(version @ ("1.13.0" | "1.14.0")) => (version, webui_1_13_assets()),
             _ => return Ok(()),
         };
         let legacy = self.home.join("packages/webui").join(version);
@@ -338,7 +374,9 @@ impl Catalog {
         Ok(())
     }
     pub fn webui_asset(&self, name: &str) -> R<Option<(&'static str, &'static [u8])>> {
-        let Some(&(_, content_type, body)) = WEBUI_ASSETS.iter().find(|a| a.0 == name) else {
+        let Some(&(_, content_type, body)) =
+            WEBUI_ASSETS.iter().chain(WEBUI_FONTS).find(|a| a.0 == name)
+        else {
             return Ok(None);
         };
         let instance = self.get("plugin", "webui")?;
@@ -446,13 +484,21 @@ mod tests {
         let manifest: Value = serde_yaml::from_str(WEBUI_MANIFEST).unwrap();
         assert_eq!(manifest["version"], WEBUI_VERSION);
         let assets = manifest["webui"]["assets"].as_array().unwrap();
-        assert_eq!(assets.len(), WEBUI_ASSETS.len());
-        for &(name, content_type, body) in WEBUI_ASSETS {
+        assert_eq!(assets.len(), WEBUI_ASSETS.len() + WEBUI_FONTS.len());
+        for &(name, content_type, body) in WEBUI_ASSETS.iter().chain(WEBUI_FONTS) {
             assert!(assets.contains(&json!(name)), "unlisted WebUI asset {name}");
             assert_eq!(fs::read(package_dir.join(name)).unwrap(), body);
             if name.ends_with(".webp") {
                 assert_eq!(content_type, "image/webp");
                 assert!(body.len() >= 12 && body.starts_with(b"RIFF") && &body[8..12] == b"WEBP");
+            }
+            if name.ends_with(".woff2") {
+                use sha2::{Digest, Sha256};
+                assert_eq!(content_type, "font/woff2");
+                assert!(body.starts_with(b"wOF2"));
+                let hash = format!("{:x}", Sha256::digest(body));
+                assert!(name.ends_with(&format!(".{}.woff2", &hash[..16])));
+                assert!(include_str!("bundled/webui/fonts.css").contains(name));
             }
             assert_eq!(
                 catalog.webui_asset(name).unwrap(),
@@ -492,6 +538,8 @@ mod tests {
     #[test]
     fn official_webui_upgrade_preserves_disabled_instances_and_owner_scope() {
         for (version, assets) in [
+            ("1.14.0", webui_1_13_assets()),
+            ("1.13.0", webui_1_13_assets()),
             ("1.12.0", json!(WEBUI_1_11_ASSETS)),
             ("1.11.0", json!(WEBUI_1_11_ASSETS)),
             (
@@ -627,12 +675,17 @@ mod tests {
             ("1.12.0", Some("plugin.yaml")),
             ("1.12.0", Some("plugin.lua")),
             ("1.12.0", None),
+            ("1.13.0", Some("plugin.yaml")),
+            ("1.13.0", Some("plugin.lua")),
+            ("1.13.0", None),
+            ("1.14.0", None),
         ] {
             let home = tempfile::tempdir().unwrap();
             let legacy = home.path().join("packages/webui").join(version);
             let mut manifest: Value = serde_yaml::from_str(WEBUI_MANIFEST).unwrap();
             manifest["version"] = json!(version);
             manifest["webui"]["assets"] = match version {
+                "1.13.0" | "1.14.0" => webui_1_13_assets(),
                 "1.11.0" | "1.12.0" => json!(WEBUI_1_11_ASSETS),
                 "1.10.0" => json!([WEBUI_1_9_ASSETS, WEBUI_1_10_ADDITIONS].concat()),
                 _ => json!(WEBUI_1_9_ASSETS),

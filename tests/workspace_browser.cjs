@@ -4,6 +4,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { chromium } = require(process.env.LOOM_PLAYWRIGHT_MODULE || 'playwright');
+const { assertCenteredRow, assertFitsHorizontally } = require('./browser_layout.cjs');
 const assets = path.join(__dirname, '../src/catalog/bundled/webui');
 const base = 'http://127.0.0.1:7360';
 const actions = ['list_workspaces','get_workspace','list_available_apps','create_workspace',
@@ -32,7 +33,8 @@ function catalog() {
 async function serve(route) {
   const request = route.request(), pathname = new URL(request.url()).pathname;
   if (pathname.startsWith('/webui/')) {
-    const file = pathname === '/webui/' ? 'index.html' : path.basename(pathname);
+    const file = pathname.slice('/webui/'.length) || 'index.html';
+    if (!/^(?:fonts\/)?[\w-][\w.-]*$/.test(file)) return route.fulfill({status:404});
     return route.fulfill({path:path.join(assets,file)});
   }
   const dest = pathname.slice('/api/'.length);
@@ -118,6 +120,8 @@ async function test(p) {
   await field('directory').fill('oi');
   await dialog.getByLabel(/filesystem/).check();
   await dialog.getByLabel(/shell/).check();
+  await assertFitsHorizontally(p, '#desk-dialog', '#desk-form');
+  await assertCenteredRow(p, '#desk-dialog .desk-dialog-head', ['h2', 'button']);
   await capture('create-project');
   await button('创建',dialog).click();
   await dialog.getByText(/回执超时/).waitFor();
@@ -231,7 +235,9 @@ async function test(p) {
   await choices.getByLabel(/manager/).check();
   await p.setViewportSize({width:390,height:800});
   await capture('session-resources');
-  assert.ok(await choices.evaluate(d => d.scrollWidth <= d.clientWidth));
+  await assertFitsHorizontally(p, '#new-session-dialog', '#new-session-dialog .session-setup');
+  await assertCenteredRow(p, '#new-session-dialog .dialog-heading', ['#new-session-title', '#new-session-close']);
+  await assertCenteredRow(p, '#new-session-dialog .dialog-actions', ['#new-session-cancel', '#new-session-create']);
   const enabled = p.waitForResponse(r => r.url().endsWith('/sessions/' + session.id) && r.request().method() === 'PATCH');
   await button('保存',choices).click();
   const saved = await enabled;
@@ -248,7 +254,11 @@ async function test(p) {
     await p.setViewportSize({width,height:800});
     const input = await p.locator('#composer').boundingBox(), box = await picker.boundingBox();
     assert.ok(box.y >= input.y + input.height && box.x >= 0 && box.x + box.width <= width);
-    assert.ok(await picker.evaluate(b => b.scrollWidth <= b.clientWidth));
+    await assertFitsHorizontally(p, '#composer', '#workspace-select');
+    await assertCenteredRow(p, '.composer-actions', ['#attach-image', '#goal-toggle', '#send']);
+    await assertCenteredRow(p, '#workspace-select', [
+      '#workspace-scope', '#workspace-projects svg', '#workspace-names', '#workspace-service-count', '#workspace-action',
+    ]);
     if (width === 1280) {
       assert.equal(await picker.locator('#workspace-names').innerText(),'mac / Loom One、mac / Loom OI');
       assert.ok(await picker.locator('#workspace-extra').isHidden());

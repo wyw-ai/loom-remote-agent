@@ -1,7 +1,7 @@
 apiVersion: loom/v1alpha1
 kind: PluginPackage
 id: webui
-version: "1.13.0"
+version: "1.14.1"
 entrypoint: plugin.lua
 description: A browser client for Loom conversations and agent management.
 webui:
@@ -36,3 +36,115 @@ webui:
     - thread-lion-anime.webp
     - thread-lion-bean.webp
     - thread-lion-full.webp
+    - fonts.css
+    - fonts/inter-OFL.txt
+    - fonts/noto-sans-sc-OFL.txt
+    # Generated font slices
+    - fonts/inter-cyrillic-ext.ca157063339ac4ad.woff2
+    - fonts/inter-cyrillic.71d5ee93cc1e9f1d.woff2
+    - fonts/inter-greek-ext.6e9e020a25f9b56d.woff2
+    - fonts/inter-greek.1be3448e292fbf05.woff2
+    - fonts/inter-latin-ext.34b9c504cab7a73e.woff2
+    - fonts/inter-latin.3100e775e8616cd2.woff2
+    - fonts/inter-vietnamese.5c66f9e07e90c6d4.woff2
+    - fonts/noto-sans-sc-100.2c5ddf9cdfad73af.woff2
+    - fonts/noto-sans-sc-101.a33308bf652e64ac.woff2
+    - fonts/noto-sans-sc-102.4ea85e144cb385ce.woff2
+    - fonts/noto-sans-sc-103.1bfdb1f001006c62.woff2
+    - fonts/noto-sans-sc-104.1e716b78655e3960.woff2
+    - fonts/noto-sans-sc-105.ade910a27a4bd65b.woff2
+    - fonts/noto-sans-sc-106.d31c838eb0e43043.woff2
+    - fonts/noto-sans-sc-107.d8d9b5fd2b266fdf.woff2
+    - fonts/noto-sans-sc-108.12fcc1175cb6370a.woff2
+    - fonts/noto-sans-sc-109.85ebc9985c665dd5.woff2
+    - fonts/noto-sans-sc-110.51785f4a4d2a011d.woff2
+    - fonts/noto-sans-sc-111.aaa67a70f5e8b351.woff2
+    - fonts/noto-sans-sc-112.34e76675ceffd898.woff2
+    - fonts/noto-sans-sc-113.40290d98d5c121bd.woff2
+    - fonts/noto-sans-sc-114.c49b2eb658a0c2d7.woff2
+    - fonts/noto-sans-sc-115.6c0cda055b31066f.woff2
+    - fonts/noto-sans-sc-116.002e502515bee8b9.woff2
+    - fonts/noto-sans-sc-117.3d7ced7101c03dfa.woff2
+    - fonts/noto-sans-sc-118.f26330ce40563828.woff2
+    - fonts/noto-sans-sc-119.09b9fa5a9521fbec.woff2
+    - fonts/noto-sans-sc-21.0c5afc8752b151a4.woff2
+    - fonts/noto-sans-sc-22.b15b23e18f7b765b.woff2
+    - fonts/noto-sans-sc-23.a8f6664d83439cd5.woff2
+    - fonts/noto-sans-sc-24.fc59757db6612905.woff2
+    - fonts/noto-sans-sc-25.074e6162a8ba4f9c.woff2
+    - fonts/noto-sans-sc-26.68074245ba1ea974.woff2
+    - fonts/noto-sans-sc-27.4e0dafaa26d924f5.woff2
+    - fonts/noto-sans-sc-28.31bb7facf7a62ee1.woff2
+    - fonts/noto-sans-sc-29.67d137f738bc8294.woff2
+    - fonts/noto-sans-sc-30.12acd771479c93c7.woff2
+    - fonts/noto-sans-sc-31.def5793483c7abc9.woff2
+    - fonts/noto-sans-sc-32.2d884d1cfd97c6f7.woff2
+    - fonts/noto-sans-sc-33.02fd273486d8e0c8.woff2
+    - fonts/noto-sans-sc-34.13a18e443a4bf655.woff2
+    - fonts/noto-sans-sc-35.68413e3f3e5b912e.woff2
+    - fonts/noto-sans-sc-36.21b841e271833161.woff2
+    - fonts/noto-sans-sc-37.bcbdf5fd7899c7ed.woff2
+    - fonts/noto-sans-sc-38.ca375e4a6ecc2303.woff2
+    - fonts/noto-sans-sc-39.e73a947fa1fb1a73.woff2
+    - fonts/noto-sans-sc-4.29634170d5eb07f4.woff2
+    - fonts/noto-sans-sc-40.2f186187cfd9a546.woff2
+    - fonts/noto-sans-sc-41.7e2a21f95e969165.woff2
+    - fonts/noto-sans-sc-42.c53279f786dde359.woff2
+    - fonts/noto-sans-sc-43.a98ffa0839e353eb.woff2
+    - fonts/noto-sans-sc-44.aa1a541dfacfcad0.woff2
+    - fonts/noto-sans-sc-45.ea12aaa5635e53ea.woff2
+    - fonts/noto-sans-sc-46.d4a75aa10eb4487d.woff2
+    - fonts/noto-sans-sc-47.d5c48bd3b5502918.woff2
+    - fonts/noto-sans-sc-48.c4f53f8b05fa6350.woff2
+    - fonts/noto-sans-sc-49.2418a76f14f6299b.woff2
+    - fonts/noto-sans-sc-5.08f7b17fb6a88382.woff2
+    - fonts/noto-sans-sc-50.050cbf8690488015.woff2
+    - fonts/noto-sans-sc-51.48810df68807cb9a.woff2
+    - fonts/noto-sans-sc-52.bf40713c12d0ae84.woff2
+    - fonts/noto-sans-sc-53.13b6821eb6534f1a.woff2
+    - fonts/noto-sans-sc-54.db60ee4c755151c0.woff2
+    - fonts/noto-sans-sc-55.70105493871b7829.woff2
+    - fonts/noto-sans-sc-56.cc5fe9a6dedd91e7.woff2
+    - fonts/noto-sans-sc-57.3a4bddf6442271be.woff2
+    - fonts/noto-sans-sc-58.b4a952b513ca0e1b.woff2
+    - fonts/noto-sans-sc-59.0557109d55c77ff9.woff2
+    - fonts/noto-sans-sc-6.675ff09731b49aef.woff2
+    - fonts/noto-sans-sc-60.105d09095364787b.woff2
+    - fonts/noto-sans-sc-61.21c21d2375925f74.woff2
+    - fonts/noto-sans-sc-62.d532c89a0da063c6.woff2
+    - fonts/noto-sans-sc-63.0897654d316342cd.woff2
+    - fonts/noto-sans-sc-64.d490960a49152193.woff2
+    - fonts/noto-sans-sc-65.086958b9f441a2ba.woff2
+    - fonts/noto-sans-sc-66.50c8a455f2826182.woff2
+    - fonts/noto-sans-sc-67.54fc8c9eca1c9294.woff2
+    - fonts/noto-sans-sc-68.3ed406ceb43b6f73.woff2
+    - fonts/noto-sans-sc-69.c7d1f5b0f95f358d.woff2
+    - fonts/noto-sans-sc-70.8474823a5264bfde.woff2
+    - fonts/noto-sans-sc-71.734da1dcc260ca6c.woff2
+    - fonts/noto-sans-sc-72.71d3da5b2d0e05b8.woff2
+    - fonts/noto-sans-sc-73.92f8b99dc1a79089.woff2
+    - fonts/noto-sans-sc-74.5c8faf77fe0277b9.woff2
+    - fonts/noto-sans-sc-75.216c1c94ee016db4.woff2
+    - fonts/noto-sans-sc-76.8a31272bf31f9340.woff2
+    - fonts/noto-sans-sc-77.bc249f82f40ec61d.woff2
+    - fonts/noto-sans-sc-78.26210c38ccee9b53.woff2
+    - fonts/noto-sans-sc-79.db79df334235f3d7.woff2
+    - fonts/noto-sans-sc-80.c9ce6e0654379a2d.woff2
+    - fonts/noto-sans-sc-81.9958d614924fa54d.woff2
+    - fonts/noto-sans-sc-82.2129264ef35c203e.woff2
+    - fonts/noto-sans-sc-83.24a037cbb07cb4de.woff2
+    - fonts/noto-sans-sc-84.e1b9b9aee81a74fc.woff2
+    - fonts/noto-sans-sc-85.cce97c39b9304c87.woff2
+    - fonts/noto-sans-sc-86.55fd1a42ab8ace74.woff2
+    - fonts/noto-sans-sc-87.40292a14f8f52acc.woff2
+    - fonts/noto-sans-sc-88.008f38db74bc1c34.woff2
+    - fonts/noto-sans-sc-89.74a75243aa93eb61.woff2
+    - fonts/noto-sans-sc-90.80d51f95afbebcbe.woff2
+    - fonts/noto-sans-sc-91.7bf857d9d1285675.woff2
+    - fonts/noto-sans-sc-97.7671f7b32d4c5c11.woff2
+    - fonts/noto-sans-sc-98.94e55b60e87bfb90.woff2
+    - fonts/noto-sans-sc-99.6b2d1065f737c836.woff2
+    - fonts/noto-sans-sc-cyrillic.811e869a2b23ff46.woff2
+    - fonts/noto-sans-sc-latin-ext.0049f7154dcc3fa0.woff2
+    - fonts/noto-sans-sc-latin.cf5346b0747cd711.woff2
+    - fonts/noto-sans-sc-vietnamese.310e65da63933201.woff2

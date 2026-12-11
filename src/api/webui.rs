@@ -4,7 +4,7 @@ use axum::{
     response::Redirect,
 };
 
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 pub(super) async fn serve(State(app): State<App>, OriginalUri(uri): OriginalUri) -> Response {
     let path = uri.path();
@@ -28,8 +28,14 @@ pub(super) async fn serve(State(app): State<App>, OriginalUri(uri): OriginalUri)
         Err(e) if e.starts_with("not found:") => StatusCode::NOT_FOUND.into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
+    // Only bundled WOFF2 filenames contain a digest of the response body.
+    let cache = if response.status().is_success() && asset.ends_with(".woff2") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-store"
+    };
     response
         .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     response
 }

@@ -38,14 +38,19 @@ window.LoomUsage = (() => {
     return (partial(row) ? '≥ ' : '') + (exact ? count(value) : compact(value));
   }
   function runLabel(row) {
-    return total(row)+' token · '+duration(row.elapsed_ms,row.elapsed_precision_ms);
+    const tokens = total(row);
+    const elapsed = duration(row.elapsed_ms, row.elapsed_precision_ms);
+    if (tokens === unknown) return elapsed;
+    return tokens + ' token' + (elapsed === unknown ? '' : ' · ' + elapsed);
   }
   function renderRunBadge(badge, row) {
     badge.className = 'run-usage';
     badge.dataset.runId = row.run_id;
     const label = runLabel(row);
     if (badge.textContent !== label) badge.textContent = label;
-    badge.title = '本轮用量 ' + total(row,true) + ' token · 从受理到结束或当前时刻的耗时';
+    const tokens = total(row, true);
+    badge.title = (tokens === unknown ? '暂无用量回执' : '本轮用量 ' + tokens + ' token') +
+      ' · 从受理到结束或当前时刻的耗时';
     if (partial(row)) badge.title += ' · 部分模型调用尚未上报用量';
     return badge;
   }

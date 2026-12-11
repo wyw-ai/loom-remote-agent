@@ -314,6 +314,7 @@
   }
 
   function updateControls() {
+    el('composer-area').hidden = !account;
     const pending = account?.pending.get(thread?.session.id);
     const control = account?.controls.get(thread?.session.id);
     const ready = !workspace?.creating && !workspace?.preparing && !thread?.savingWorkspace &&
