@@ -132,6 +132,28 @@
     </main>
   </div>
   <dialog id="desk-dialog"><form id="desk-form"></form></dialog>
+  <dialog id="new-session-dialog" aria-labelledby="new-session-title">
+    <form method="dialog">
+      <div class="dialog-heading">
+        <h2 id="new-session-title">新建会话</h2>
+        <button id="new-session-close" class="icon-button" type="button" aria-label="关闭"><span class="icon icon-close" aria-hidden="true"></span></button>
+      </div>
+      <div class="session-setup">
+        <div id="new-session-agent"></div>
+        <label for="new-session-workspace">工作区</label>
+        <div class="select-wrap">
+          <select id="new-session-workspace" aria-describedby="new-session-hint"></select>
+        </div>
+        <div id="new-session-hint" role="status"></div>
+        <button id="new-session-retry" type="button" class="desk-link" hidden>重新加载</button>
+        <button id="new-session-manage" type="button" class="desk-link" hidden>管理 OI 连接</button>
+      </div>
+      <div class="dialog-actions">
+        <button id="new-session-cancel" class="desk-button" type="button">取消</button>
+        <button id="new-session-create" class="desk-button primary" type="submit" value="create" disabled>创建</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="new-agent-dialog" aria-labelledby="new-agent-title">
     <form id="new-agent-form">
       <div class="dialog-heading">

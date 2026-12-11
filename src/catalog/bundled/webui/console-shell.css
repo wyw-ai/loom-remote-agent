@@ -70,9 +70,20 @@
 .agent-avatar[data-portrait^="seasons-"]::before { background-image: url("avatar-seasons.webp"); }
 .agent-avatar:is([data-portrait$="-1"], [data-portrait$="-3"])::before { left: -100%; }
 .agent-avatar:is([data-portrait$="-2"], [data-portrait$="-3"])::before { top: -100%; }
-#new-agent-dialog { width: min(420px, calc(100% - 28px)); padding: 0; border-radius: 19px; }
-#new-agent-dialog .dialog-heading { padding: 12px 15px 12px 21px; border-bottom: 1px solid var(--line); }
-#new-agent-title { margin: 0; font-size: 16px; }
+:is(#new-agent-dialog, #new-session-dialog) { width: min(420px, calc(100% - 28px)); padding: 0; border-radius: 19px; }
+:is(#new-agent-dialog, #new-session-dialog) .dialog-heading { padding: 12px 15px 12px 21px; border-bottom: 1px solid var(--line); }
+#new-agent-title, #new-session-title { margin: 0; font-size: 16px; }
+.session-setup { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; padding: 18px 21px 22px; }
+#new-session-agent { display: flex; align-items: center; gap: 10px; font-weight: 600; overflow-wrap: anywhere; margin-bottom: 6px; }
+.session-setup label { font-size: 13px; font-weight: 550; }
+#new-session-workspace {
+  appearance: none; width: 100%; min-width: 0; height: 42px; padding: 0 32px 0 12px; text-overflow: ellipsis;
+  border: 1px solid var(--line); border-radius: 10px; background: white; font-size: 14px;
+}
+#new-session-hint { color: var(--muted); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+#new-session-hint.error { color: #af3036; }
+.session-setup .desk-link { justify-self: start; font-size: 13px; }
+@media (max-width: 720px) { #new-session-workspace { font-size: 16px; } }
 .agent-design { padding: 22px 20px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 17px; justify-items: center; }
 #new-agent-preview { width: 96px; height: 96px; }
 #new-agent-name {
@@ -99,9 +110,9 @@
   .avatar-options { grid-template-columns: 31px repeat(5, minmax(0, 1fr)); gap: 3px; }
 }
 #new-agent-error { margin: 0; color: #af3036; font-size: 13px; overflow-wrap: anywhere; }
-#new-agent-dialog .dialog-actions { justify-content: flex-end; margin: 0; padding: 14px 18px; border-top: 1px solid var(--line); }
-#new-agent-dialog .desk-button { min-height: 35px; padding: 7px 16px; border-radius: 20px; }
-#new-agent-dialog .desk-button:disabled { opacity: .4; }
+:is(#new-agent-dialog, #new-session-dialog) .dialog-actions { justify-content: flex-end; margin: 0; padding: 14px 18px; border-top: 1px solid var(--line); }
+:is(#new-agent-dialog, #new-session-dialog) .desk-button { min-height: 35px; padding: 7px 16px; border-radius: 20px; }
+:is(#new-agent-dialog, #new-session-dialog) .desk-button:disabled { opacity: .4; }
 .agent-copy { display: grid; gap: 3px; min-width: 0; }
 .agent-name, .agent-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-name { font-size: 14px; font-weight: 610; }

@@ -20,6 +20,8 @@
   const portraits = portraitSets.flatMap(([, choices]) => Object.keys(choices));
   const sessionList = el('session-list');
   const projectPicker = el('workspace-select');
+  const sessionDialog = el('new-session-dialog');
+  const sessionProject = el('new-session-workspace');
   const prompt = el('prompt');
   const dialog = el('credential-dialog');
   const remember = el('remember-device');
@@ -285,6 +287,7 @@
 
   function disconnect(keepDrafts = false) {
     ++navigationVersion;
+    sessionDialog.close('');
     agentDialog.close();
     agentForm.reset();
     desk.reset();
@@ -305,7 +308,7 @@
   function updateControls() {
     const pending = account?.pending.get(thread?.session.id);
     const control = account?.controls.get(thread?.session.id);
-    const ready = !workspace?.creating && !thread?.savingWorkspace &&
+    const ready = !workspace?.creating && !workspace?.preparing && !thread?.savingWorkspace &&
       (thread ? thread.loaded && !pending?.busy && !control?.busy : workspace?.listed);
     projectPicker.disabled = !ready;
     if (!workspace) el('workspace-picker').hidden = true;
@@ -386,6 +389,8 @@
       add.dataset.agentId = agent.id;
       add.title = '为 ' + (agent.name || agent.id) + ' 新建会话';
       add.setAttribute('aria-label', add.title);
+      add.setAttribute('aria-haspopup', 'dialog');
+      add.setAttribute('aria-controls', 'new-session-dialog');
       const plus = element('span', 'icon icon-plus');
       plus.setAttribute('aria-hidden', 'true');
       add.append(plus);
@@ -493,23 +498,38 @@
     }) : path;
   }
 
-  function renderProjectPicker(w) {
-    const selected = selectedProject(w);
-    const projects = w.projects || [];
-    const index = projects.findIndex(p => p.instance === selected?.instance && p.workspace_ref === selected?.workspace_ref);
-    el('workspace-picker').hidden = !projects.length && !selected;
+  function sameProject(p, ref) {
+    return p?.instance === ref?.instance && p?.workspace_ref === ref?.workspace_ref;
+  }
+
+  function fillProjects(select, projects, selected, preferred) {
+    const index = projects.findIndex(p => sameProject(p, selected));
     const options = [new Option('无工作区', '')];
     const instances = new Set(projects.map(p => p.instance));
     projects.forEach((p, i) => options.push(new Option(
-      (instances.size > 1 ? p.instance + ' · ' : '') + p.host + ' / ' + p.workspace_ref, String(i)
+      (instances.size > 1 ? p.instance + ' · ' : '') + p.host + ' / ' + p.workspace_ref +
+        (sameProject(p, preferred) ? '（默认）' : ''), String(i)
     )));
     if (selected && index < 0) {
       const old = new Option(selected.instance + ' / ' + selected.workspace_ref + '（未列出）', 'saved');
       old.disabled = true;
       options.push(old);
     }
-    projectPicker.replaceChildren(...options);
-    projectPicker.value = selected ? (index < 0 ? 'saved' : String(index)) : '';
+    select.replaceChildren(...options);
+    select.value = selected ? (index < 0 ? 'saved' : String(index)) : '';
+  }
+
+  function projectRef(select, projects) {
+    if (select.value === '') return null;
+    const {instance, workspace_ref} = projects[Number(select.value)];
+    return {instance, workspace_ref};
+  }
+
+  function renderProjectPicker(w) {
+    const selected = selectedProject(w);
+    const projects = w.projects || [];
+    el('workspace-picker').hidden = !projects.length && !selected;
+    fillProjects(projectPicker, projects, selected);
   }
 
   async function loadProjects(w) {
@@ -529,8 +549,7 @@
   projectPicker.addEventListener('change', async () => {
     const w = workspace, t = thread;
     if (!w || projectPicker.disabled) return;
-    const p = projectPicker.value === '' ? null : w.projects[Number(projectPicker.value)];
-    const selection = p ? {instance:p.instance, workspace_ref:p.workspace_ref} : null;
+    const selection = projectRef(projectPicker, w.projects);
     if (!t) {
       w.draftWorkspace = selection;
       loadHints(w);
@@ -806,7 +825,7 @@
     }
   }
 
-  async function createSession(sendFirstMessage = false, replaceLocation = false) {
+  async function createSession(selection, sendFirstMessage, replaceLocation) {
     if (!account) { drawer(false); showCredentials(); return; }
     const w = workspace;
     if (!w?.listed || w.creating) return;
@@ -819,13 +838,16 @@
     try {
       let session;
       try {
-        const body = {id, agent_id:w.agent.id};
-        if (!previousThread && w.draftWorkspace !== undefined) body.workspace = w.draftWorkspace;
+        const body = {id, agent_id:w.agent.id, workspace:selection};
         session = await request(identity, 'sessions', {body});
       } catch (e) {
         if (e.status !== 409) throw e;
         session = await request(identity, 'sessions/' + pathId(id));
         if (session.agent_id !== w.agent.id) throw e;
+        if (!sameProject(session.workspace, selection)) {
+          w.newSessionId = null;
+          throw Error('上次创建的会话使用了不同的工作区。请重新选择后再试。');
+        }
       }
       if (w !== workspace) return;
       w.newSessionId = null;
@@ -951,10 +973,100 @@
     else el('empty-action').focus({preventScroll: true});
   }
 
-  async function newChat(agentId = currentAgent()) {
+  // Only the destination Agent's default or its unsent draft can preselect a project.
+  // A different conversation's selection must never follow the user into a new one.
+  async function chooseProject(agent, sendFirstMessage) {
+    const identity = account;
+    const source = workspace;
+    const draft = !thread && source?.agent.id === agent.id ? source.draftWorkspace : undefined;
+    const hint = el('new-session-hint'), create = el('new-session-create');
+    const retry = el('new-session-retry'), manage = el('new-session-manage');
+    const controller = new AbortController();
+    const {signal} = controller;
+    const current = () => !signal.aborted && identity === account &&
+      (!sendFirstMessage || (source === workspace && !thread && el('desk-panel').hidden));
+    let projects;
+    const describe = () => {
+      const missing = sessionProject.value === 'saved';
+      create.disabled = missing;
+      hint.classList.toggle('error', missing);
+      manage.hidden = !identity.identity.admin || (!!projects.length && !missing);
+      hint.textContent = missing ? '之前选择的工作区已不可用，请重新选择。' :
+        projects.length ? '之后可以在侧栏切换工作区，从下一次运行生效。' :
+        identity.identity.admin ? '此 Agent 暂无可用工作区。请在 OI 连接设置中登记项目，并为 Agent 授权对应工具。' :
+          '暂无可用工作区，可直接创建会话或联系管理员配置。';
+    };
+    async function load() {
+      create.disabled = sessionProject.disabled = true;
+      manage.hidden = retry.hidden = true;
+      sessionProject.replaceChildren(new Option('正在加载…', ''));
+      hint.classList.remove('error');
+      hint.textContent = '正在读取可用工作区…';
+      try {
+        const path = 'agents/' + pathId(agent.id);
+        const [target, options] = await Promise.all([
+          request(identity, path, {signal}), request(identity, path + '/workspaces', {signal}),
+        ]);
+        if (!current()) return;
+        projects = options;
+        const selected = draft === undefined ? target.default_workspace : draft;
+        fillProjects(sessionProject, projects, selected, target.default_workspace);
+        sessionProject.disabled = false;
+        describe();
+        if (sessionDialog.open) sessionProject.focus();
+      } catch (e) {
+        if (!current()) return;
+        sessionProject.replaceChildren(new Option('无法读取工作区', ''));
+        hint.classList.add('error');
+        hint.textContent = '读取失败，请重试。' + e.message;
+        retry.hidden = false;
+      }
+    }
+    try {
+      // Ordinary first messages need no confirmation when there is no choice.
+      if (sendFirstMessage) {
+        source.preparing = true;
+        updateControls();
+        try { await load(); }
+        finally { source.preparing = false; if (workspace === source) updateControls(); }
+        if (!current()) return;
+        if (!projects?.length && !create.disabled) return null;
+      }
+      el('new-session-agent').replaceChildren(agentAvatar(agent), agent.name || agent.id);
+      create.textContent = !sendFirstMessage ? '创建' : prompt.value.trim() ? '创建并发送' : '创建并运行';
+      sessionDialog.returnValue = '';
+      sessionProject.addEventListener('change', describe, {signal});
+      retry.addEventListener('click', load, {signal});
+      const closed = new Promise(resolve => sessionDialog.addEventListener('close', resolve, {once:true}));
+      if (!sendFirstMessage) load();
+      sessionDialog.showModal();
+      if (!sessionProject.disabled) sessionProject.focus();
+      await closed;
+      if (!current()) return;
+      if (sessionDialog.returnValue === 'manage' && !manage.hidden) desk.open('oi', undefined, {root:true});
+      if (sessionDialog.returnValue === 'create' && !create.disabled) {
+        if (workspace === source && source?.agent.id === agent.id) {
+          // The picker may have discovered new projects since the sidebar loaded.
+          source.projectRequest++;
+          source.projects = projects;
+          renderProjectPicker(source);
+        }
+        return projectRef(sessionProject, projects);
+      }
+    } finally {
+      controller.abort();
+    }
+  }
+
+  async function newChat(agentId = currentAgent(), sendFirstMessage = false) {
     drawer(false);
     if (!account) return showChat();
     if (!agentId) return showAgentForm();
+    const agent = account.chatAgents.find(a => a.id === agentId);
+    if (!agent || sessionDialog.open || workspace?.preparing || workspace?.creating) return;
+    const before = navigationVersion;
+    const selection = await chooseProject(agent, sendFirstMessage);
+    if (selection === undefined || before !== navigationVersion) return;
     const version = ++navigationVersion;
     const fromDesk = !el('desk-panel').hidden && location.hash;
     const switching = workspace?.agent.id !== agentId || !workspace.listed;
@@ -962,10 +1074,11 @@
     if (version !== navigationVersion || !w || w !== workspace || !w.listed || (fromDesk && location.hash !== fromDesk)) return;
     desk.close({ silent: true });
     // Replace the intermediate blank Agent view so Back returns to the previous conversation.
-    await createSession(false, switching && !fromDesk);
+    await createSession(selection, sendFirstMessage, switching && !fromDesk);
   }
 
   function restoreLocation(params = new URLSearchParams(location.hash.slice(1))) {
+    sessionDialog.close('');
     if (!account) return;
     const section = params.get('view') || 'chat';
     if (section === 'chat') {
@@ -1463,7 +1576,7 @@
 
   async function send() {
     if (el('send').disabled) return;
-    if (!thread) { await createSession(true); return; }
+    if (!thread) { await newChat(workspace.agent.id, true); return; }
     const identity = account;
     const t = thread;
     const sid = t.session.id;
@@ -1709,12 +1822,15 @@
   agentDialog.addEventListener('cancel', event => { if (account?.creating) event.preventDefault(); });
   el('new-agent-close').addEventListener('click', () => agentDialog.close());
   el('new-agent-cancel').addEventListener('click', () => agentDialog.close());
+  el('new-session-close').addEventListener('click', () => sessionDialog.close(''));
+  el('new-session-cancel').addEventListener('click', () => sessionDialog.close(''));
+  el('new-session-manage').addEventListener('click', () => sessionDialog.close('manage'));
   el('settings-button').addEventListener('click', () => desk.open('overview', undefined, { root: true }));
   el('empty-action').addEventListener('click', () => {
     if (!account) showCredentials();
     else if (!workspace) showAgentForm();
     else if (workspace.listFailed) openAgent(workspace.agent.id, workspace.preferredSession);
-    else createSession();
+    else newChat();
   });
   el('sidebar-toggle').addEventListener('click', () => drawer(!document.body.classList.contains('sidebar-open')));
   el('sidebar-close').addEventListener('click', () => drawer(false));

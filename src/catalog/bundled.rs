@@ -3,7 +3,7 @@ use rusqlite::TransactionBehavior;
 
 const WEBUI_MANIFEST: &str = include_str!("bundled/webui/plugin.yaml");
 const WEBUI_ENTRYPOINT: &str = include_str!("bundled/webui/plugin.lua");
-const WEBUI_VERSION: &str = "1.7.0";
+const WEBUI_VERSION: &str = "1.7.1";
 const WEBUI_1_2_ASSETS: &[&str] = &[
     "index.html",
     "app.css",
@@ -13,6 +13,14 @@ const WEBUI_1_2_ASSETS: &[&str] = &[
     "richtext.js",
     "chat-flow.css",
     "desk-workspace.css",
+];
+const WEBUI_1_7_ADDITIONS: &[&str] = &[
+    "usage.js",
+    "console-shell.css",
+    "avatar-original.webp",
+    "avatar-moods.webp",
+    "avatar-studio.webp",
+    "avatar-seasons.webp",
 ];
 const WEBUI_ASSETS: &[(&str, &str, &[u8])] = &[
     (
@@ -202,6 +210,10 @@ impl Catalog {
                 version,
                 json!([WEBUI_1_2_ASSETS, &["usage.js", "console-shell.css"]].concat()),
             ),
+            Some("1.7.0") => (
+                "1.7.0",
+                json!([WEBUI_1_2_ASSETS, WEBUI_1_7_ADDITIONS].concat()),
+            ),
             _ => return Ok(()),
         };
         let legacy = self.home.join("packages/webui").join(version);
@@ -380,6 +392,10 @@ mod tests {
     #[test]
     fn official_webui_upgrade_preserves_disabled_instances_and_owner_scope() {
         for (version, assets) in [
+            (
+                "1.7.0",
+                json!([WEBUI_1_2_ASSETS, WEBUI_1_7_ADDITIONS].concat()),
+            ),
             (
                 "1.6.3",
                 json!([WEBUI_1_2_ASSETS, &["usage.js", "console-shell.css"]].concat()),

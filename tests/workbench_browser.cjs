@@ -24,12 +24,21 @@ const nav = async (p, id) => {
 };
 const agentRow = (p, id) => p.locator('#agent-list .agent-row[data-agent-id="' + id + '"]');
 const newChatButton = (p, id) => p.locator('.agent-entry .agent-new-session[data-agent-id="' + id + '"]');
-async function newChat(p, id) {
+const isSessionCreation = r => r.request().method() === 'POST' && r.url() === base + '/api/sessions';
+async function openNewChat(p, id) {
   await openRail(p);
-  const created = p.waitForResponse(r => r.request().method() === 'POST' && r.url() === base + '/api/sessions');
   await newChatButton(p, id).click();
+  await p.locator('#new-session-dialog').waitFor();
+}
+async function newChat(p, id) {
+  await openNewChat(p, id);
+  await p.locator('#new-session-create:enabled').waitFor();
+  assert.equal(await p.locator('#new-session-workspace').inputValue(), '');
+  const created = p.waitForResponse(isSessionCreation);
+  await p.locator('#new-session-create').click();
   const response = await created;
   assert.ok(response.ok());
+  assert.equal(response.request().postDataJSON().workspace, null);
   const session = await response.json();
   assert.equal(session.agent_id, id);
   await p.waitForURL(url => new URLSearchParams(url.hash.slice(1)).get('session') === session.id);
@@ -670,6 +679,42 @@ async function approvalAndGoal(p) {
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 }
 
+const projects = ['one', 'two'].map(workspace_ref => ({
+  instance:'office', host:'mac', workspace_ref, service:'project-' + workspace_ref, actions:['read_file'],
+}));
+
+async function firstMessageWorkspace(p, id) {
+  // The empty Agent can acquire workspaces after its sidebar has already loaded.
+  const url = base + '/api/agents/' + id + '/workspaces';
+  await p.route(url, route => route.fulfill({json:projects}));
+  try {
+    const draft = '确认项目二的工作区';
+    const prompt = p.locator('#prompt');
+    await prompt.fill(draft);
+    await p.locator('#send').click();
+    await p.locator('#new-session-workspace:enabled').waitFor();
+    await p.keyboard.press('Escape');
+    await p.locator('#new-session-dialog').waitFor({state:'hidden'});
+    assert.equal(await prompt.inputValue(), draft);
+    assert.equal((await read('sessions?agent_id=' + id)).length, 0);
+
+    await p.locator('#send').click();
+    await p.locator('#new-session-workspace').selectOption('1');
+    const created = p.waitForResponse(isSessionCreation);
+    await p.locator('#new-session-create').click();
+    const response = await created;
+    const body = response.request().postDataJSON();
+    assert.equal(body.agent_id, id);
+    assert.deepEqual(body.workspace, {instance:'office', workspace_ref:'two'});
+    // Only discovery was mocked. The real API must still reject an ungranted workspace.
+    assert.equal(response.status(), 403);
+    assert.equal((await read('sessions?agent_id=' + id)).length, 0);
+    assert.equal(await prompt.inputValue(), draft);
+  } finally {
+    await p.unroute(url);
+  }
+}
+
 async function sidebarCreation(p) {
   const original = await newChat(p, 'desktop');
   const draft = '工作助手的草稿，暂时别发送';
@@ -690,6 +735,46 @@ async function sidebarCreation(p) {
   assert.equal(await agentRow(p, 'monitor').getAttribute('aria-current'), null);
   assert.equal(await newChatButton(p, 'monitor').getAttribute('aria-label'), '为 巡检助手 新建会话');
   const priorCount = (await read('sessions?agent_id=monitor')).length;
+  const currentURL = p.url();
+  const optionsURL = base + '/api/agents/monitor/workspaces';
+  const targetURL = base + '/api/agents/monitor';
+  const target = before.find(a => a.id === 'monitor');
+  await p.route(targetURL, route => route.fulfill({json:{
+    ...target, default_workspace:{instance:'office', workspace_ref:'one'},
+  }}));
+  let attempts = 0;
+  await p.route(optionsURL, route => route.fulfill(++attempts === 1 ? {status:503, json:{}} :
+    {json:attempts === 2 ? projects : [projects[1]]}));
+  try {
+    await openNewChat(p, 'monitor');
+    await p.locator('#new-session-retry').waitFor();
+    assert.ok(await p.locator('#new-session-create').isDisabled());
+    assert.match(await p.locator('#new-session-agent').innerText(), /巡检助手/);
+    await p.locator('#new-session-retry').click();
+    await p.locator('#new-session-workspace:enabled').waitFor();
+    assert.equal(await p.locator('#new-session-workspace').inputValue(), '0');
+    assert.match(await p.locator('#new-session-workspace option:checked').textContent(), /one（默认）/);
+    await p.locator('#new-session-workspace').selectOption('1');
+    assert.equal(attempts, 2);
+    await capture(p, 'new-session-mobile');
+    await p.locator('#new-session-cancel').click();
+    await p.locator('#new-session-dialog').waitFor({state:'hidden'});
+    assert.equal(p.url(), currentURL);
+    assert.equal(await prompt.inputValue(), draft);
+    assert.equal(await agentRow(p, 'desktop').getAttribute('aria-current'), 'true');
+    assert.equal((await read('sessions?agent_id=monitor')).length, priorCount);
+    // A missing default must not silently bind the only other project.
+    await openNewChat(p, 'monitor');
+    await p.locator('#new-session-workspace:enabled').waitFor();
+    assert.equal(await p.locator('#new-session-workspace').inputValue(), 'saved');
+    assert.ok(await p.locator('#new-session-create').isDisabled());
+    await p.locator('#new-session-workspace').selectOption('');
+    assert.ok(await p.locator('#new-session-create').isEnabled());
+    await p.locator('#new-session-cancel').click();
+  } finally {
+    await p.unroute(optionsURL);
+    await p.unroute(targetURL);
+  }
   await newChat(p, 'monitor');
   assert.equal((await read('sessions?agent_id=monitor')).length, priorCount + 1);
   assert.equal(await agentRow(p, 'monitor').getAttribute('aria-current'), 'true');
@@ -760,6 +845,7 @@ async function sidebarCreation(p) {
   assert.equal(saved.name, agent.name);
   await p.reload();
   await checkAvatar('seasons-2');
+  await firstMessageWorkspace(p, agent.id);
 }
 
 async function inaccessibleLinks(p) {
@@ -818,7 +904,7 @@ async function inaccessibleLinks(p) {
     await sessionControls(p);
     console.log('PASS empty Run, idempotent recovery from a lost acknowledgement and Stop with a preserved draft');
     await sidebarCreation(p);
-    console.log('PASS sidebar Agent creation, portrait edits and cancellation, mobile per-Agent chats and draft isolation');
+    console.log('PASS Agent portraits, mobile workspace selection, retry, cancellation, first send and draft isolation');
     await inaccessibleLinks(p);
     console.log('PASS restricted management, Agent and Session links return to overview');
     assert.deepEqual(errors, []);
