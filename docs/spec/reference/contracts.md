@@ -40,7 +40,7 @@ Rust 宿主通过 `PluginProvider` 加载和调用扩展，首版使用 `LuaPlug
 | 混合工具集 | 部署者可在工具管理实例登记一份成员表，引用自定义 Lua 与 MCP 工具。Agent 绑定该集合后，宿主按 Tool ID 去重、按成员授权并固定本轮目录。集合编辑或连接下线后，在途调用仍按原绑定关联回执。[来源、配置与派发契约](tool-sources.md) |
 | 外部操作恢复 | 工具适配器声明首次受理回执丢失后，外部服务支持哪些查询或幂等重试方式。宿主对原生和 Code Mode 调用使用同一套[恢复规则](#外部工具的恢复能力)。 |
 | MCP 与自定义 Lua | MCP 插件按连接发现并登记远端操作，独立及随包 Lua 工具按来源登记处理函数。[工具来源契约](tool-sources.md) |
-| OI Service 接入 | 当前 Workspace 的 11 个标准成员按授权以 `{host}_{action}` 直接暴露，也可在 Code Mode 使用。其他 OI Service 以 `{service}_{action}` 通过搜索发现和 Lua 调用。两种名称都映射到 OI 原发布成员。[接入契约](oi-http-workspaces.md#tool-exposure) · [目标与验收](../goals/oi-http-workspaces.md) |
+| OI Service 接入 | 目标契约按用途区分管理、工作区执行与普通 Service。Agent 和 Session 分别多选工作区与普通 Service。工作区用 `{workspace_alias}_{action}`，获授的标准成员默认支持 direct 与 Code Mode。扩展成员和普通 Service 默认搜索后在 Code Mode 调用，普通 Service 用 `{service}_{action}`。[装配与去重](oi-http-workspaces.md#tool-exposure) · [现行单选契约](oi-http-workspaces.md#legacy-selection) · [目标与验收](../goals/oi-http-workspaces.md) |
 | 系统指令 | Agent 持有基础 system prompt。工具、工具集及其他插件可注册、刷新、撤出 section。Session 创建时形成初始指令，后续每次模型调用前核对变化 |
 | 压缩和分支 | 官方能力覆盖上下文压缩和 `branch`。压缩需要保留对所覆盖历史的追溯；分支从指定历史位置产生独立 Session，可引用原 Event。父 Run 中已经派发的工具及其迟到结果仍按原调用关联 |
 

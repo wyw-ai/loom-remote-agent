@@ -6,7 +6,7 @@ Loom Remote Agent 管理 Agent、它正在进行的对话与推理，以及下�
 
 **让 Agent 能从上一次的进展继续。** 用户点「继续运行」时，Remote Agent 要知道用户原来要求什么、哪些工具已经执行、哪些结果已经回来、还有什么待核实。即使历史经过压缩，它也要把这些事实带进下一轮模型输入。缺少一条回执，模型就可能重复执行已经完成的操作。即使 Agent 只有一个工具，可靠地接续对话和工作也已经是一项完整的产品职责。
 
-**让 Agent 的经历可以跨设备延续。** 在 Mac 上查到的线索、向用户作出的承诺，都应当能在换到 Windows 后从原 Session 找回。以读文件为例，Remote Agent 负责把授权范围内的工具交给模型，并把读到的内容关联回这次调用。RA 按 Session 选择的 Workspace 固定本轮调用的来源，由 OI 校验授权，并用绑定的执行身份打开文件。用户切换设备或项目后，后续 Run 采用新选择，仍能回看原来的工作。
+**让 Agent 的经历可以跨设备延续。** 在 Mac 上查到的线索、向用户作出的承诺，都应当能在换到 Windows 后从原 Session 找回。以读文件为例，Remote Agent 负责把授权范围内的工具交给模型，并把读到的内容关联回这次调用。一个 Session 可同时选择多个工作区和普通 Service。RA 按 Run 固定每个工具的实际来源，OI 校验授权并用绑定的执行身份打开文件。用户切换设备或项目后，后续 Run 采用新选择，仍能回看原来的工作。
 
 **让新能力可以独立生长。** Agent 可以利用 OI 已有的文件操作能力编写并发布新的 OIApp，把摸索出来的操作封装成 Action。同一能力随后可供其他获授权的 Agent 使用，发布它也无需为 Remote Agent 增加专用适配。微信改版导致读消息失败，应在微信 OIApp 修复；读到的消息在压缩后丢失，应在 Remote Agent 修复。两类问题各有明确的维护位置和验收依据。
 
@@ -14,7 +14,7 @@ Loom Remote Agent 管理 Agent、它正在进行的对话与推理，以及下�
 
 | 问题 | 负责方与职责 |
 | --- | --- |
-| 模型这一轮看到什么？ | Remote Agent 管理 Agent 定义、Session、Run、系统指令、消息、事件和压缩记录。它从 OI 取得工具契约，按 Agent 的授权选择 Toolset，将工具描述和已有结果编入模型输入。 |
+| 模型这一轮看到什么？ | Remote Agent 管理 Agent 定义、Session、Run、系统指令、消息、事件和压缩记录。它从 OI 取得工具契约，结合 Agent 的可用范围与 Session 选择装配 Toolset，将工具描述和已有结果编入模型输入。 |
 | 模型请求调用工具后怎么办？ | Remote Agent 登记 ToolCall，保存工具身份、参数、授权范围与调用标识，通过 OI 提交请求。它按回执推进、等待或结束 Run，并负责把结果或结果引用放回正确的对话。恢复时沿原调用向 OI 核对已知状态。 |
 | 操作实际在哪里、怎么执行？ | OI 通过 Service 发布 Action，在自身或获授权的受控端执行，也可接入第三方工具。目标选取、设备和应用凭据、工作区映射、文件系统、进程、命令、沙箱和执行侧恢复均归 OI。Remote Agent 可传递契约约定的调用上下文，由 OI 解释它与执行环境的关系。 |
 
@@ -27,9 +27,9 @@ Loom Remote Agent 管理 Agent、它正在进行的对话与推理，以及下�
 ## 如何验收这个目标
 
 - 断开 OI，在模型可用时仍能创建 Agent、继续纯文本对话并回看历史。请求需要 OI 的操作时，能查到不可用原因，Remote Agent 所在机器上没有发生该操作。
-- 同一 Agent 获准使用 Linux 和 Windows 的工作区。在原 Session 改选工作区后，下一次 Run 通过 OI 读取新位置的文件；旧 Run 仍可查到原来的来源与回执。切换不要求升级 RA 或更换 Agent。
+- 同一 Agent 在同一 Session 同时选择 Linux 和 Windows 工作区，能核对两处同名文件的实际来源。移除一项后，下一 Run 只使用保留的工作区。旧 Run 仍能查到原来的来源与回执。调整选择不要求升级 RA 或更换 Agent。
 - 用原生调用和 Code Mode 分别调用同一 Action。两次均能从 Run 的 ToolCall 追到 OI 的实际调用及回执。回执重投只使对应的 Run 步骤推进一次。
 
 ## 当前实现与目标的差距
 
-现有版本已有 OI Service 发现、Toolset 装配和回执关联。仍待迁移的路径包括宿主执行 HOME 或插件 Lua 工具、直连通用 MCP、在宿主解释 Code Mode 程序，以及模型直接调用宿主管理工具。线上还存在针对特定工作区 Service 注入 `session_id` 的适配；该映射应归 OI。现有配置和验收记录可用于核对迁移前后的行为。[现有工具派发](../../../src/catalog.rs) · [Code Mode 与宿主工具](../../../src/engine/tools.rs) · [现有 OI 接入契约](../reference/oi-workspace-tools.md)
+现有版本已有 OI Service 发现、Toolset 装配和回执关联。仍待迁移的路径包括宿主执行 HOME 或插件 Lua 工具、直连通用 MCP、在宿主解释 Code Mode 程序，以及模型直接调用宿主管理工具。线上还存在针对特定工作区 Service 注入 `session_id` 的适配；该映射应归 OI。现有配置和验收记录可用于核对迁移前后的行为。[现有工具派发](../../../src/catalog.rs) · [Code Mode 与宿主工具](../../../src/engine/tools.rs) · [现有 OI 接入契约](../reference/oi-http-workspaces.md#legacy-selection)

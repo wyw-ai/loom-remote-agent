@@ -24,6 +24,8 @@ cargo run --locked
 
 ### 浏览器工作台
 
+以下步骤适用于当前单选版本。逐工作区管理、Agent 与 Session 多选方案见[工作区目标和验收](docs/spec/goals/oi-http-workspaces.md)。
+
 启动服务后打开 [WebUI](http://127.0.0.1:7331/webui/)，用上面配置的用户令牌连接即可进入聊天。左上角搜索框旁的「+」用于新建 Agent，可以取名并选择头像。点击 Agent 右侧的「+」，选择工作区后再创建会话。点 Agent 名称可以展开或收起会话列表，点会话标题即可继续。手机从左上角打开同一列表。
 
 新建会话会预选目标 Agent 的默认工作区，也可以明确选「无工作区」。在空白对话里直接发送首条消息或点「运行」时，有可选工作区会先确认，没有则直接开始。取消选择会保留原对话和草稿。已有会话可在侧栏切换工作区，从下一次运行生效。
@@ -32,7 +34,7 @@ cargo run --locked
 
 本机随装方式见 [本机工作区](deploy/local-workspace/README.md)。预配置的 RA 使用 `LOOM_OI_LOCAL_URL`、`LOOM_OI_LOCAL_INSTANCE_ID` 和 `LOOM_OI_LOCAL_WORKSPACE_TOKEN` 在启动时连接指定的回环 OIS。多个管理员账号共用一个 RA 时，另设 `LOOM_OI_LOCAL_OWNER` 指定工作区所属账号。令牌只保存在服务器端。RA 本身不启动 Shell，也不直接读写项目目录。
 
-若列表中只有「无工作区」，可在 OI 连接里查看发现状态。检查 Host 是否在线、文件根与 Shell 工作目录是否一致，以及这条连接是否获得工作区授权。旧版 OIS 仍可用[手工配置](docs/spec/reference/oi-http-workspaces.md#tool-exposure)。
+若列表中只有「无工作区」，可在 OI 连接里查看发现状态。检查 Host 是否在线、文件根与 Shell 工作目录是否一致，以及这条连接是否获得工作区授权。旧版 OIS 仍可用[手工配置](docs/spec/reference/oi-http-workspaces.md#legacy-selection)。
 
 新建 Agent 时默认选中 Loom 原版头像，也可以从日常表情、工作造型和四季配色中选择。点击聊天顶部的头像即可更换，保存后侧栏、会话和管理总览会使用同一形象。未选过新版头像的 Agent 按标识固定显示一款，浏览时不会改写配置。
 
@@ -65,7 +67,7 @@ Lua 插件在 `loom.register_tool({...})` 的同一张工具声明表中设置 `
 
 ### 接入 Loom OI
 
-管理员登录后，工作台会查找 **RA 所在机器** 的 OIS，发现后点「一键连接」。其他地址从「OI 连接 → 连接 Loom OI」输入 URL。公开的 Service 可以立即使用；受保护的 Service 由 OIS 管理员在 OIS 授权页核对验证码、选择范围。连接完成后，点 Service 的「连接到 Agent」绑定工具集。旧连接沿用原配置。自定义本机端口可为 RA 设置 `LOOM_OI_LOCAL_URL`。[连接、发现及授权接口](docs/spec/reference/oi-http-workspaces.md#首次接入与多个-ois)
+管理员登录后，工作台会查找 **RA 所在机器** 的 OIS，发现后点「一键连接」。其他地址从「OI 连接 → 连接 Loom OI」输入 URL。公开的 Service 可以直接发现。受保护的 Service 由 OIS 管理员在 OIS 授权页核对验证码、选择范围。连接完成后，点普通 Service 的「连接到 Agent」绑定工具集。旧连接沿用原配置。自定义本机端口可为 RA 设置 `LOOM_OI_LOCAL_URL`。[连接、发现及授权接口](docs/spec/reference/oi-http-workspaces.md#首次接入与多个-ois)
 
 ### 通过 API 发送消息
 
