@@ -1,34 +1,42 @@
-# 多 OIS 接入与 Session 工作区
+# 多 OIS 接入、工作区管理与会话多选
 
-**当前交付**涵盖本机 OIS 识别、URL 接入、Service 授权、原生 HTTP 目录与调用，以及 Session 工作区选择和按需工具发现。验收从管理员首次登录开始，检查公开服务接入、受保护服务配对和重复连接复用。自动准备托管 Service、随装本机 OIC 及 Mac 双项目联验仍属于工作区目标。[项目职责边界](project.md) · [RA 接入与绑定契约](../reference/oi-http-workspaces.md)
+**本轮目标已确认，逐工作区发布、管理界面和多选仍待实现与联验。** 当前版本已支持 HTTP 接入、按 Host 准备固定工作区、Session 单选和按需发现工具。[现有部署与迁移](../reference/oi-http-workspaces.md#legacy-selection) · [项目职责边界](project.md) · [接入与装配规范](../reference/oi-http-workspaces.md)
 
-## 本轮模型能用哪些工具
+## 管理员只需接入一次
 
-同一 Agent 可以在两个 Session 中分别选择同一 Host 上的两个项目。当前 Workspace 的文件、Shell、Skills 共 11 个标准 Action 默认直接进入模型的 `tools[]`，也能在 Code Mode 中按同名调用。名字取 `{host}_{action}`，例如 `mac_read_file`。两个项目都用这个名字，实际读哪个项目由 Run 已选的 Workspace 决定。
-
-Agent 另外绑定的普通 OI Service 只通过 Code Mode 调用。模型用 `search_tools` 找到 `{service}_{action}` 和参数签名，再用 `code_exec` 调用。普通 Service 的成员清单和所有 Skill 的正文均无需在首轮预载。Action 取 OI 发布的成员名，调用记录保留完整逻辑 ID 和实际来源。[配置和命名规则](../reference/oi-http-workspaces.md#tool-exposure)
-
-验收同时检查发给模型的请求和 OI 收到的调用。标准 Workspace 配齐时提供 11 个直接工具及 `search_tools`、`code_exec` 两个入口。搜索或添加普通 Service 后其签名不进入原生工具列表，通过 Lua 调用时能够核对原 Service、成员和 OI 调用号。将其中一个 Session 改选到另一个项目，已开始的 Run 仍使用原选择。[RA API 回归用例](../../../tests/acceptance_internal_tools.py)
-
-## 用户能做什么
-
-| 时机 | 预期效果 |
+| 时机 | 预期结果 |
 | --- | --- |
-| 首次进入控制台 | 管理员填写 OIS 地址、完成授权、将连接设为默认，之后可添加其他 OIS。RA 经 OI 的原生 HTTP API 发现和消费能力。使用这条链路不要求 OI 发布 MCP。 |
-| 安装 RA | 标准安装随装独立 OIC 及官方 Filesystem、Shell、Skills 三款 App。向导帮助本机 OIC 与目标 OIS 配对、登记本机 Host。配对完成后，本机和远端 Host 经过同一套发现与工作区准备流程。安装或扩容 RA worker 不改变工具的执行位置。 |
-| 接入可用 Host | 连接启用自动准备并获得一次授权后，RA 的 `workspace` 插件请求 OI 为每台具备文件与终端能力的 Host 准备一份工作区 Service。首次连接、后续新增 Host 和重复同步遵守同一规则。用户已有的自定义 Service 保留其用途。 |
-| 配置 Agent | 选择连接、Host、允许的 Service 和默认 Workspace。对于含多个 Host 成员的 Service，选择某台 Host 后只装配属于该 Host 且已获授权的成员。设置默认 OIS 只影响后续预选。 |
-| 在对话中找 Skill | 工作区提供获授权的 Skills 角色时，Agent 用 `{host}_list_skills` 先看当前项目和执行账户获准共享的名称、简介和来源，再用 `{host}_read_skill` 按引用读正文或包内材料。新 Session 或 Run 无须预载所有正文。远端 Host 暂缺 Skills 时文件和 Shell 仍可用。后续装好并授权后刷新原有 Service 即可使用。 |
-| 打开或继续 Session | Session 保存选定的 Workspace。RA 自动装配其可用的文件和终端操作。切换项目从下一次 Run 生效；在途操作、迟到回执及重连都能追溯各自原来的连接、工作区与调用。OI 离线时仍可对话和查询已有历史。 |
+| 首次打开 RA | 可扫描本机 OIS 并一键连接，也可直接提交 URL。受保护能力在 OIS 授权。可连接多个 OIS，默认连接只影响预选。原生 HTTP 链路可在关闭 MCP 发布的条件下工作。 |
+| 标准安装 | 随装独立 OIC、官方工作区管理 App 和 Filesystem、Shell、Skills。首次配对并获准后自动准备本机默认工作区。重启、增加 worker 和重复同步均不增建，尊重用户后续的停用或删除。 |
+| 新 Host 接入 | 独立的「工作区管理」按 OIS 和 Host 汇总获授权的工作区。空 Host 可以创建第一个项目。已有项目自动出现，无需手填 Service、目录映射或另建连接。 |
+| 管理项目 | 选择 Host、执行环境和 App，可查看详情、修改、启停、重试或删除。能看出哪些 App 已就绪、哪些失败、哪些 Session 正在使用。删除保留项目文件。只授予执行权限的用户或 Agent 无法管理。 |
+| 增减 App | 包可复用，同机多个项目分别运行自己的实例。每个工作区只对应一份聚合执行 Service，增减 App 保持原工作区身份。允许只提供文件读取等部分能力。 |
+| 发现与去重 | 管理入口、工作区执行入口和普通 Service 来自同一份授权目录。自动同步不会让新发现的普通 Service 直接进入对话。反复扫描、跨地址重连、多个 RA 同时接入都不复制资源。 |
+
+## Agent 和 Session 都能多选
+
+Agent 分别配置工作区和普通 Service 的可用范围与默认集合。工作区可选全部获授权项、指定项或禁用，普通 Service 显式开放。新 Session 可沿用默认、增减或清空任一集合。一个 Session 可以不选工作区，也可以同时使用多个工作区和多个普通 Service，无须选主工作区。旧 Session 保留自己的选择。
+
+每个工作区有独立的工具名前缀。文件、终端和 Skills 的 11 个标准工具在齐备且获准时默认可直接调用，也可经 Code Mode 调用。可选仅用 Code Mode。扩展 App 和普通 Service 默认按需搜索，Skill 正文按需读取。用户能从预览和调用记录核对每个工具属于哪个项目。[选择与生效时机](../reference/oi-http-workspaces.md#selection) · [工具命名与调用](../reference/oi-http-workspaces.md#tool-exposure)
 
 <a id="mac-ws-01"></a>
 
-## 跨仓验收 MAC-WS-01：同一台 Mac，两个项目
+## 跨仓验收 MAC-WS-01 · 同一台 Mac 上两个项目
 
-1. 在真实 macOS Host `mac-a` 上运行原生 OIC、可写 Filesystem 和 Shell。用 RA 连接 OIS，关闭该工作区 Service 的 MCP 发布。重复同步两次，核对只有一份托管 Service `ra-workspace-mac-a`；它提供 `loom-one` 和 `loom-oi` 两个独立工作区。
-2. 同一 Agent 开两个 Session。S-A 选 `loom-one`，S-B 选 `loom-oi`。通过 S-A 的 Shell 执行 `printf 'ONE-A\n' > result.txt`，通过 S-B 的 Shell 执行 `printf 'OI-B\n' > result.txt`。两边都只使用相对路径。
-3. 等两次写入均获回执，再用**文件读取 Action**先在 S-B、后在 S-A 读取 `result.txt`。S-B 应返回 `OI-B\n`，S-A 应返回 `ONE-A\n`（均以一个 LF 结尾）。断开客户端再打开两个原 Session，重复读取，仍分别得到上述内容。
-4. 对照每个 Run 的 ToolCall 与 OI 的 `call_id`。两次写、两次读和重连后的两次复读均落在同一 Host、同一 Service，按 Session 分成两个不同的 `workspace_ref`。验收保留两侧调用记录、读回文本及 OIC 侧实际目标证据。
-5. 在两份项目的 `.agents/skills/workspace-check/SKILL.md` 中分别放入 `ONE-SKILL-A` 和 `OI-SKILL-B`，并在同一 Mac 执行账户的已授权用户根放入 `shared-check`。检查无历史 Session 的首轮模型请求，其中不预载 Skill 正文。两个 Session 通过 `list_skills` 均能看到本项目的 `workspace-check` 和共享的 `shared-check`；各用 `read_skill` 读取本项目引用，正文只出现本项目标记。把 S-A 的项目引用传给 S-B 必须被拒绝。
+1. 在真实 macOS Host `mac-a` 上运行原生 OIC 和官方工作区管理 App，关闭 MCP 发布。用 RA 发现管理 Service，分别为 `loom-one`、`loom-oi` 选择 Filesystem、Shell、Skills。两个项目复用安装包，各有独立目录、实例、工作区 ID 和聚合执行 Service。重复同步、重连后仍是一个管理入口和两个项目入口。
+2. 同一 Agent 开两个 Session。S-A 选 `loom-one`，S-B 选 `loom-oi`。通过各自的 Shell 分别执行 `printf 'ONE-A\n' > result.txt` 和 `printf 'OI-B\n' > result.txt`。两边只用相对路径。
+3. 两次写入均获回执后，用**文件读取 Action** 先在 S-B、再在 S-A 读取 `result.txt`。依次返回 `OI-B\n` 和 `ONE-A\n`，均以一个 LF 结尾。断开客户端后打开两个原 Session，重复读取得到相同结果。
+4. 对照六次调用的 RA ToolCall、OI `call_id` 和 OIC 实际目标。它们落在同一 Host，每个项目的写读均在本项目的执行 Service 和实际目录内完成。
+5. 两个项目的 `.agents/skills/workspace-check/SKILL.md` 分别含 `ONE-SKILL-A`、`OI-SKILL-B`。同一执行账户的获授用户根另放 `shared-check`。首轮请求不预载正文。分别列举后可读到本项目标记和共享包。将 S-A 的项目引用、分页游标或终端句柄交给 S-B 时应被拒绝。
+6. S-C 同时选择两个项目和一个普通 Service。用 `loom-one_read_file` 与 `loom-oi_read_file` 各读一次同名文件，核对结果。让普通 Service 重复发布其中一个同权限、同执行范围的实例动作。搜索与直接调用只保留工作区入口，另一实例仍独立可用。再添加第二个普通 Service。在下一 Run 用 `search_tools` 分别找到两个普通 Service 各自独有的成员，通过 `code_exec` 调用。核对两份普通 Service 的成员均未进入本轮原生工具列表。
 
-Mac 上的 Filesystem、Shell 和 Skills 能原生安装、加载和调用，是这项验收的前置交付。既有 MCP 联验和其它平台的运行记录可作为回归依据，本项单独记录实测结论。
+## 还需通过的检查
+
+| 场景 | 判据 |
+| --- | --- |
+| 管理与恢复 | 空 Host 创建只读项目，后加 Shell 和 Skills。重复提交或重启不会产生重复实例。部分失败可定位、重试。停用最后一个项目后仍能管理。停用插件或撤权后，专用 Service 不从普通工具入口重新出现。 |
+| 默认与空选 | 同一 Agent 的新 Session 分别省略两项、只清空工作区、只清空 Service、全部清空。四种结果独立正确。修改默认不追改已有 Session。自动接入的新项目仅在授权范围内成为候选。 |
+| 跨来源 | 同一 OIS 的两个地址只产生一份目录项。另一 OIS 的同名项目或同名 Service 保留独立身份。别名冲突可明确解决，原工具名不随选择顺序变化。不同权限不合并。 |
+| 在途操作 | 运行中增删选择，旧 Run 和迟到回执仍指向原来源，下一 Run 使用新集合。撤权后禁止新派发。Host 离线、项目删除或同名重建均不得自动改投，历史和其余可用项目仍可使用。 |
+
+Mac 联验要求原生安装与真实读写，单独记录实测结论。以下回归用例覆盖现有路径，不能替代新增验收。[RA API](../../../tests/acceptance_internal_tools.py) · [托管工作区](../../../tests/acceptance_managed_workspaces.py) · [双仓联验](../../../tests/oi_managed_e2e.py) · [本机安装](../../../deploy/local-workspace/README.md)

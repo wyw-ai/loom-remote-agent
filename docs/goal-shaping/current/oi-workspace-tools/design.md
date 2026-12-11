@@ -1,11 +1,16 @@
-# OI Service 自动成为 Agent 可选的 Toolset
+# OI 接入与工作区管理
 
-2026-11-24 确认的 MCP 接入方案及首轮联验见[首轮目标与记录](../../../spec/goals/oi-workspace-tools.md)。当前设计采用原生 HTTP 连接多个 OIS，按 Host 自动准备工作区 Service，再由 Session 选择 Workspace。[当前目标与 Mac 双项目验收](../../../spec/goals/oi-http-workspaces.md) · [接入规范](../../../spec/reference/oi-http-workspaces.md)
+管理员在 RA 连接一次 OIS，就能在「工作区管理」看到该连接获准管理的 Host，包括还没有工作区的 Host。选择环境和 App 创建项目后，项目就能出现在有权限的 Agent 和 Session 的选择器里。一个会话可以同时使用同一台机器上的多个项目，也可以跨机器、跨 OIS 配合普通 Service 工作。
 
-本次 harness 的目标是提供对接 OI 的官方内部工具插件。部署者接入一个 OIS，插件自动发现获准访问的 Service，把每个 Service 登记为一个 Toolset，把各 Service 发布的成员登记为 Tool。调用方通过 Agent API 或 `agent.yaml` 绑定对应 Toolset；Agent 启动沿用已有集合展开、鉴权和模型工具装配流程。
+## 已确认的分工
 
-例如，OI 已有的 `workbench` Service 将 Host A 的 `computer-use.screenshot` 发布为 `capture_a`，将 `filesystem.view_image` 发布为 `view_on_a`。Agent 绑定 `workbench` 后，模型直接使用这些发布名。传输使用 MCP，工具身份属于 OI；以后执行改为 HTTP API，原 Agent 绑定和模型名字继续有效。
+- Host 上的官方 `workspace` OIApp 管理项目定义、启停和所选 App。OIC 管理安装包和实例，同一份包可给不同项目启动独立实例。OIS 根据实际登记发布每台 Host 的管理 Service 和每个工作区的聚合执行 Service。项目改名、增减 App、重启和重复连接沿用原身份。
+- RA 的 `internal-tools` 同步一次获授权的 HTTP 目录。官方工作区插件复用它发现管理和执行入口、汇总状态、提交管理操作、装配所选项目。普通 Service 继续按一个 Service 一个 Toolset 提供。管理权限单独授予，管理入口、工作区与普通工具不重复出现。
+- Agent 分别限定工作区和普通 Service 的可用范围与默认多选。Session 创建时分别继承或显式选择，允许空选，后续可独立调整。自动发现增加候选项。修改选择从下一 Run 生效，撤权立即约束新派发。
+- 每次调用使用已选工作区或 Service 的稳定别名。同名 Action 在不同实例、目录或权限下保留各自入口。文件、终端和 Skill 在 OI 侧绑定实际项目。RA 记录模型可见名、来源、ToolCall 和 OI 调用号，不接管本地进程或文件操作。
 
-部署方预置目录 Service，分别配置发现和消费身份。成员按完整的 Service 同步结果原子生效。目录读取失败时保留上次完整记录并提示状态。整集合授权覆盖后续新成员，单项授权保留原范围，派发时再核权。回看时由 ModelCall 的实际模型名映射、ToolCall 和 OI 调用号定位来源及结果。
+[本轮目标与跨仓验收](../../../spec/goals/oi-http-workspaces.md) · [管理、装配与迁移规范](../../../spec/reference/oi-http-workspaces.md)
 
-OI 的 `loom-oi` App 负责盘点 Host、已加载的 App、Action 和管理 Service，`skills` App 从目标 Host 的工作区及用户主目录按需读取已有 Skill。验收时由创造者用管理 Service 选取并发布真实 Action，由另一个获授权 Agent 绑定产生的业务 Toolset，操作 Host A 并读回指定 Skill，最后对上两侧调用记录。[目标与验收](../../../spec/goals/oi-workspace-tools.md) · [封板快照](../../archive/oi-workspace-tools/2026-11-24-service-toolsets/design.md)
+## 已有接入
+
+已上线的按 Host 准备固定项目、Session 单选和手工登记方式见[兼容路径](../../../spec/reference/oi-http-workspaces.md#legacy-selection)。已有 MCP 连接、用户自建 Service 及 `loom-oi` 管理能力继续按原配置使用。[首轮目标与记录](../../../spec/goals/oi-workspace-tools.md) · [封板快照](../../archive/oi-workspace-tools/2026-11-24-service-toolsets/design.md)
