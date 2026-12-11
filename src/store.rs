@@ -371,19 +371,6 @@ impl Store {
             )?)
         })
     }
-    pub fn reserve_suggestion(&self, owner: &str, subject: &str, limit: u64) -> Result<bool> {
-        if limit == 0 {
-            return Ok(false);
-        }
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        self.tx(|c|{
-            let written=c.execute("INSERT INTO suggestion_usage(owner,subject,minute,samples) VALUES(?,?,unixepoch()/60,1)
-                ON CONFLICT(owner,subject) DO UPDATE SET minute=excluded.minute,
-                samples=CASE WHEN minute=excluded.minute THEN samples+1 ELSE 1 END
-                WHERE minute<>excluded.minute OR samples<?",params![owner,subject,limit])?;
-            Ok(written==1)
-        })
-    }
     fn tx<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let mut c = self
             .db

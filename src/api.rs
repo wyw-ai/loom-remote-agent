@@ -624,6 +624,42 @@ fn note_error(error: std::io::Error) -> ApiError {
     }
 }
 
+// Automatic suggestions run on every eligible turn. Keep only recent dialogue
+// text, including the beginning and conclusion of a long answer.
+fn recent_suggestion_text(item: &Value) -> Option<Value> {
+    let role = item["role"].as_str()?;
+    if !matches!(role, "user" | "assistant") {
+        return None;
+    }
+    let content = &item["content"];
+    let text = content
+        .as_str()
+        .or_else(|| {
+            content
+                .as_array()?
+                .iter()
+                .find(|part| part["type"] == "text")?["text"]
+                .as_str()
+        })?
+        .trim();
+    if text.is_empty() {
+        return None;
+    }
+    let clipped;
+    let text = if text.chars().nth(1024).is_some() {
+        let end = text.char_indices().rev().nth(510)?.0;
+        clipped = format!(
+            "{}…{}",
+            text.chars().take(512).collect::<String>(),
+            &text[end..]
+        );
+        &clipped
+    } else {
+        text
+    };
+    Some(json!({"role":role,"content":text}))
+}
+
 async fn suggestion(app: &App, who: &Identity, s: &str, body: &Value) -> ApiResult {
     let owner = who.owner.as_str();
     let subject = who.subject.as_deref().unwrap_or(owner);
@@ -665,28 +701,39 @@ async fn suggestion(app: &App, who: &Identity, s: &str, body: &Value) -> ApiResu
     let Some(prompt) = plugin["prompt"].as_str().filter(|p| !p.trim().is_empty()) else {
         return Ok(empty);
     };
-    if !app.db.reserve_suggestion(
+    let automatic = body["automatic"] == true;
+    let Some(sample_id) = app.db.start_suggestion_usage(
         owner,
+        s,
         subject,
         access["max_samples_per_minute"].as_u64().unwrap_or(0),
-    )? {
+        if automatic {
+            body["after_reply_id"].as_str()
+        } else {
+            None
+        },
+    )?
+    else {
         return Ok(empty);
-    }
-    let visible = Value::Array(
-        items
-            .iter()
-            .filter(|m| {
-                (m["event"]["visibility"] != "agent" || access["read_private"] == true)
-                    && m["role"] != "tool"
-            })
-            .cloned()
-            .collect(),
-    );
+    };
+    let visible = items.iter().filter(|m| {
+        (m["event"]["visibility"] != "agent" || access["read_private"] == true)
+            && m["role"] != "tool"
+    });
+    let messages = if automatic {
+        let mut recent: Vec<_> = visible
+            .rev()
+            .filter_map(recent_suggestion_text)
+            .take(6)
+            .collect();
+        recent.reverse();
+        recent
+    } else {
+        crate::engine::chat_history(&Value::Array(visible.cloned().collect()))
+    };
     let route = model.route();
-    let messages = crate::engine::chat_history(&visible);
     let timeout =
         std::time::Duration::from_millis(access["timeout_ms"].as_u64().unwrap_or(15000).min(60000));
-    let sample_id = app.db.start_suggestion_usage(owner, s)?;
     let sample = tokio::time::timeout(
         timeout,
         context::suggest(&app.http, &route, &messages, prompt),

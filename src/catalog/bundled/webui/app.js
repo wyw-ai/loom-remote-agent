@@ -302,9 +302,13 @@
     el('goal-toggle').disabled=!ready || !!thread?.active;
     const options = extras();
     el('goal-toggle').setAttribute('aria-pressed',String(!!options?.goal));
-    el('suggest-next').hidden=!thread?.reply || !ready || !!thread?.active || !!prompt.value.trim();
-    el('suggested-draft').hidden=!thread?.suggestion || !ready || !!prompt.value.trim();
-    el('suggested-draft').textContent=thread?.suggestion||'';
+    const offer = ready && canSuggest(thread);
+    const suggestion = offer && thread.suggestion;
+    el('suggest-next').hidden = !offer || !!suggestion;
+    el('suggest-next').disabled = !!thread?.suggesting;
+    el('suggest-next').textContent = thread?.suggesting ? '推荐中…' : '推荐';
+    el('suggested-draft').hidden = !suggestion;
+    el('suggested-draft').disabled = !!thread?.accepting;
     renderAttachment(options);
     el('new-session').disabled = !!account && (!account.chatAgents.length || !!workspace?.creating);
     el('create-agent').hidden = !account || !!account.chatAgents.length;
@@ -320,11 +324,11 @@
     stop.hidden = !active || active.status === 'waiting_delivery';
     stop.disabled = !!control?.busy || !!pending?.busy;
     const agentName = workspace?.agent.name || workspace?.agent.id || 'Agent';
-    prompt.placeholder = thread?.question ? '回答 Agent 的问题…' : active && active.status !== 'waiting_delivery' ? '补充说明，发给这次运行…' : '给 ' + agentName + ' 发消息，/ 选操作，@ 选工具';
+    prompt.placeholder = suggestion || (thread?.question ? '回答 Agent 的问题…' : active && active.status !== 'waiting_delivery' ? '补充说明，发给这次运行…' : '给 ' + agentName + ' 发消息，/ 选操作，@ 选工具');
     const sendLabel = canContinue ? (thread?.historyLength ? '继续运行' : '运行') :
       thread?.question ? '发送回答' : active && active.status !== 'waiting_delivery' ? '补充输入' : '发送消息';
     el('send-label').textContent = canContinue ? sendLabel : '';
-    el('run-hint').hidden = !canContinue;
+    el('run-hint').hidden = !canContinue || !!suggestion;
     el('send-keys').hidden = blank || el('send').disabled;
     el('send').firstElementChild.className = canContinue ? 'icon icon-run' : 'icon icon-up';
     el('send').title = sendLabel;
@@ -1304,7 +1308,9 @@
       refreshUsage(t);
       const final = items.at(-1);
       const reply = final?.role==='assistant' ? final.run_id : null;
-      if(reply!==t.reply){t.reply=reply;t.suggestion='';}
+      if (active || reply !== t.reply) clearSuggestion(t);
+      t.reply = reply;
+      if (active) t.observedRun = active.id;
       t.loaded = true;
       t.failures = 0;
       const pending = identity.pending.get(t.session.id);
@@ -1314,6 +1320,10 @@
       if (last && terminal.has(last.status) && t.finishedRun !== last.id) {
         t.finishedRun = last.id;
         loadHints(workspace);
+        // Loading a completed transcript must not start a new model call.
+        if (!active && last.status === 'completed' && last.id === reply && t.observedRun === reply) {
+          requestSuggestion(t, true);
+        }
       }
       if (control?.error) setStatus(control.error, 'error');
       else if (control?.busy) setStatus(control.action === 'stop' ? '正在停止…' : '正在继续运行…');
@@ -1359,6 +1369,7 @@
       identity.pending.set(sid, submission);
     }
     submission.busy = true;
+    clearSuggestion(t);
     t.following = true;
     submission.error = '';
     updateControls();
@@ -1383,6 +1394,7 @@
       identity.extras.delete('session:'+sid);
       if (identity === account && thread?.session.id === sid) {
         prompt.value = '';
+        thread.observedRun = delivered.run_id;
         thread.loaded = false;
         thread.writes++;
         await refresh(thread);
@@ -1409,17 +1421,19 @@
       who.controls.set(sid, control);
     }
     control.busy = true;
+    clearSuggestion(t);
     control.error = '';
     t.following = true;
     setStatus(action === 'stop' ? '正在停止…' : '正在继续运行…');
     updateControls();
     try {
-      await request(who, 'sessions/' + pathId(sid) + '/control', {
+      const result = await request(who, 'sessions/' + pathId(sid) + '/control', {
         body: action === 'stop' ? {action, run_id: run} : {action, expected_previous_run_id: control.previousRun},
         key: control.key,
       });
       who.controls.delete(sid);
       if (account === who && thread?.session.id === sid) {
+        if (action === 'continue') thread.observedRun = result.run_id;
         thread.loaded = false;
         thread.writes++;
         await refresh(thread);
@@ -1589,12 +1603,25 @@
   mobile.addEventListener('change', () => drawer(document.body.classList.contains('sidebar-open')));
   document.addEventListener('keydown', e => { if (e.key === 'Escape') drawer(false); });
   prompt.addEventListener('input', () => {
-    if(thread){thread.draftVersion=(thread.draftVersion||0)+1;thread.suggestion='';}
+    if (thread) clearSuggestion(thread);
     if (thread) account.drafts.set(thread.session.id, prompt.value);
     else if (workspace) account.emptyDrafts.set(workspace.agent.id, prompt.value);
     updateControls();
   });
   prompt.addEventListener('keydown', e => {
+    if (thread?.suggestion && canSuggest(thread) && !e.isComposing && e.keyCode !== 229 &&
+        !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        acceptSuggestion();
+        return;
+      }
+      if (e.key === 'Escape') {
+        clearSuggestion(thread);
+        updateControls();
+        return;
+      }
+    }
     if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.shiftKey) {
       e.preventDefault();
       if (prompt.value.trim()) send();
@@ -1610,6 +1637,7 @@
     event.target.value='';
     if(!file || !o)return;
     if(file.size>8*1024*1024){setStatus('图片超过 8 MiB','error');return;}
+    if (thread) clearSuggestion(thread);
     const ticket=(o.uploadTicket||0)+1;
     o.uploadTicket=ticket;
     o.uploading=true;updateControls();
@@ -1622,28 +1650,48 @@
     }catch(e){if(extras()===o)setStatus(e.message,'error');}
     finally{if(o.uploadTicket===ticket){o.uploading=false;if(extras()===o)updateControls();}}
   });
-  el('suggest-next').addEventListener('click',async()=>{
-    const t=thread,reply=t?.reply,version=t?.historyLength, draft=t?.draftVersion||0;
-    if(!reply||prompt.value.trim())return;
+  function canSuggest(t) {
+    const o = extras();
+    return t && thread === t && t.loaded && t.reply && !t.active && !t.savingWorkspace &&
+      !account.pending.get(t.session.id)?.busy && !account.controls.get(t.session.id)?.busy &&
+      !prompt.value && !o?.attachment && !o?.uploading;
+  }
+
+  function clearSuggestion(t) {
+    t.suggestion = '';
+    t.suggesting = t.accepting = null;
+  }
+
+  async function requestSuggestion(t, automatic = false) {
+    if (!canSuggest(t) || t.suggesting || t.suggestion) return;
+    const ticket = {expected_version: t.historyLength, after_reply_id: t.reply};
+    if (automatic) ticket.automatic = true;
+    t.suggesting = ticket;
+    updateControls();
     try{
-      el('suggest-next').disabled=true;
-      const r=await request(account,'sessions/'+pathId(t.session.id)+'/suggestions',{body:{expected_version:version,after_reply_id:reply},signal:t.controller.signal});
-      if(thread!==t || t.reply!==reply || t.historyLength!==version || (t.draftVersion||0)!==draft || prompt.value.trim())return;
-      if(r.based_on_version===version && typeof r.suggestion==='string')t.suggestion=r.suggestion;
-      else setStatus('当前没有可用的推荐草稿。');
-      updateControls();
-    }catch(e){if(thread===t)setStatus(e.message,'error');}
-    finally{
-      el('suggest-next').disabled=false;
-      if(thread===t) refreshUsage(t);
+      const r = await request(account, 'sessions/' + pathId(t.session.id) + '/suggestions',
+        {body: ticket, signal: t.controller.signal});
+      if (t.suggesting !== ticket || !canSuggest(t) || t.reply !== ticket.after_reply_id ||
+          t.historyLength !== ticket.expected_version) return;
+      if (r.based_on_version === t.historyLength && typeof r.suggestion === 'string' && r.suggestion.trim()) {
+        t.suggestion = r.suggestion;
+      } else if (!automatic) setStatus('当前没有可用的推荐草稿。');
+    } catch (e) {
+      if (!automatic && thread === t && t.suggesting === ticket) setStatus(e.message, 'error');
+    } finally {
+      if (t.suggesting === ticket) t.suggesting = null;
+      if (thread === t) { updateControls(); refreshUsage(t); }
     }
-  });
-  el('suggested-draft').addEventListener('click', async () => {
+  }
+
+  async function acceptSuggestion() {
     const t = thread, suggestion = t?.suggestion, version = t?.historyLength;
-    if (!suggestion || prompt.value.trim()) return;
+    if (!suggestion || !canSuggest(t) || t.accepting) return;
+    const ticket = t.accepting = {};
+    updateControls();
     try {
       const latest = await request(account, 'sessions/' + pathId(t.session.id), {signal: t.controller.signal});
-      if (thread !== t || t.suggestion !== suggestion || prompt.value.trim()) return;
+      if (t.accepting !== ticket || !canSuggest(t)) return;
       t.suggestion = '';
       if (latest.version !== version || t.historyLength !== version) {
         await refresh(t);
@@ -1653,10 +1701,16 @@
       prompt.value = suggestion;
       prompt.dispatchEvent(new Event('input'));
       prompt.focus();
+      prompt.setSelectionRange(suggestion.length, suggestion.length);
     } catch (e) {
-      if (thread === t) setStatus(e.message, 'error');
+      if (thread === t && t.accepting === ticket) setStatus(e.message, 'error');
+    } finally {
+      if (t.accepting === ticket) t.accepting = null;
+      if (thread === t) updateControls();
     }
-  });
+  }
+  el('suggest-next').addEventListener('click', () => requestSuggestion(thread));
+  el('suggested-draft').addEventListener('click', acceptSuggestion);
   drawer(false);
   updateControls();
   restoreLogin().then(() => {

@@ -1049,6 +1049,40 @@ class ContextAcceptance(unittest.TestCase):
         self.assertEqual(self.calls(failed), [])
         self.assertEqual(self.calls(failed, "tool"), [])
 
+    def test_automatic_suggestion_once_per_reply_with_recent_text(self):
+        self.provider.respond = lambda p: answer("已记录")
+        for text in ("old-marker", "第二轮", "第三轮"):
+            self.run_wait(text)
+        run = self.run_wait("开头" + "长" * 1500 + "结尾")
+        history = self.history()
+        self.provider.respond = lambda p: answer("再检查一次")
+        path = f"sessions/{self.sid}/suggestions"
+        body = {
+            "expected_version": self.app.api("GET", f"sessions/{self.sid}")["version"],
+            "after_reply_id": run["id"],
+            "automatic": True,
+        }
+        before = len(self.provider.calls)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            requests = [executor.submit(self.app.api, "POST", path, body) for _ in range(2)]
+            results = [r.result()["suggestion"] for r in requests]
+        self.assertCountEqual(results, ["再检查一次", None])
+        self.assertIsNone(self.app.api("POST", path, body)["suggestion"])
+        self.assertEqual(len(self.provider.calls), before + 1)
+        payload = self.provider.calls[-1]
+        self.assertNotIn("tools", payload)
+        recent = json.loads(payload["messages"][1]["content"])
+        self.assertEqual(len(recent), 6)
+        self.assertNotIn("old-marker", str(recent))
+        self.assertEqual(recent[0]["content"], "第二轮")
+        self.assertEqual(recent[-1]["content"], "已记录")
+        clipped = recent[-2]["content"]
+        self.assertEqual(len(clipped), 1024)
+        self.assertTrue(clipped.startswith("开头") and clipped.endswith("结尾"))
+        self.assertEqual(self.sample(run)["suggestion"], "再检查一次")
+        self.assertEqual(len(self.provider.calls), before + 2)
+        self.assertEqual(self.history(), history)
+
     def test_c09_c10_c11_suggestions_scope_stale_response_and_manual_send(self):
         event = self.app.api(
             "POST",

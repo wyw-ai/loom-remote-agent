@@ -1,4 +1,5 @@
 use super::*;
+use sha2::{Digest, Sha256};
 
 #[derive(Default)]
 struct Totals {
@@ -245,10 +246,43 @@ fn report(c: &Connection, owner: &str, id: &str, session_scope: bool) -> Result<
 }
 
 impl Store {
-    pub fn start_suggestion_usage(&self, owner: &str, session_id: &str) -> Result<String> {
+    // The usage row doubles as a claim for a single automatic sample. Issue the
+    // claim and charge the per-minute limit in the same write transaction.
+    pub fn start_suggestion_usage(
+        &self,
+        owner: &str,
+        session_id: &str,
+        subject: &str,
+        limit: u64,
+        automatic_reply: Option<&str>,
+    ) -> Result<Option<String>> {
+        if limit == 0 {
+            return Ok(None);
+        }
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let key = match automatic_reply {
+            Some(reply) => {
+                let scope = serde_json::to_vec(&(owner, subject, session_id, reply))?;
+                format!("sample_auto_{:x}", Sha256::digest(scope))
+            }
+            None => id("sample"),
+        };
         self.tx(|c| {
             load(c, owner, "session", session_id)?;
-            let key = id("sample");
+            if automatic_reply.is_some() && c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM objects WHERE kind='suggestion_usage' AND id=?)",
+                [&key], |row| row.get::<_, bool>(0),
+            )? {
+                return Ok(None);
+            }
+            let written = c.execute(
+                "INSERT INTO suggestion_usage(owner,subject,minute,samples) VALUES(?,?,unixepoch()/60,1)
+                 ON CONFLICT(owner,subject) DO UPDATE SET minute=excluded.minute,
+                 samples=CASE WHEN minute=excluded.minute THEN samples+1 ELSE 1 END
+                 WHERE minute<>excluded.minute OR samples<?", params![owner,subject,limit])?;
+            if written == 0 {
+                return Ok(None);
+            }
             create(
                 c,
                 owner,
@@ -257,7 +291,7 @@ impl Store {
                 Some(session_id),
                 json!({"status":"pending"}),
             )?;
-            Ok(key)
+            Ok(Some(key))
         })
     }
 
@@ -402,9 +436,12 @@ mod tests {
 
         // Recommendations are session-only. Settling a sample twice must not duplicate
         // billing or preserve provider-specific free-text metadata about private materials.
-        let sample = store.start_suggestion_usage("u", "s").unwrap();
+        let sample = store
+            .start_suggestion_usage("u", "s", "u", 30, None)
+            .unwrap()
+            .unwrap();
         assert!(matches!(
-            store.start_suggestion_usage("other", "s"),
+            store.start_suggestion_usage("other", "s", "other", 30, None),
             Err(StoreError::NotFound)
         ));
         let raw = json!({"prompt_tokens":9,"completion_tokens":3,"secret_text":"private"});

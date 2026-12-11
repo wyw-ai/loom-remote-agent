@@ -249,7 +249,6 @@ button.desk-row:hover { background:var(--soft); }
 #compose-chips { margin-bottom:6px; }
 .compose-tool { color:var(--muted); padding:3px 7px; min-height:26px; }
 .compose-tool[aria-pressed=true] { background:var(--accent-soft); color:var(--accent-ink); }
-#suggested-draft { margin:0 0 8px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #send-hint { margin-left:auto; }
 .desk-inline-image { display:block; max-width:min(100%,600px); max-height:50vh; margin:8px 0; border-radius:8px; object-fit:contain; }
 

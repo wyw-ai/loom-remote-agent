@@ -6,6 +6,7 @@ const path = require('node:path');
 const { chromium } = require(process.env.LOOM_PLAYWRIGHT_MODULE || 'playwright');
 const base = process.env.LOOM_BROWSER_BASE;
 const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jV90AAAAASUVORK5CYII=';
+const nextMessage = '再检查一次记录';
 
 const button = (p, name) => p.getByRole('button', { name, exact: true });
 async function openRail(p) {
@@ -145,6 +146,8 @@ async function consoleWorkflow(p) {
 
   // The model emits its final chunk only after the real UI has switched to management.
   assert.equal((await read('runs/' + live.run_id)).status, 'running');
+  const sampled = async () => (await read('sessions/' + live.session_id + '/usage')).suggestions.calls.total;
+  assert.equal(await sampled(), 0, 'No sampling while the assistant is streaming');
   assert.equal((await fetch(process.env.LOOM_BROWSER_RELEASE, {method:'POST'})).status, 204);
   await waitRun(live.run_id, 'completed');
   const finalText = p.locator('#messages').getByText('当前批次的检查均已结束，可以开始发布。', {exact:true});
@@ -153,6 +156,7 @@ async function consoleWorkflow(p) {
   await p.locator('#desk-chat').click();
   await finalText.waitFor();
   assert.equal(await p.locator('#prompt').inputValue(), draft);
+  assert.equal(await sampled(), 0, 'An existing draft takes precedence over automatic suggestions');
   assert.equal(await p.locator('#messages .message-assistant').count(), 1);
   assert.equal(new URLSearchParams(new URL(p.url()).hash.slice(1)).get('session'), live.session_id);
 
@@ -207,23 +211,54 @@ async function usageFigures(page) {
   const session = await created.json();
   const link = '#agent=desktop&session=' + session.id;
   await login(page, 'admin-token', link);
+  const input = page.locator('#prompt');
+  const suggestionURL = base + '/api/sessions/' + session.id + '/suggestions';
+  const samples = [];
+  const record = request => {
+    if (request.url() === suggestionURL && request.method() === 'POST') samples.push(request.postDataJSON());
+  };
+  page.on('request', record);
   const meter = page.locator('#session-usage');
   const metric = name => meter.locator('[data-metric="' + name + '"]');
-  for (const [prompt, runTokens, sessionTokens] of [['统计第一轮',100,100], ['统计第二轮',150,250]]) {
+  const replies = [];
+  for (const [prompt, runTokens, sessionTokens] of [['统计第一轮',100,130], ['统计第二轮',150,310]]) {
     const job = await send(page,prompt);
     assert.equal(job.session_id, session.id, 'The requested session deep link must own the new Run');
     await waitRun(job.run_id,'completed');
     const receipt = page.locator('#messages .run-usage[data-run-id="' + job.run_id + '"]');
     await receipt.filter({hasText:runTokens + ' token'}).first().waitFor();
+    await page.locator('#prompt[placeholder="' + nextMessage + '"]').waitFor();
+    assert.equal(await input.inputValue(), '', 'Suggestion is not a draft until accepted');
+    replies.push(job.run_id);
+    assert.deepEqual(samples.map(s => [s.automatic, s.after_reply_id]), replies.map(id => [true, id]));
     await metric('tokens').filter({hasText:new RegExp('^'+sessionTokens+'$')}).waitFor();
     assert.match(await receipt.first().textContent(), /秒/);
+    if (replies.length === 1) {
+      const before = await read('sessions/' + session.id + '/context/items');
+      await input.press('Shift+Tab');
+      assert.equal(await input.inputValue(), '');
+      assert.ok(await input.evaluate(node => node !== document.activeElement));
+      await input.press('Tab');
+      await page.waitForFunction(text => document.querySelector('#prompt').value === text, nextMessage);
+      await input.fill('改写推荐');
+      await input.press('Tab');
+      assert.equal(await input.inputValue(), '改写推荐');
+      assert.ok(await input.evaluate(node => node !== document.activeElement));
+      assert.deepEqual(await read('sessions/' + session.id + '/context/items'), before);
+    } else {
+      await input.fill('我自己写');
+      await input.fill('');
+      assert.notEqual(await input.getAttribute('placeholder'), nextMessage);
+    }
   }
   await meter.locator('summary').click();
   assert.match(await meter.innerText(), /50%/);
   assert.match(await metric('speed').textContent(), /tok\/s/);
   const snapshot = await read('sessions/' + session.id + '/usage');
   assert.equal(snapshot.runs.length,2);
-  assert.deepEqual([snapshot.tokens.input,snapshot.tokens.output,snapshot.tokens.total],[200,50,250]);
+  assert.deepEqual([snapshot.tokens.input,snapshot.tokens.output,snapshot.tokens.total],[248,62,310]);
+  assert.equal(snapshot.suggestions.calls.total, 2);
+  assert.equal(snapshot.suggestions.tokens.total, 60);
   assert.equal(snapshot.cache.hit_rate,0.5);
   assert.ok(snapshot.speed.output_tokens_per_second > 0);
   const last = snapshot.runs.find(run => run.tokens.total===150);
@@ -238,10 +273,30 @@ async function usageFigures(page) {
     headers:{Authorization:'Bearer other-token'},
   });
   assert.equal(forbidden.status(),404);
-  await login(page,'admin-token',link);
-  await metric('tokens').filter({hasText:/^250$/}).waitFor();
+  await page.goto(base + '/webui/' + link);
+  await page.reload();
+  await metric('tokens').filter({hasText:/^310$/}).waitFor();
+  assert.equal(samples.length, 2, 'Opening completed history must not sample it again');
+  // Hold a real result until the user has typed and cleared a draft.
+  await page.route(suggestionURL, async route => {
+    const response = await route.fetch();
+    await input.fill('先不采用');
+    await input.fill('');
+    await route.fulfill({response});
+  }, {times: 1});
   await page.locator('#suggest-next').click();
-  await metric('tokens').filter({hasText:/^280$/}).waitFor();
+  await metric('tokens').filter({hasText:/^340$/}).waitFor();
+  assert.equal(samples.length, 3);
+  assert.notEqual(samples[2].automatic, true);
+  assert.notEqual(await input.getAttribute('placeholder'), nextMessage);
+  assert.equal(await input.inputValue(), '');
+  await page.locator('#suggest-next').click();
+  await page.locator('#prompt[placeholder="' + nextMessage + '"]').waitFor();
+  await input.press('Escape');
+  assert.notEqual(await input.getAttribute('placeholder'), nextMessage);
+  assert.equal(await input.inputValue(), '');
+  assert.equal(await page.locator('#suggested-draft').isHidden(), true);
+  page.off('request', record);
   const afterSuggestion = await read('sessions/' + session.id + '/usage');
   assert.deepEqual(afterSuggestion.runs.map(r=>r.tokens.total).sort((a,b)=>a-b), [100,150]);
   await page.setViewportSize({width:390,height:844});
@@ -350,6 +405,7 @@ async function sessionControls(page) {
   assert.deepEqual((await stopped).request().postDataJSON(), {action:'stop', run_id:waiting.run_id});
   await waitRun(waiting.run_id, 'cancelled');
   await page.locator('#messages .message-system').filter({hasText:'停止运行'}).waitFor();
+  assert.equal((await read('sessions/' + other + '/usage')).suggestions.calls.total, 0);
   assert.equal(await page.locator('#prompt').inputValue(), '之后再核对');
   assert.equal(await page.locator('#messages .message-user').count(), 1);
 }
@@ -531,9 +587,11 @@ async function conversation(p) {
   await p.locator('#messages').getByText('收到图片', { exact: true }).waitFor();
   await button(p, '查看图片').click();
   await p.locator('#messages img').waitFor();
-  await p.locator('#suggest-next').click();
+  await p.locator('#prompt[placeholder="' + nextMessage + '"]').waitFor();
+  assert.equal(await p.locator('#prompt').inputValue(), '');
   await p.locator('#suggested-draft').click();
-  await p.waitForFunction(() => document.getElementById('prompt').value === '再检查一次记录');
+  await p.waitForFunction(text => document.getElementById('prompt').value === text, nextMessage);
+  assert.equal((await read('sessions/' + r.session_id + '/runs')).length, 1);
 
   await p.locator('#session-details').click();
   await button(p, '预览模型上下文').click();

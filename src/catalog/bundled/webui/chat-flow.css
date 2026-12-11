@@ -68,6 +68,8 @@ body:not(.in-desk) main:has(#empty-state:not([hidden])) .composer-area {
   font-size: 15px; line-height: 1.6;
 }
 #prompt::placeholder { color: #75756f; }
+#suggested-draft kbd { font: inherit; line-height: 1.25; padding: 1px 4px; border: 1px solid var(--line); border-radius: 4px; }
+@media (pointer: coarse) { #suggested-draft kbd { display: none; } }
 .composer-actions { min-height: 32px; gap: 6px; margin-top: 3px; }
 .composer-tools { gap: 2px 7px; }
 .compose-tool {
