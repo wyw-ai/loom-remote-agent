@@ -239,6 +239,21 @@ fn apply_delivery(
                         |row| row.get(0),
                     )
                     .optional()?;
+                // Pin the OIS project as part of admission, before the first model call.
+                // Explicit null distinguishes an unavailable project from a pre-upgrade Run.
+                let managed: Option<String> = c.query_row(
+                    "SELECT CASE WHEN count(DISTINCT revision) = 1 THEN min(revision) END FROM (
+                        SELECT document->>'$.binding.managed.revision' revision
+                        FROM catalog_current JOIN catalog_versions USING(kind,id,rev)
+                        WHERE kind='tool' AND document->>'$.source'='oi'
+                        AND document->>'$.instance'=?1
+                        AND document->>'$.binding.managed.workspace_ref'=?2
+                        AND document->>'$.settings_revision'=?3
+                    )",
+                    params![instance, field(&workspace, "workspace_ref")?, revision],
+                    |row| row.get(0),
+                )?;
+                workspace["managed_revision"] = json!(managed);
                 workspace["settings_revision"] = json!(revision);
             }
             let run = create(

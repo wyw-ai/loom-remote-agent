@@ -782,7 +782,7 @@ window.createLoomDesk = function createLoomDesk(client) {
     link.href = verification.href;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
-    copy.append(node('p', '', '在 OIS 授权页输入验证码，选择允许 RA 使用的服务。'),
+    copy.append(node('p', '', '在 OIS 授权页输入验证码。授权工作区后，当前账户的 Agent 可以在新建会话时选择已就绪的主机。'),
       node('code', 'oi-user-code', pairing.user_code), link);
     if (['127.0.0.1', '[::1]', 'localhost'].includes(verification.hostname) &&
         !['127.0.0.1', '[::1]', 'localhost'].includes(location.hostname)) {
@@ -818,11 +818,14 @@ window.createLoomDesk = function createLoomDesk(client) {
     if (!actor?.admin) return;
     if (settings.transport === 'oi-http') {
       edit('工作区与工具设置', [
-        field('workspaces', '已发布的项目工作区', settings.workspaces || [], 'json'),
+        field('auto_workspaces', '自动发现主机工作区', settings.auto_workspaces === true, 'checkbox',
+          {hint:'当前账户下的 Agent 可以选择 OIS 授权的工作区。选择后才会加入该项目的工具。'}),
+        field('workspaces', '手动登记的固定项目（可选）', settings.workspaces || [], 'json'),
         field('service_aliases', 'Service 的工具名前缀', settings.service_aliases || {}, 'json'),
         field('refresh_interval_secs', '刷新间隔（秒）', settings.refresh_interval_secs || 30, 'number'),
       ], async (values) => {
         await requestFor(actor, 'settings/' + eid(instance.id), 'PATCH', {...rev(settings), ...values,
+          workspace_owner:settings.workspace_owner || actor.owner,
           refresh_interval_secs: Number(values.refresh_interval_secs)});
         await open('plugins', instance.id, {replace: true});
       });
@@ -951,6 +954,15 @@ window.createLoomDesk = function createLoomDesk(client) {
     for (const item of discovery.conflicts || []) {
       view.append(node('p', 'oi-notice', item.agent_id + ' · ' + item.error));
     }
+    const workspaceIssues = {
+      SKILLS_UNAVAILABLE:'文件和终端可用，Skills 尚未就绪。安装并授权后会自动加入。',
+      FILES_OR_TERMINAL_UNAVAILABLE:'请确认文件与终端工具已就绪，并指向同一项目目录。',
+      AMBIGUOUS_WORKSPACE:'同一项目有多个来源，请在 OIC 中指定各工具所属的项目。',
+      SERVICE_ID_CONFLICT:'工作区 Service 名已被占用，请在 OIS 中指定其他名称。',
+    };
+    for (const issue of discovery.workspace_issues || []) {
+      view.append(node('p', 'oi-notice', issue.host + ' · ' + (workspaceIssues[issue.code] || issue.code)));
+    }
     const cards = node('div', 'oi-services');
     for (const service of services) {
       const card = node('article', 'oi-service');
@@ -975,6 +987,14 @@ window.createLoomDesk = function createLoomDesk(client) {
         detail.append(rest); items.append(detail);
       } else if (!members.length) items.append(node('small', '', '暂无工具'));
       card.append(items);
+      if (service.workspaces?.length) {
+        for (const project of service.workspaces) {
+          card.append(node('p', 'oi-notice', project.host + ' / ' + project.workspace_ref +
+            (settings.auto_workspaces ? ' · 新建会话时可选' : ' · 自动接入已关闭')));
+        }
+        cards.append(card);
+        continue;
+      }
       const bound = agents.filter((a) => (a.tools || []).some((b) => b?.toolset === service.id) && a.grants?.toolsets?.includes(service.id));
       const actions = controls();
       const available = agents.filter((a) => !bound.includes(a));

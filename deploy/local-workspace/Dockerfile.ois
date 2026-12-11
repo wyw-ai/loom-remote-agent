@@ -1,0 +1,5 @@
+FROM debian:12-slim
+COPY --chmod=0555 ois /usr/local/bin/ois
+USER 65532:65532
+ENV HOME=/data
+ENTRYPOINT ["/usr/local/bin/ois", "--config", "/etc/loom-ois.yaml", "start", "--foreground"]

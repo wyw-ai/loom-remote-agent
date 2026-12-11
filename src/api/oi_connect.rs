@@ -47,6 +47,69 @@ pub(crate) fn secure_token_transport(url: &Url) -> bool {
     url.scheme() == "https" || loopback(url)
 }
 
+// A co-installed OIS may pre-authorize just the workspace scope. The secret
+// never becomes a plugin setting and cannot be redirected by editing a URL.
+pub(crate) fn local_workspace_token(url: &Url, instance: &str) -> Option<String> {
+    let configured = origin(&std::env::var("LOOM_OI_LOCAL_URL").ok()?).ok()?;
+    if !loopback(url)
+        || configured != *url
+        || std::env::var("LOOM_OI_LOCAL_INSTANCE_ID").ok()?.trim() != instance
+    {
+        return None;
+    }
+    std::env::var("LOOM_OI_LOCAL_WORKSPACE_TOKEN")
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
+pub(crate) async fn bootstrap_local(app: &App) -> Result<()> {
+    if std::env::var_os("LOOM_OI_LOCAL_WORKSPACE_TOKEN").is_none() {
+        return Ok(());
+    }
+    let url = origin(&std::env::var("LOOM_OI_LOCAL_URL")?)?;
+    let instance = std::env::var("LOOM_OI_LOCAL_INSTANCE_ID")?;
+    ensure!(
+        local_workspace_token(&url, &instance).is_some() && !instance.is_empty(),
+        "local workspace needs a loopback OIS and a pinned instance"
+    );
+    let owner = std::env::var("LOOM_OI_LOCAL_OWNER").ok();
+    let admins = app
+        .cfg
+        .tokens
+        .values()
+        .filter(|p| p.admin && owner.as_ref().is_none_or(|name| name == &p.owner))
+        .collect::<Vec<_>>();
+    let who = admins
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("local workspace owner is not an administrator"))?;
+    ensure!(
+        admins.iter().all(|p| p.owner == who.owner),
+        "multiple administrators: set LOOM_OI_LOCAL_OWNER"
+    );
+    let base = url.origin().ascii_serialization();
+    let existing = connections(app, who)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.1))?;
+    if let Some(b) = existing
+        .iter()
+        .find(|b| b.identity.as_deref() == Some(&instance))
+    {
+        ensure!(
+            b.url == base,
+            "local OIS identity already linked at another address"
+        );
+        if !b.pending {
+            return Ok(());
+        }
+    }
+    // Seed only configuration. The normal catalog loop performs authenticated
+    // discovery and retries while the separately supervised OIC/OIS start up.
+    enable(app, who, &base, &instance)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.1))?;
+    Ok(())
+}
+
 fn upstream(msg: &str) -> ApiError {
     ApiError(StatusCode::BAD_GATEWAY, msg.to_owned())
 }
@@ -129,7 +192,11 @@ pub(crate) async fn verify_identity(
     Ok(())
 }
 
-async fn grants(app: &App, url: &Url, token: Option<&str>) -> Result<(usize, bool), ApiError> {
+async fn grants(
+    app: &App,
+    url: &Url,
+    token: Option<&str>,
+) -> Result<(usize, bool, bool), ApiError> {
     let mut req = app.http.get(url.join(CATALOG).expect("static OIS route"));
     if let Some(token) = token {
         if !secure_token_transport(url) {
@@ -151,7 +218,7 @@ async fn grants(app: &App, url: &Url, token: Option<&str>) -> Result<(usize, boo
     let protected = v["requires_pairing"]
         .as_bool()
         .ok_or_else(|| upstream("OIS 缺少配对状态。"))?;
-    Ok((items.len(), protected))
+    Ok((items.len(), protected, v["workspace_pairing"] == true))
 }
 
 async fn manage(app: &App, who: &Identity, method: &str, path: &str, body: Value) -> ApiResult {
@@ -341,7 +408,8 @@ async fn enable(app: &App, who: &Identity, base: &str, identity: &str) -> Result
         }
         let settings = manage(app, who, "GET", &config, json!({})).await?;
         if settings.get("base_url").is_none() {
-            let change = json!({"expected_revision":"","transport":"oi-http","ois_instance_id":identity,"base_url":base});
+            let change = json!({"expected_revision":"","transport":"oi-http","ois_instance_id":identity,"base_url":base,
+                "auto_workspaces":true,"workspace_owner":who.owner,"refresh_interval_secs":5});
             if let Err(e) = manage(app, who, "PATCH", &config, change).await {
                 if e.0 == StatusCode::CONFLICT {
                     continue;
@@ -400,6 +468,26 @@ async fn finish(
         Some(b) => b,
         None => enable(app, who, base, identity).await?,
     };
+    // Older HTTP connections can opt in through the same OIS approval step.
+    // Don't overwrite an administrator's opt-out or change an existing owner.
+    let path = format!("/settings/{}", linked.key);
+    let settings = manage(app, who, "GET", &path, json!({})).await?;
+    if settings.get("auto_workspaces").is_none()
+        && settings.get("workspace_owner").is_none()
+        && paired_token(&app.cfg.home, base, identity)
+            .map_err(storage)?
+            .is_some()
+    {
+        manage(
+            app,
+            who,
+            "PATCH",
+            &path,
+            json!({"expected_revision":settings["revision"],
+            "auto_workspaces":true, "workspace_owner":who.owner}),
+        )
+        .await?;
+    }
     // Startup polling can win the same revision. Wait for that publisher rather
     // than reporting success while the first directory is still unavailable.
     let mut status = match app.catalog.refresh_oi(&linked.key).await {
@@ -462,15 +550,17 @@ async fn connect(app: &App, who: &Identity, body: &Value) -> ApiResult {
     if body["authorize"] == true {
         return start_pairing(app, who, &url, &identity).await;
     }
-    let token = paired_token(&app.cfg.home, &base, &identity).map_err(storage)?;
-    let (count, more) = match grants(app, &url, token.as_deref()).await {
+    let token = paired_token(&app.cfg.home, &base, &identity)
+        .map_err(storage)?
+        .or_else(|| local_workspace_token(&url, &identity));
+    let (count, more, workspace_pairing) = match grants(app, &url, token.as_deref()).await {
         Ok(v) => v,
         Err(e) if e.0 == StatusCode::FORBIDDEN && token.is_some() => {
             return start_pairing(app, who, &url, &identity).await;
         }
         Err(e) => return Err(e),
     };
-    if count == 0 && more {
+    if (count == 0 && more) || (workspace_pairing && token.is_none()) {
         return start_pairing(app, who, &url, &identity).await;
     }
     finish(app, who, &base, &identity, more).await
@@ -523,7 +613,7 @@ async fn complete(app: &App, who: &Identity, key: &str) -> ApiResult {
     }
     let v = json_response(rsp, 32 * 1024).await?;
     let token = string(&v, "access_token", 4096)?;
-    let (_, more) = grants(app, &url, Some(token)).await?;
+    let (_, more, _) = grants(app, &url, Some(token)).await?;
     if let Err(e) = state::grant(&app.cfg.home, &rec, token) {
         let already = state::lookup(&app.cfg.home, &actor(who), key)
             .map_err(storage)?

@@ -20,6 +20,32 @@ const RESERVED: [&str; 4] = [
     "session_control",
 ];
 
+pub(super) enum OiScope<'a> {
+    Exclude,
+    ListWorkspaces,
+    Session(&'a Value),
+}
+
+impl OiScope<'_> {
+    pub(super) fn includes_managed(&self, tool: &Value) -> bool {
+        match self {
+            Self::Exclude => false,
+            Self::ListWorkspaces => true,
+            Self::Session(selection) => {
+                !selection.is_null()
+                    && selection["instance"] == tool["instance"]
+                    && selection["workspace_ref"] == tool["binding"]["managed"]["workspace_ref"]
+            }
+        }
+    }
+}
+
+pub(super) enum ManagedAccess {
+    Denied,
+    Explicit,
+    Automatic,
+}
+
 fn workspace_name(prefix: &str, member: &str) -> R<String> {
     let name = format!("{prefix}_{member}");
     if prefix.is_empty()
@@ -106,6 +132,8 @@ pub(super) fn settings_schema(package: &Value) -> Option<Value> {
         let identifier = json!({"type":"string","minLength":1,"maxLength":128});
         def["properties"]["transport"] = json!({"enum":["mcp","oi-http"]});
         def["properties"]["ois_instance_id"] = identifier.clone();
+        def["properties"]["auto_workspaces"] = json!({"type":"boolean"});
+        def["properties"]["workspace_owner"] = json!({"type":"string","minLength":1});
         def["required"] = json!(["base_url"]);
         def["if"] =
             json!({"required":["transport"],"properties":{"transport":{"const":"oi-http"}}});
@@ -166,10 +194,124 @@ fn members(profile: &Value) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
+// Only OIS can declare a managed Service. Validate the complete declaration
+// before publishing any member; leftover tools must not become ordinary tools.
+pub(super) fn bind_managed(service: &Value, tools: &mut [Value]) -> R<()> {
+    let Some(workspaces) = service.get("workspaces") else {
+        return Ok(());
+    };
+    let profiles = workspaces
+        .as_array()
+        .filter(|p| !p.is_empty())
+        .ok_or("invalid: empty or malformed managed Workspace list")?;
+    let mut refs = BTreeSet::new();
+    let mut sources = BTreeSet::new();
+    let mut remaining = BTreeMap::new();
+    for tool in tools {
+        let name = string(&tool["binding"], "member")?.to_owned();
+        if remaining.insert(name, tool).is_some() {
+            return Err("invalid: duplicate managed Workspace member".into());
+        }
+    }
+    for profile in profiles {
+        let reference = id(string(profile, "workspace_ref")?)?;
+        let host = string(profile, "host")?;
+        let channel = id(string(profile, "channel")?)?;
+        let revision = string(profile, "revision")?;
+        if !refs.insert(reference) || revision.trim().is_empty() {
+            return Err("invalid: duplicate managed Workspace or missing revision".into());
+        }
+        let mapping = profile["members"]
+            .as_object()
+            .ok_or("invalid: managed Workspace requires a member mapping")?;
+        // Seven file actions, two terminal actions and an optional Skills pair.
+        if !matches!(mapping.len(), 9 | 11) {
+            return Err("invalid: incomplete managed Workspace roles".into());
+        }
+        let mut apps = BTreeMap::new();
+        for &action in &ACTIONS[..mapping.len()] {
+            workspace_name(host, action)?;
+            let published = string(&profile["members"], action)?;
+            let tool = remaining
+                .remove(published)
+                .ok_or("invalid: missing or reused managed Workspace member")?;
+            let binding = &mut tool["binding"];
+            let source = &binding["source"];
+            let app = string(source, "app")?.to_owned();
+            let group = match action {
+                "exec_command" | "write_stdin" => "terminal",
+                "list_skills" | "read_skill" => "skills",
+                _ => "files",
+            };
+            if binding["transport"] != "http"
+                || binding["service"] != service["id"]
+                || source["channel"] != channel
+                || source["action"] != action
+                || app.is_empty()
+                || apps
+                    .insert(group, app.clone())
+                    .is_some_and(|other| other != app)
+                || !sources.insert((channel, app, action))
+            {
+                return Err(format!(
+                    "conflict: invalid managed Workspace source for {reference}.{action}"
+                ));
+            }
+            binding["managed"] = json!({"workspace_ref":reference,"host":host,
+                "channel":channel,"revision":revision,"action":action});
+        }
+    }
+    if !remaining.is_empty() {
+        return Err("invalid: unclaimed managed Workspace member".into());
+    }
+    Ok(())
+}
+
+// Reconstruct the effective profiles from authorized catalog members. No
+// discovery refresh writes the operator's settings or an Agent's permissions.
+fn profiles(settings: &Value, instance: &str, tools: &[Value]) -> R<Vec<Value>> {
+    let mut profiles: Vec<_> = array(&settings["workspaces"]).cloned().collect();
+    let mut managed = BTreeMap::new();
+    for tool in tools
+        .iter()
+        .filter(|t| t["instance"] == instance && t["source"] == "oi")
+    {
+        let binding = &tool["binding"];
+        let Some(m) = binding.get("managed") else {
+            continue;
+        };
+        let reference = string(m, "workspace_ref")?;
+        let p = managed.entry(reference).or_insert_with(|| {
+            json!({
+                "workspace_ref":reference, "host":m["host"], "channel":m["channel"],
+                "service":binding["service"], "managed_revision":m["revision"], "members":{}
+            })
+        });
+        let action = string(m, "action")?;
+        if p["service"] != binding["service"]
+            || p["managed_revision"] != m["revision"]
+            || p["host"] != m["host"]
+            || p["channel"] != m["channel"]
+            || p["members"].get(action).is_some()
+            || profiles
+                .iter()
+                .any(|manual| manual["workspace_ref"] == reference)
+        {
+            return Err(format!(
+                "conflict: ambiguous Workspace {instance}/{reference}"
+            ));
+        }
+        p["members"][action] = binding["member"].clone();
+    }
+    profiles.extend(managed.into_values());
+    Ok(profiles)
+}
+
 fn role<'a>(profile: &'a Value, tool: &Value) -> Option<&'a str> {
     let binding = &tool["binding"];
     if binding["service"] != profile["service"]
         || binding["source"]["channel"] != profile["channel"]
+        || binding["managed"]["revision"] != profile["managed_revision"]
     {
         return None;
     }
@@ -196,8 +338,27 @@ fn ordinary_workspace_member(settings: &Value, profile: &Value, tool: &Value) ->
 }
 
 impl Catalog {
+    pub(super) fn managed_access(&self, agent: &Value, instance: &str) -> R<ManagedAccess> {
+        let plugin = self.get("plugin", instance)?;
+        let settings = self.get("settings", instance)?;
+        let owner = string(agent, "owner")?;
+        if plugin["package"] != "internal-tools"
+            || settings["transport"] != "oi-http"
+            || (plugin["allowed_owners"].is_array() && !includes(&plugin["allowed_owners"], owner))
+            || (plugin["allowed_agents"].is_array()
+                && !includes(&plugin["allowed_agents"], string(agent, "id")?))
+        {
+            return Ok(ManagedAccess::Denied);
+        }
+        if settings["auto_workspaces"] == true && settings["workspace_owner"] == owner {
+            Ok(ManagedAccess::Automatic)
+        } else {
+            Ok(ManagedAccess::Explicit)
+        }
+    }
+
     fn merge_pinned_oi(&self, agent: &Value, pinned: &[Value]) -> R<Value> {
-        let mut tools = self.selected_members(agent, false)?;
+        let mut tools = self.selected_members(agent, OiScope::Exclude)?;
         tools.extend(pinned.iter().filter(|t| t["source"] == "oi").cloned());
         tools.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
         check_names(&tools)?;
@@ -245,7 +406,7 @@ impl Catalog {
 
     pub fn workspaces_for(&self, owner: &str, admin: bool, agent_id: &str) -> R<Value> {
         let agent = self.get_agent(owner, admin, agent_id)?;
-        let selected = self.selected_members(&agent, true)?;
+        let selected = self.selected_members(&agent, OiScope::ListWorkspaces)?;
         let instances: BTreeSet<_> = selected
             .iter()
             .filter(|t| t["source"] == "oi")
@@ -254,7 +415,7 @@ impl Catalog {
         let mut options = Vec::new();
         for instance in instances {
             let settings = self.get("settings", instance)?;
-            for p in array(&settings["workspaces"]) {
+            for p in &profiles(&settings, instance, &selected)? {
                 let roles: Vec<_> = selected
                     .iter()
                     .filter(|t| t["instance"] == instance && t["source"] == "oi")
@@ -272,7 +433,7 @@ impl Catalog {
     }
 
     pub(super) fn workspace_directory(&self, agent: &Value, workspace: &Value) -> R<Value> {
-        let mut tools = self.selected_members(agent, true)?;
+        let mut tools = self.selected_members(agent, OiScope::Session(workspace))?;
         let mut connections = BTreeMap::new();
         for tool in tools.iter_mut().filter(|t| t["source"] == "oi") {
             let instance = string(tool, "instance")?;
@@ -303,9 +464,19 @@ impl Catalog {
             {
                 return Err("conflict: Workspace binding changed since this Run started".into());
             }
-            let p = array(&settings["workspaces"])
+            let profiles = profiles(settings, instance, &tools)?;
+            let p = profiles
+                .iter()
                 .find(|p| p["workspace_ref"] == reference)
                 .ok_or("forbidden: unknown Workspace for this connection")?;
+            if workspace
+                .get("managed_revision")
+                .is_some_and(|r| *r != p["managed_revision"])
+            {
+                return Err(
+                    "conflict: OIS Workspace binding changed since this Run started".into(),
+                );
+            }
             let mut found = false;
             let mut active = Vec::new();
             for mut tool in tools {
@@ -313,10 +484,14 @@ impl Catalog {
                     && tool["instance"] == instance
                     && tool["binding"]["service"] == p["service"]
                 {
-                    if role(p, &tool).is_some() {
+                    if let Some(action) = role(p, &tool) {
                         tool["model_name"] = json!(workspace_name(
                             string(p, "host")?,
-                            string(&tool["binding"], "member")?
+                            if p["managed_revision"].is_null() {
+                                string(&tool["binding"], "member")?
+                            } else {
+                                action
+                            }
                         )?);
                         tool["direct"] = json!(true);
                         found = true;
@@ -325,6 +500,10 @@ impl Catalog {
                     }
                     tool["binding"]["workspace"] = json!({"instance":instance,"workspace_ref":reference,
                         "host":p["host"],"settings_revision":settings["revision"]});
+                    if !p["managed_revision"].is_null() {
+                        tool["binding"]["workspace"]["managed_revision"] =
+                            p["managed_revision"].clone();
+                    }
                 }
                 active.push(tool);
             }
@@ -392,6 +571,150 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn managed_example() -> (Value, Vec<Value>) {
+        let mut members = json!({});
+        let mut tools = Vec::new();
+        for action in ACTIONS {
+            let name = format!("{action}_one");
+            let app = match action {
+                "exec_command" | "write_stdin" => "shell",
+                "list_skills" | "read_skill" => "skills",
+                _ => "filesystem",
+            };
+            members[action] = json!(name);
+            tools.push(json!({"source":"oi", "instance":"office", "binding":{
+                "service":"managed", "transport":"http", "member":name,
+                "source":{"channel":"mac", "app":app, "action":action}
+            }}));
+        }
+        let service = json!({"id":"managed", "workspaces":[{
+            "workspace_ref":"one", "host":"mac", "channel":"mac",
+            "revision":"v1", "members":members
+        }]});
+        (service, tools)
+    }
+
+    #[test]
+    fn managed_catalog_rejects_ambiguous_or_partially_bound_roles() {
+        let (service, plain) = managed_example();
+        let mut tools = plain.clone();
+        bind_managed(&service, &mut tools).unwrap();
+        let profiles_for = |settings: &Value| profiles(settings, "office", &tools);
+        let unique = profiles_for(&json!({})).unwrap();
+        assert_eq!(unique.len(), 1);
+        assert_eq!(unique[0]["managed_revision"], "v1");
+        assert_eq!(unique[0]["members"]["read_file"], "read_file_one");
+        assert!(profiles_for(&json!({"workspaces":[{"workspace_ref":"one"}]})).is_err());
+
+        for (field, value) in [
+            ("channel", "other"),
+            ("app", "another"),
+            ("action", "exec_command"),
+        ] {
+            let mut changed = plain.clone();
+            changed[0]["binding"]["source"][field] = json!(value);
+            assert!(bind_managed(&service, &mut changed).is_err());
+        }
+        let mut half = service.clone();
+        half["workspaces"][0]["members"]
+            .as_object_mut()
+            .unwrap()
+            .remove("read_skill");
+        assert!(bind_managed(&half, &mut plain.clone()).is_err());
+        let mut extra = plain.clone();
+        let mut unclaimed = plain[0].clone();
+        unclaimed["binding"]["member"] = json!("other_action");
+        extra.push(unclaimed);
+        assert!(bind_managed(&service, &mut extra).is_err());
+        let mut reused = service.clone();
+        let mut other = service["workspaces"][0].clone();
+        other["workspace_ref"] = json!("two");
+        reused["workspaces"].as_array_mut().unwrap().push(other);
+        assert!(bind_managed(&reused, &mut plain.clone()).is_err());
+    }
+
+    #[test]
+    fn managed_authorization_honors_instance_scope_and_run_revision() {
+        let home = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(home.path()).unwrap();
+        let inst = catalog
+            .save(
+                "plugin",
+                "office",
+                json!({"id":"office","enabled":true,
+            "package":"internal-tools","version":"1.0.0","allowed_owners":["user","qa"],
+            "allowed_agents":["auto","explicit","outsider"]}),
+                None,
+                None,
+            )
+            .unwrap();
+        let settings = catalog
+            .save(
+                "settings",
+                "office",
+                json!({"transport":"oi-http",
+            "workspace_owner":"qa","auto_workspaces":true}),
+                None,
+                None,
+            )
+            .unwrap();
+        let (service, mut tools) = managed_example();
+        bind_managed(&service, &mut tools).unwrap();
+        let set = "office.managed";
+        let mut members = vec![];
+        for tool in &mut tools {
+            let key = format!("{set}.{}", string(&tool["binding"], "member").unwrap());
+            tool["id"] = json!(key);
+            tool["toolset"] = json!(set);
+            tool["settings_revision"] = settings["revision"].clone();
+            tool["instance_revision"] = inst["revision"].clone();
+            catalog
+                .save("tool", &key, tool.clone(), None, None)
+                .unwrap();
+            members.push(key);
+        }
+        catalog
+            .save(
+                "toolset",
+                set,
+                json!({"id":set,"source":"oi","instance":"office",
+            "instance_revision":inst["revision"],"settings_revision":settings["revision"],
+            "members":members,"ready":true}),
+                None,
+                None,
+            )
+            .unwrap();
+        let auto = json!({"id":"auto","owner":"qa"});
+        let selection = json!({"instance":"office","workspace_ref":"one"});
+        let directory = |a: &Value, selected: &Value| catalog.workspace_directory(a, selected);
+        assert_eq!(array(&directory(&auto, &selection).unwrap()).count(), 11);
+        for stale in [Value::Null, json!("old")] {
+            let mut pinned = selection.clone();
+            pinned["managed_revision"] = stale;
+            assert!(directory(&auto, &pinned).is_err());
+        }
+        let mut explicit = json!({"id":"explicit","owner":"user","tools":[{"toolset":set}]});
+        assert!(directory(&explicit, &selection).is_err());
+        explicit["grants"] = json!({"toolsets":[set]});
+        assert!(
+            directory(&explicit, &Value::Null)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            array(&directory(&explicit, &selection).unwrap()).count(),
+            11
+        );
+        explicit["id"] = json!("outsider");
+        explicit["owner"] = json!("other");
+        assert!(directory(&explicit, &selection).is_err());
+        explicit["id"] = json!("blocked");
+        explicit["owner"] = json!("qa");
+        assert!(directory(&explicit, &selection).is_err());
+    }
 
     #[test]
     fn existing_session_can_chat_after_workspace_is_unavailable() {

@@ -67,6 +67,9 @@ async fn main() -> Result<()> {
         }
     }
     if cfg.role != "worker" {
+        if let Err(error) = api::oi_connect::bootstrap_local(&app).await {
+            eprintln!("Local OIS workspace setup failed: {error}");
+        }
         tokio::spawn(app.catalog.clone().sync_oi_instances());
         let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
         println!("loom-harness listening on {}", listener.local_addr()?);

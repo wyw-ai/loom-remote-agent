@@ -137,14 +137,21 @@ impl Catalog {
         if !actions.is_empty() {
             return Err(format!("conflict: incomplete signatures for {sid}"));
         }
+        if native {
+            oi_workspace::bind_managed(service, &mut tools)?;
+        }
         Ok(tools)
     }
 
-    async fn oi_snapshot(&self, inst: &Value, settings: &Value) -> R<Vec<ServiceSnapshot>> {
-        let services = if settings["transport"] == "oi-http" {
+    async fn oi_snapshot(
+        &self,
+        inst: &Value,
+        settings: &Value,
+    ) -> R<(Vec<ServiceSnapshot>, Vec<Value>)> {
+        let (services, issues) = if settings["transport"] == "oi-http" {
             self.oi_http_services(settings).await?
         } else {
-            self.oi_mcp_services(settings).await?
+            (self.oi_mcp_services(settings).await?, Vec::new())
         };
         let mut seen = BTreeSet::new();
         let mut snapshots = vec![];
@@ -158,7 +165,7 @@ impl Catalog {
                 definitions: self.oi_definitions(inst, settings, service).await,
             });
         }
-        Ok(snapshots)
+        Ok((snapshots, issues))
     }
 
     async fn oi_mcp_services(&self, settings: &Value) -> R<Vec<Value>> {
@@ -221,16 +228,19 @@ impl Catalog {
         let mut remaining_tools = owned(&tx, "tool", key)?;
         let mut remaining_sets: BTreeSet<_> = old_sets.keys().cloned().collect();
         let error = result.as_ref().err().cloned();
-        let services = match result {
-            Ok(services) => services,
-            Err(e) => old_sets
-                .values()
-                .filter_map(|set| set["service"].as_str())
-                .map(|id| ServiceSnapshot {
-                    id: id.into(),
-                    definitions: Err(e.clone()),
-                })
-                .collect(),
+        let (services, issues) = match result {
+            Ok(snapshot) => snapshot,
+            Err(e) => (
+                old_sets
+                    .values()
+                    .filter_map(|set| set["service"].as_str())
+                    .map(|id| ServiceSnapshot {
+                        id: id.into(),
+                        definitions: Err(e.clone()),
+                    })
+                    .collect(),
+                Vec::new(),
+            ),
         };
         let mut summary = vec![];
         for service in services {
@@ -240,6 +250,21 @@ impl Catalog {
             match service.definitions {
                 Ok(tools) => {
                     set["ready"] = json!(true);
+                    let mut projects = BTreeMap::new();
+                    for tool in &tools {
+                        let managed = &tool["binding"]["managed"];
+                        if let Some(reference) = managed["workspace_ref"].as_str() {
+                            projects.entry(reference).or_insert_with(|| {
+                                json!({
+                                    "workspace_ref":reference, "host":managed["host"],
+                                    "channel":managed["channel"], "revision":managed["revision"]
+                                })
+                            });
+                        }
+                    }
+                    if !projects.is_empty() {
+                        set["workspaces"] = json!(projects.into_values().collect::<Vec<_>>());
+                    }
                     let mut members = vec![];
                     for tool in tools {
                         let name = string(&tool, "id")?.to_owned();
@@ -277,7 +302,7 @@ impl Catalog {
                 .map_err(err)?;
             }
         }
-        let status = json!({"id":key,"healthy":error.is_none() && summary.iter().all(|s|s["ready"]==true),"error":error,"services":summary,
+        let status = json!({"id":key,"healthy":error.is_none() && summary.iter().all(|s|s["ready"]==true),"error":error,"services":summary,"workspace_issues":issues,
             "source":"oi","instance_revision":inst["revision"],"settings_revision":settings["revision"]});
         put(&tx, "oi-discovery", key, status.clone())?;
         tx.commit().map_err(err)?;

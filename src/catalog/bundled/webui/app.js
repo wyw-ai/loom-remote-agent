@@ -985,7 +985,7 @@
     const {signal} = controller;
     const current = () => !signal.aborted && identity === account &&
       (!sendFirstMessage || (source === workspace && !thread && el('desk-panel').hidden));
-    let projects;
+    let projects, selected, preferred, poll;
     const describe = () => {
       const missing = sessionProject.value === 'saved';
       create.disabled = missing;
@@ -993,7 +993,7 @@
       manage.hidden = !identity.identity.admin || (!!projects.length && !missing);
       hint.textContent = missing ? '之前选择的工作区已不可用，请重新选择。' :
         projects.length ? '之后可以在侧栏切换工作区，从下一次运行生效。' :
-        identity.identity.admin ? '此 Agent 暂无可用工作区。请在 OI 连接设置中登记项目，并为 Agent 授权对应工具。' :
+        identity.identity.admin ? '暂无可用工作区。请检查 OI 授权，以及主机的文件和终端工具是否已就绪。新主机上线后会自动同步。' :
           '暂无可用工作区，可直接创建会话或联系管理员配置。';
     };
     async function load() {
@@ -1009,8 +1009,9 @@
         ]);
         if (!current()) return;
         projects = options;
-        const selected = draft === undefined ? target.default_workspace : draft;
-        fillProjects(sessionProject, projects, selected, target.default_workspace);
+        preferred = target.default_workspace;
+        selected = draft === undefined ? preferred : draft;
+        fillProjects(sessionProject, projects, selected, preferred);
         sessionProject.disabled = false;
         describe();
         if (sessionDialog.open) sessionProject.focus();
@@ -1020,6 +1021,22 @@
         hint.classList.add('error');
         hint.textContent = '读取失败，请重试。' + e.message;
         retry.hidden = false;
+      }
+    }
+    // Hosts can join or leave while the picker is open. Keep the user's choice
+    // by identity, even if a newly discovered project sorts before it.
+    async function refreshChoices() {
+      try {
+        if (!projects || sessionProject.disabled || document.hidden) return;
+        const options = await request(identity, 'agents/' + pathId(agent.id) + '/workspaces', {signal});
+        if (!current() || !sessionDialog.open || JSON.stringify(options) === JSON.stringify(projects)) return;
+        projects = options;
+        fillProjects(sessionProject, projects, selected, preferred);
+        describe();
+      } catch {
+        // Keep the last good list during brief failures. Creation rechecks access.
+      } finally {
+        if (current() && sessionDialog.open) poll = setTimeout(refreshChoices, 5000);
       }
     }
     try {
@@ -1035,11 +1052,15 @@
       el('new-session-agent').replaceChildren(agentAvatar(agent), agent.name || agent.id);
       create.textContent = !sendFirstMessage ? '创建' : prompt.value.trim() ? '创建并发送' : '创建并运行';
       sessionDialog.returnValue = '';
-      sessionProject.addEventListener('change', describe, {signal});
+      sessionProject.addEventListener('change', () => {
+        if (sessionProject.value !== 'saved') selected = projectRef(sessionProject, projects);
+        describe();
+      }, {signal});
       retry.addEventListener('click', load, {signal});
       const closed = new Promise(resolve => sessionDialog.addEventListener('close', resolve, {once:true}));
       if (!sendFirstMessage) load();
       sessionDialog.showModal();
+      poll = setTimeout(refreshChoices, 5000);
       if (!sessionProject.disabled) sessionProject.focus();
       await closed;
       if (!current()) return;
@@ -1054,6 +1075,7 @@
         return projectRef(sessionProject, projects);
       }
     } finally {
+      clearTimeout(poll);
       controller.abort();
     }
   }

@@ -28,7 +28,11 @@ cargo run --locked
 
 新建会话会预选目标 Agent 的默认工作区，也可以明确选「无工作区」。在空白对话里直接发送首条消息或点「运行」时，有可选工作区会先确认，没有则直接开始。取消选择会保留原对话和草稿。已有会话可在侧栏切换工作区，从下一次运行生效。
 
-若列表中只有「无工作区」，请管理员在「OI 连接 → 连接设置 → 已发布的项目工作区」登记项目，并将相应工具授权并绑定到 Agent。详见[工作区配置示例](docs/spec/reference/oi-http-workspaces.md#tool-exposure)。
+通过 HTTP 连接新版 OIS 并取得工作区授权后，RA 会自动更新该账号的工作区列表。新连接默认每 5 秒同步一次。Host 上同一项目的可写 filesystem 和 shell 就绪后即可选择，Skills 就绪后再自动加入两个工具。无需在 RA 登记项目或逐个修改 Agent。已有的工具限制仍然生效。切换工作区只影响该 Session，原有的手工配置仍可使用。
+
+本机随装方式见 [本机工作区](deploy/local-workspace/README.md)。预配置的 RA 使用 `LOOM_OI_LOCAL_URL`、`LOOM_OI_LOCAL_INSTANCE_ID` 和 `LOOM_OI_LOCAL_WORKSPACE_TOKEN` 在启动时连接指定的回环 OIS。多个管理员账号共用一个 RA 时，另设 `LOOM_OI_LOCAL_OWNER` 指定工作区所属账号。令牌只保存在服务器端。RA 本身不启动 Shell，也不直接读写项目目录。
+
+若列表中只有「无工作区」，可在 OI 连接里查看发现状态。检查 Host 是否在线、文件根与 Shell 工作目录是否一致，以及这条连接是否获得工作区授权。旧版 OIS 仍可用[手工配置](docs/spec/reference/oi-http-workspaces.md#tool-exposure)。
 
 新建 Agent 时默认选中 Loom 原版头像，也可以从日常表情、工作造型和四季配色中选择。点击聊天顶部的头像即可更换，保存后侧栏、会话和管理总览会使用同一形象。未选过新版头像的 Agent 按标识固定显示一款，浏览时不会改写配置。
 

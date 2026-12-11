@@ -8,6 +8,7 @@ mod oi_workspace;
 mod resources;
 mod store;
 mod workbench;
+use oi_workspace::{ManagedAccess, OiScope};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -310,9 +311,11 @@ impl Catalog {
             &format!("{}/{}", string(i, "package")?, string(i, "version")?),
         )
     }
-    fn available(&self, a: &Value, include_oi: bool) -> R<(ToolDefinitions, Toolsets)> {
-        let mut tools = BTreeMap::new();
-        let mut sets = BTreeMap::new();
+    fn selected_members(&self, a: &Value, scope: OiScope<'_>) -> R<Vec<Value>> {
+        let mut tools = ToolDefinitions::new();
+        let mut sets = Toolsets::new();
+        let mut chosen = BTreeSet::new();
+        let mut managed_access = BTreeMap::new();
         let grants = &a["grants"];
         for (set, group) in [
             ("loom.daily", DAILY),
@@ -331,7 +334,7 @@ impl Catalog {
             sets.insert(set.to_owned(), members);
         }
         for src in self.all("tool")? {
-            if !include_oi && src["source"] == "oi" {
+            if matches!(scope, OiScope::Exclude) && src["source"] == "oi" {
                 continue;
             }
             let name = string(&src, "id")?;
@@ -340,13 +343,32 @@ impl Catalog {
                     .as_str()
                     .is_some_and(|i| includes(&grants["plugins"], i))
                 && includes(&grants["operations"], "plugins.set_enabled");
-            let permitted = own_plugin
+            let mut permitted = own_plugin
                 || (src["source"] == "oi"
                     && src["toolset"]
                         .as_str()
                         .is_some_and(|s| includes(&grants["toolsets"], s)))
                 || includes(&grants["tools"], name)
                 || includes(&src["allowed_agents"], a["id"].as_str().unwrap_or(""));
+            if src["source"] == "oi" && src["binding"]["managed"].is_object() {
+                // A managed member is never an ordinary Service tool, even when
+                // an administrator explicitly granted the whole Toolset.
+                if !scope.includes_managed(&src) {
+                    continue;
+                }
+                let instance = string(&src, "instance")?;
+                if !managed_access.contains_key(instance) {
+                    managed_access.insert(instance.to_owned(), self.managed_access(a, instance)?);
+                }
+                match managed_access[instance] {
+                    ManagedAccess::Denied => continue,
+                    ManagedAccess::Explicit => {}
+                    ManagedAccess::Automatic => {
+                        permitted = true;
+                        chosen.insert(name.to_owned());
+                    }
+                }
+            }
             if !permitted || !self.source_enabled(&src)? {
                 continue;
             }
@@ -377,7 +399,7 @@ impl Catalog {
             tools.insert(name.into(), d);
         }
         for set in self.all("toolset")? {
-            if !include_oi && set["source"] == "oi" {
+            if matches!(scope, OiScope::Exclude) && set["source"] == "oi" {
                 continue;
             }
             if self.source_enabled(&set)? {
@@ -390,18 +412,6 @@ impl Catalog {
                 );
             }
         }
-        Ok((tools, sets))
-    }
-    pub fn tools(&self, owner: &str, admin: bool, agent_id: &str) -> R<Value> {
-        let a = self.get_agent(owner, admin, agent_id)?;
-        self.selected_tools(&a)
-    }
-    fn selected_tools(&self, a: &Value) -> R<Value> {
-        self.workspace_directory(a, &Value::Null)
-    }
-    fn selected_members(&self, a: &Value, include_oi: bool) -> R<Vec<Value>> {
-        let (mut tools, sets) = self.available(a, include_oi)?;
-        let mut chosen = BTreeSet::new();
         for b in array(&a["tools"]) {
             if let Some(t) = b["tool"].as_str().or(b.as_str()) {
                 chosen.insert(t.to_string());
@@ -416,6 +426,13 @@ impl Catalog {
             .into_iter()
             .filter_map(|n| tools.remove(&n))
             .collect())
+    }
+    pub fn tools(&self, owner: &str, admin: bool, agent_id: &str) -> R<Value> {
+        let a = self.get_agent(owner, admin, agent_id)?;
+        self.selected_tools(&a)
+    }
+    fn selected_tools(&self, a: &Value) -> R<Value> {
+        self.workspace_directory(a, &Value::Null)
     }
     pub fn authorize(
         &self,

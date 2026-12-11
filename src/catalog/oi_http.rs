@@ -1,15 +1,23 @@
 use super::*;
-use crate::api::oi_connect::{origin, paired_token, secure_token_transport, verify_identity};
+use crate::api::oi_connect::{
+    local_workspace_token, origin, paired_token, secure_token_transport, verify_identity,
+};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 
 impl Catalog {
-    async fn oi_request(&self, settings: &Value, method: Method, path: &str) -> R<RequestBuilder> {
+    async fn oi_request(
+        &self,
+        settings: &Value,
+        method: Method,
+        path: &str,
+    ) -> R<(RequestBuilder, bool)> {
         let base = origin(string(settings, "base_url")?).map_err(err)?;
         let instance = string(settings, "ois_instance_id")?;
         let token = paired_token(&self.home, &base.origin().ascii_serialization(), instance)
-            .map_err(err)?;
+            .map_err(err)?
+            .or_else(|| local_workspace_token(&base, instance));
         let mut request = self
             .http
             .request(method, base.join(path).map_err(err)?)
@@ -22,14 +30,16 @@ impl Catalog {
                 .await
                 .map_err(err)?;
             request = request.bearer_auth(token);
+            return Ok((request, true));
         }
-        Ok(request)
+        Ok((request, false))
     }
 
-    pub(super) async fn oi_http_services(&self, settings: &Value) -> R<Vec<Value>> {
-        let response = self
+    pub(super) async fn oi_http_services(&self, settings: &Value) -> R<(Vec<Value>, Vec<Value>)> {
+        let (req, authenticated) = self
             .oi_request(settings, Method::GET, "/api/v1/consumer/services")
-            .await?
+            .await?;
+        let response = req
             .send()
             .await
             .map_err(|e| format!("OI catalog: {}", e.without_url()))?;
@@ -38,7 +48,16 @@ impl Catalog {
         }
         let mut data = response_json(response).await?;
         match data.get_mut("services").map(Value::take) {
-            Some(Value::Array(services)) => Ok(services),
+            Some(Value::Array(services)) => {
+                if !authenticated && services.iter().any(|s| s.get("workspaces").is_some()) {
+                    return Err("forbidden: workspace catalog requires a paired OIS".into());
+                }
+                let issues = array(&data["workspace_issues"])
+                    .filter(|i| authenticated && i["host"].is_string() && i["code"].is_string())
+                    .map(|i| json!({"host":i["host"],"code":i["code"]}))
+                    .collect();
+                Ok((services, issues))
+            }
             _ => Err("invalid: OIS consumer catalog requires services".into()),
         }
     }
@@ -52,14 +71,21 @@ impl Catalog {
     ) -> R<Value> {
         let settings = self.oi_settings(tool)?;
         let binding = &tool["binding"];
-        let request = self
+        let mut body = json!({"service":binding["service"],"action":binding["member"],
+            "expected_source":binding["source"],"arguments":args});
+        if let Some(managed) = binding.get("managed") {
+            body["workspace"] =
+                json!({"workspace_ref":managed["workspace_ref"],"revision":managed["revision"]});
+        }
+        let (request, authenticated) = self
             .oi_request(&settings, Method::POST, "/api/v1/exec")
-            .await?
+            .await?;
+        if !authenticated && binding.get("managed").is_some() {
+            return Err("forbidden: workspace calls require a paired OIS".into());
+        }
+        let request = request
             .header("Idempotency-Key", string(tracking, "idempotency_key")?)
-            .json(
-                &json!({"service":binding["service"],"action":binding["member"],
-                "expected_source":binding["source"],"arguments":args}),
-            );
+            .json(&body);
         // A dropped response after OIS received the request cannot authorize a replay.
         reauthorize()?;
         let response = request.send().await.map_err(|e| unknown(e.without_url()))?;
