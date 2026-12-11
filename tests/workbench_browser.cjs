@@ -465,6 +465,36 @@ async function pluginSuggestion(p) {
   assert.equal(await p.locator('#prompt').inputValue(),'');
 }
 
+async function copyFeedback(p, answer, markdown) {
+  // Exercise both paths without touching the computer's clipboard.
+  await p.evaluate(() => {
+    window.copied = [];
+    Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{
+      writeText: async value => window.copied.push(value),
+    }});
+  });
+  const code = answer.locator('.md-code-head button');
+  const reply = answer.locator('.reply-actions .copy-feedback');
+  try {
+    await code.click();
+    await answer.locator('.md-code-head [data-result=success]').waitFor();
+    assert.equal(await code.getAttribute('aria-label'), '已复制');
+    await reply.click();
+    await answer.locator('.reply-actions [data-result=success]').waitFor();
+    assert.deepEqual(await p.evaluate(() => window.copied), ['<b>原文</b>', markdown]);
+    await p.evaluate(() => {
+      navigator.clipboard.writeText = async () => { throw Error('Denied'); };
+      document.execCommand = () => false;
+    });
+    await reply.click();
+    await answer.locator('.reply-actions [data-result=error]').waitFor();
+    assert.equal(await reply.getAttribute('aria-label'), '复制失败');
+    await answer.locator('.reply-actions .copy-feedback[aria-label="复制"]').waitFor();
+  } finally {
+    await p.evaluate(() => { delete navigator.clipboard; delete document.execCommand; delete window.copied; });
+  }
+}
+
 async function keyboardAndRendering(p) {
   await selectAgent(p, 'desktop');
   await newChat(p, 'desktop');
@@ -482,6 +512,18 @@ async function keyboardAndRendering(p) {
   await p.locator('#quick-query').press('Enter');
   await p.getByRole('button', {name:'连接 Loom OI', exact:true}).waitFor();
   await p.locator('#desk-chat').click();
+  await p.emulateMedia({reducedMotion:'no-preference'});
+  await p.evaluate(() => {
+    const animate = Element.prototype.animate;
+    window.played = [];
+    Element.prototype.animate = function(...args) {
+      if (this.matches('.send-plane,.message-user,.message-assistant')) {
+        window.played.push(this.matches('.send-plane') ? 'send' : this.matches('.message-user') ? 'user' : 'reply');
+      }
+      return animate.apply(this, args);
+    };
+    window.restoreAnimation = () => { Element.prototype.animate = animate; delete window.played; };
+  });
   const job=await send(p,'测试表格渲染');
   const firstRun = await waitRun(job.run_id,'completed');
   await p.locator('.message-assistant td strong').getByText('记录',{exact:true}).waitFor();
@@ -489,9 +531,14 @@ async function keyboardAndRendering(p) {
   assert.equal(await p.locator('.md-code pre b').count(),0);
   const answer = p.locator('.message-assistant').first();
   const initial = await read('sessions/' + firstRun.session_id + '/context/items');
+  await copyFeedback(p, answer, initial.find(item => item.role === 'assistant').content);
+  assert.deepEqual(await p.evaluate(() => window.played.slice().sort()), ['reply','send','user']);
+  await p.emulateMedia({reducedMotion:'reduce'});
   const later = await send(p, '继续本轮验收');
   await waitRun(later.run_id, 'completed');
   await p.locator('.message-assistant').nth(1).waitFor();
+  assert.deepEqual(await p.evaluate(() => window.played.slice().sort()), ['reply','send','user']);
+  await p.emulateMedia({reducedMotion:'no-preference'});
   const inspected = p.waitForResponse(r => r.url().endsWith('/api/runs/' + job.run_id));
   await button(answer, '查看本轮').click();
   assert.equal((await (await inspected).json()).id, job.run_id);
@@ -502,6 +549,10 @@ async function keyboardAndRendering(p) {
   const branch = await (await created).json();
   assert.equal(branch.parent_session_id, firstRun.session_id);
   assert.deepEqual(await read('sessions/' + branch.id + '/context/items'), initial);
+  await p.waitForURL(url => url.hash.includes(branch.id));
+  await p.locator('#prompt:enabled').waitFor();
+  assert.deepEqual(await p.evaluate(() => window.played.slice().sort()), ['reply','send','user'], 'History must not replay arrival animations');
+  await p.evaluate(() => { window.restoreAnimation(); delete window.restoreAnimation; });
 }
 
 async function catalog(p) {

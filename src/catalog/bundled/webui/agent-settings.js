@@ -9,6 +9,8 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
   const content = node('div', 'as-content');
   element.append(navigation, content);
   const tabs = new Map();
+  const leaf = node('span', 'as-leaf');
+  leaf.setAttribute('aria-hidden', 'true');
   const button = (text, action, cls = 'desk-link') => {
     const control = node('button', cls, text);
     control.type = 'button';
@@ -185,12 +187,29 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
     tabs.set(id, {link, panel, body, build});
   }
   function show(id) {
+    // UI Moments · Leaf Tabs. Only the highlight flips. Labels and focus stay put.
+    const t = tabs.get(id);
+    const move = leaf.isConnected && leaf.parentElement !== t.link &&
+      matchMedia('(prefers-reduced-motion: no-preference)').matches;
+    const from = move && leaf.getBoundingClientRect();
+    leaf.getAnimations?.().forEach(animation => animation.cancel());
     for (const [key, t] of tabs) {
       t.link.setAttribute('aria-selected', String(key === id));
       t.link.tabIndex = key === id ? 0 : -1;
       t.panel.hidden = key !== id;
     }
-    const t = tabs.get(id);
+    t.link.append(leaf);
+    if (from) {
+      const to = leaf.getBoundingClientRect();
+      const dx = from.left - to.left, dy = from.top - to.top;
+      const axis = Math.abs(dx) > Math.abs(dy) ? 'Y' : 'X';
+      const turn = (axis === 'Y' ? dx : -dy) < 0 ? -180 : 180;
+      leaf.animate?.([
+        {transform:`translate(${dx}px,${dy}px) rotate${axis}(0deg)`},
+        {transform:`translate(${dx / 2}px,${dy / 2}px) rotate${axis}(${turn / 2}deg) scale(1.04)`, offset:.5},
+        {transform:`translate(0,0) rotate${axis}(${turn}deg)`},
+      ], {duration:280, easing:'cubic-bezier(.45,.05,.25,1)'});
+    }
     if (t.loaded) return;
     t.loaded = true;
     const ready = control => {

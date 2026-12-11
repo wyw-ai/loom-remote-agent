@@ -3,7 +3,7 @@ use rusqlite::TransactionBehavior;
 
 const WEBUI_MANIFEST: &str = include_str!("bundled/webui/plugin.yaml");
 const WEBUI_ENTRYPOINT: &str = include_str!("bundled/webui/plugin.lua");
-const WEBUI_VERSION: &str = "1.12.0";
+const WEBUI_VERSION: &str = "1.13.0";
 const WEBUI_1_2_ASSETS: &[&str] = &[
     "index.html",
     "app.css",
@@ -164,6 +164,11 @@ const WEBUI_ASSETS: &[(&str, &str, &[u8])] = &[
         "text/css; charset=utf-8",
         include_bytes!("bundled/webui/appearance.css"),
     ),
+    (
+        "motion.css",
+        "text/css; charset=utf-8",
+        include_bytes!("bundled/webui/motion.css"),
+    ),
     webui_webp!("thread-cat-anime.webp"),
     webui_webp!("thread-cat-bean.webp"),
     webui_webp!("thread-cat-full.webp"),
@@ -307,7 +312,7 @@ impl Catalog {
                 "1.10.0",
                 json!([WEBUI_1_9_ASSETS, WEBUI_1_10_ADDITIONS].concat()),
             ),
-            Some("1.11.0") => ("1.11.0", json!(WEBUI_1_11_ASSETS)),
+            Some(version @ ("1.11.0" | "1.12.0")) => (version, json!(WEBUI_1_11_ASSETS)),
             _ => return Ok(()),
         };
         let legacy = self.home.join("packages/webui").join(version);
@@ -487,6 +492,7 @@ mod tests {
     #[test]
     fn official_webui_upgrade_preserves_disabled_instances_and_owner_scope() {
         for (version, assets) in [
+            ("1.12.0", json!(WEBUI_1_11_ASSETS)),
             ("1.11.0", json!(WEBUI_1_11_ASSETS)),
             (
                 "1.10.0",
@@ -594,6 +600,7 @@ mod tests {
             assert_eq!(selected["enabled"], false);
             assert_eq!(selected["allowed_owners"], instance["allowed_owners"]);
             assert!(catalog.webui_asset("desk.js").unwrap().is_none());
+            assert!(catalog.webui_asset("motion.css").unwrap().is_none());
             assert!(
                 catalog
                     .webui_asset("thread-cat-full.webp")
@@ -617,13 +624,16 @@ mod tests {
             ("1.11.0", Some("plugin.yaml")),
             ("1.11.0", Some("plugin.lua")),
             ("1.11.0", None),
+            ("1.12.0", Some("plugin.yaml")),
+            ("1.12.0", Some("plugin.lua")),
+            ("1.12.0", None),
         ] {
             let home = tempfile::tempdir().unwrap();
             let legacy = home.path().join("packages/webui").join(version);
             let mut manifest: Value = serde_yaml::from_str(WEBUI_MANIFEST).unwrap();
             manifest["version"] = json!(version);
             manifest["webui"]["assets"] = match version {
-                "1.11.0" => json!(WEBUI_1_11_ASSETS),
+                "1.11.0" | "1.12.0" => json!(WEBUI_1_11_ASSETS),
                 "1.10.0" => json!([WEBUI_1_9_ASSETS, WEBUI_1_10_ADDITIONS].concat()),
                 _ => json!(WEBUI_1_9_ASSETS),
             };
@@ -652,9 +662,14 @@ mod tests {
             if changed_file.is_some() {
                 assert_eq!(selected["version"], version);
                 assert!(catalog.webui_asset("index.html").unwrap().is_none());
+                assert!(catalog.webui_asset("motion.css").unwrap().is_none());
             } else {
                 assert_eq!(selected["version"], WEBUI_VERSION);
                 assert!(catalog.webui_asset("index.html").unwrap().is_some());
+                assert_eq!(
+                    catalog.webui_asset("motion.css").unwrap().unwrap().0,
+                    "text/css; charset=utf-8"
+                );
                 assert!(
                     catalog
                         .webui_asset("thread-cat-full.webp")

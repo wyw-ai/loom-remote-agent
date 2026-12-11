@@ -7,6 +7,48 @@ window.LoomText = (() => {
     if (text !== undefined) element.textContent = text;
     return element;
   };
+  async function copyText(text, button) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const input = tag('textarea');
+      input.className = 'visually-hidden';
+      input.value = text;
+      button.after(input);
+      try {
+        input.select();
+        if (!document.execCommand('copy')) throw Error('复制失败');
+      } finally {
+        input.remove();
+        button.focus({preventScroll:true});
+      }
+    }
+  }
+  function copyButton(text, title) {
+    const button = tag('button');
+    button.type = 'button';
+    button.title = title;
+    button.className = 'copy-feedback';
+    button.setAttribute('aria-label', '复制');
+    button.append(document.getElementById('copy-feedback').content.cloneNode(true));
+    const result = button.querySelector('.copy-label').lastElementChild;
+    let timer, sequence = 0;
+    button.addEventListener('click', async () => {
+      const current = ++sequence;
+      clearTimeout(timer);
+      let ok = true;
+      try { await copyText(text, button); } catch { ok = false; }
+      if (current !== sequence || !button.isConnected) return;
+      result.textContent = ok ? '已复制' : '复制失败';
+      button.setAttribute('aria-label', result.textContent);
+      button.dataset.result = ok ? 'success' : 'error';
+      timer = setTimeout(() => {
+        delete button.dataset.result;
+        button.setAttribute('aria-label', '复制');
+      }, 1500);
+    });
+    return button;
+  }
   function inline(parent, text) {
     const tokens = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g;
     let start = 0;
@@ -64,17 +106,11 @@ window.LoomText = (() => {
   }
   function block({type, lines, raw}) {
     if (type === 'code') {
-      const panel = tag('div'), bar=tag('div'), pre=tag('pre'), copy=tag('button','复制');
-      panel.className='md-code'; bar.className='md-code-head'; copy.type='button';
+      const panel = tag('div'), bar=tag('div'), pre=tag('pre');
+      panel.className='md-code'; bar.className='md-code-head';
       const hasEnd = lines.length > 1 && /^\s*```\s*$/.test(lines.at(-1));
       const value = lines.slice(1,hasEnd ? -1 : undefined).join('\n');
-      copy.disabled = !navigator.clipboard;
-      copy.addEventListener('click',async () => {
-        try { await navigator.clipboard.writeText(value); copy.textContent='已复制'; }
-        catch { copy.textContent='复制失败'; }
-        setTimeout(() => {copy.textContent='复制';},1500);
-      });
-      bar.append(tag('span',lines[0].trim().slice(3) || '代码'),copy);
+      bar.append(tag('span',lines[0].trim().slice(3) || '代码'),copyButton(value, '复制代码'));
       pre.append(tag('code',value)); panel.append(bar,pre); return panel;
     }
     if (type === 'table') {
@@ -109,5 +145,5 @@ window.LoomText = (() => {
     for(const b of previous.slice(next.length)) b.node.remove();
     cache.set(parent,next);
   }
-  return {render};
+  return {render, copyButton};
 })();

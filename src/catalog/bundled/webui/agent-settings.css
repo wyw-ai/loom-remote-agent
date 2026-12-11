@@ -23,7 +23,7 @@
 .agent-settings {
   display: grid; grid-template-columns: 185px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100%;
 }
-.as-nav { border-right: 1px solid var(--line); padding: 16px 10px; background: #f9f9f8; overflow: auto; }
+.as-nav { border-right: 1px solid var(--line); padding: 16px 10px; background: #f9f9f8; overflow: auto; isolation: isolate; }
 .as-tab {
   width: 100%; display: flex; align-items: center; gap: 10px; border: 0; padding: 12px; border-radius: 10px;
   text-align: start; color: #51534f; font-weight: 510; background: transparent; white-space: nowrap;
@@ -31,7 +31,8 @@
 .as-tab + .as-tab { margin-top: 3px; }
 .as-short { display: none; }
 .as-tab:hover { background: var(--rail-hover); }
-.as-tab[aria-selected=true] { background: #e8e9e5; color: var(--ink); font-weight: 620; }
+.as-tab[aria-selected=true] { position: relative; background: transparent; color: #3f398e; font-weight: 620; }
+.as-leaf { position: absolute; inset: 0; z-index: -1; pointer-events: none; border-radius: inherit; background: #eae9fc; }
 .as-tab svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .as-panel {
   height: 100%; overflow-y: auto; overscroll-behavior: contain; padding: 24px 28px;

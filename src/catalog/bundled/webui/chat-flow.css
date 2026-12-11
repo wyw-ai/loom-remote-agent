@@ -44,11 +44,7 @@ body:not(.in-desk) #conversation-scroll:has(#empty-state:not([hidden])) {
 body:not(.in-desk) main:has(#empty-state:not([hidden])) .composer-area {
   margin-bottom: 0; padding-bottom: max(15px, env(safe-area-inset-bottom));
 }
-.empty-emblem {
-  display: inline-grid; place-items: center; width: 48px; height: 48px;
-  margin: 0 0 17px; border-radius: 16px; background: var(--ink); color: white;
-}
-.empty-emblem .loom-mark { font-size: 28px; color: inherit; }
+.empty-emblem { display: inline-block; width: 56px; height: 56px; margin: 0 0 15px; }
 #empty-title { font-size: clamp(24px, 2.6vw, 31px); font-weight: 600; letter-spacing: -.035em; }
 #empty-description { margin-top: 9px; font-size: 14px; }
 #empty-action { margin-top: 18px; padding: 9px 18px; border-radius: 99px; background: var(--ink); }
@@ -240,11 +236,6 @@ body:not(.in-desk) main:has(#empty-state:not([hidden])) .composer-area {
 .work-live:has(.work-question) { align-items:center; }
 .work-question { order:1; width:100%; margin:.25rem 0; font-size:.95rem; color:var(--ink); white-space:pre-wrap; }
 .work-live-line { display:flex; align-items:center; gap:.55rem; min-height:26px; overflow-wrap:anywhere; }
-.work-signal {
-  display: inline-block; width: 15px; height: 5px;
-  background: radial-gradient(circle, currentColor 1.8px, transparent 2.2px) left center / 5px 5px repeat-x;
-  animation: loom-work-pulse 1.5s ease-in-out infinite alternate;
-}
 .work-inspect { appearance:none; border:0; padding:.2rem .28rem; background:transparent; color:var(--muted); border-radius:.25rem; font:inherit; text-underline-offset:.2em; }
 .work-inspect:hover { color:var(--ink); text-decoration:underline; }
 .work-trace > .work-inspect { margin-left:1.35rem; }
@@ -254,7 +245,6 @@ body:not(.in-desk) main:has(#empty-state:not([hidden])) .composer-area {
 .chat-stop { align-self:center; display:inline-flex; justify-content:center; align-items:center; gap:.4rem; border:1px solid var(--line); background:transparent; border-radius:1.2rem; padding:.35rem .65rem; font-size:.8rem; }
 .chat-stop::before { content:''; width:.5rem; height:.5rem; border-radius:2px; background:currentColor; }
 .chat-stop:hover { background:var(--soft); }
-@keyframes loom-work-pulse { from {opacity:.45;} to {opacity:1;} }
 @media (max-width: 720px) {
   .composer-area { width: calc(100% - 24px); padding-bottom: max(9px, env(safe-area-inset-bottom)); }
   #messages:not(:empty) { padding-top: 18px; }
@@ -275,6 +265,5 @@ body:not(.in-desk) main:has(#empty-state:not([hidden])) .composer-area {
   #empty-title { font-size: 22px; }
 }
 @media (prefers-reduced-motion:reduce) {
-  .work-signal { animation:none; }
   .work-heading::before, .work-step > summary::before { transition:none; }
 }

@@ -30,6 +30,7 @@
   const messages = el('messages');
   const scroll = el('conversation-scroll');
   const mobile = matchMedia('(max-width: 720px)');
+  const motion = matchMedia('(prefers-reduced-motion: no-preference)');
 
   let account = null;
   let workspace = null;
@@ -350,7 +351,7 @@
     el('send-label').textContent = canContinue ? sendLabel : '';
     el('run-hint').hidden = !canContinue || !!suggestion;
     el('send-keys').hidden = blank || el('send').disabled;
-    el('send').firstElementChild.className = canContinue ? 'icon icon-run' : 'icon icon-up';
+    el('send').querySelector('.icon-run').hidden = !canContinue;
     el('send').title = sendLabel;
     el('send').setAttribute('aria-label', sendLabel);
     el('capability-prompts').hidden = !ready || !workspace?.hints.length || !!thread?.historyLength || !!thread?.active;
@@ -1141,38 +1142,10 @@
     el('main-content').focus();
   });
 
-  async function copyReply(text, button) {
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
-      await navigator.clipboard.writeText(text);
-    } catch {
-      const input = element('textarea', 'visually-hidden');
-      input.value = text;
-      button.after(input);
-      try {
-        input.select();
-        if (!document.execCommand('copy')) throw new Error('复制失败');
-      } finally {
-        input.remove();
-        button.focus({preventScroll:true});
-      }
-    }
-  }
-
   function replyActions(t, item, text, cursor) {
     const bar = element('div','reply-actions');
-    const copy = element('button','reply-action','复制');
-    copy.type='button';
-    copy.title='复制回复原文';
-    copy.addEventListener('click',async () => {
-      try {
-        await copyReply(text,copy);
-        copy.textContent='已复制';
-      } catch {
-        copy.textContent='复制失败';
-      }
-      setTimeout(()=>{copy.textContent='复制';},1500);
-    });
+    const copy = window.LoomText.copyButton(text, '复制回复原文');
+    copy.classList.add('reply-action');
     bar.append(copy);
     if (item.run_id) {
       const inspect = element('button','reply-action','查看本轮');
@@ -1333,6 +1306,16 @@
     return marker;
   }
 
+  // Animate the row once, not each Markdown redraw or the committed copy of a stream.
+  function revealMessage(t, row, role, runId) {
+    if (!t.historyReady || !t.following || !motion.matches || document.hidden || !scroll.clientHeight) return;
+    if (role === 'assistant' && runId && t.previewedRun === runId) return;
+    row.animate?.([
+      {opacity:0, transform:role === 'user' ? 'translateY(8px) scale(.985)' : 'translateY(5px)'},
+      {opacity:1, transform:'none'},
+    ], {duration:240, easing:'cubic-bezier(.16,1,.3,1)'});
+  }
+
   function showHistory(t, items) {
     const fragment = document.createDocumentFragment();
     for (let index=t.historyLength; index<items.length; index++) {
@@ -1359,6 +1342,7 @@
         const names = {user: '你', assistant: workspace.agent.name || workspace.agent.id, system: '系统'};
         if(Array.isArray(item.content) && item.content.some(p=>p.type==='attachment')){
           const row=message(role,names[role],item.content.filter(p=>p.type==='text').map(p=>p.text).join('\n'));
+          if (role === 'user') revealMessage(t, row, role, item.run_id);
           if (role==='user' && item.run_id) t.runAnchors.set(item.run_id,row);
           for(const part of item.content.filter(p=>p.type==='attachment')){
             const load=element('button','desk-button','查看图片'); load.type='button';
@@ -1377,6 +1361,9 @@
           fragment.append(row);
         }else {
           const row=message(role,names[role],text);
+          if (role === 'user' || (role === 'assistant' && item.status !== 'progress')) {
+            revealMessage(t, row, role, item.run_id);
+          }
           if (role === 'assistant' && item.status === 'progress') row.classList.add('message-progress');
           if (item.run_id && (role==='user' || (role==='assistant' && item.status!=='progress'))) t.runAnchors.set(item.run_id,row);
           if (role==='assistant' && (!item.status || item.status==='completed')) {
@@ -1387,6 +1374,10 @@
       }
     }
     if (fragment.childNodes.length) messages.insertBefore(fragment, t.activity || t.preview || null);
+    if (!t.historyReady) {
+      t.historyReady = true;
+      t.previewedRun = t.active?.id;
+    }
     t.historyLength = items.length;
     if (!sessionTitle(t.session)) {
       const first = items.find(i => i.role === 'user');
@@ -1441,6 +1432,7 @@
     const dot = element('span','work-signal');
     dot.setAttribute('aria-hidden','true');
     const current = pending.at(-1);
+    if (t.question || current?.status === 'awaiting_approval') dot.classList.add('paused');
     const description = t.question ? '等待你的回答'
       : current?.status === 'awaiting_approval' ? '等待审批'
       : current ? '正在调用 ' + current.tool_id
@@ -1497,6 +1489,8 @@
           if (!t.preview) {
             t.preview = message('assistant', '正在回复', '');
             messages.append(t.preview);
+            revealMessage(t, t.preview, 'assistant', run.id);
+            t.previewedRun = run.id;
             el('empty-state').hidden = true;
           }
           t.previewText += event.text;
@@ -1668,6 +1662,16 @@
       identity.controls.delete(sid);
       identity.extras.delete('session:'+sid);
       if (identity === account && thread?.session.id === sid) {
+        if (motion.matches && !document.hidden) {
+          // UI Moments · Paper Plane. Only acknowledged deliveries take flight.
+          el('send').querySelector('.send-plane').animate?.([
+            {transform:'none', opacity:1},
+            {transform:'translate(-3px, 2px) rotate(8deg)', opacity:1, offset:.2},
+            {transform:'translate(25px, -21px) rotate(-14deg) scale(.55)', opacity:0, offset:.66},
+            {transform:'translate(-5px, 4px) scale(.8)', opacity:0, offset:.67},
+            {transform:'none', opacity:1},
+          ], {duration:460, easing:'cubic-bezier(.38,0,.25,1)'});
+        }
         prompt.value = '';
         thread.observedRun = delivered.run_id;
         thread.loaded = false;

@@ -18,16 +18,12 @@
 }
 #sidebar :focus-visible { outline-offset: -2px; }
 .brand { height: 78px; gap: 8px; padding-inline: 4px; }
-.brand-tile {
-  display: grid; place-items: center; flex: none;
-  width: 33px; height: 33px; border-radius: 11px; background: #292b28;
-}
-.brand-tile .loom-mark { font-size: 21px; color: white; }
+.brand .loom-mark { width: 37px; height: 37px; }
 .brand-word {
-  display: flex; align-items: baseline; gap: 7px; color: var(--ink);
-  font: 670 23px/1.1 Inter, "Segoe UI", sans-serif; letter-spacing: -.065em;
+  display: grid; gap: 2px; color: #242438;
+  font: 720 22px/1 Inter, "Segoe UI Variable Display", "Segoe UI", sans-serif; letter-spacing: -.055em;
 }
-.brand-word span { font: 450 11px/1.1 Inter, "Segoe UI", sans-serif; white-space: nowrap; letter-spacing: -.012em; color: var(--muted); }
+.brand-word span { font: 500 11px/1.1 Inter, "Segoe UI", sans-serif; white-space: nowrap; letter-spacing: .025em; color: #68697b; }
 #sidebar .icon-button { color: var(--muted); border-radius: 50%; }
 #sidebar .icon-button:hover { color: var(--ink); background: #e7e8e4; }
 .side-actions { display: grid; grid-template-columns: minmax(0, 1fr) 38px; gap: 7px; margin: 0 4px 22px; }
@@ -45,7 +41,7 @@
 .agent-entry { min-width: 0; }
 .agent-heading { display: flex; align-items: center; padding-inline-end: 5px; border-radius: 13px; }
 .agent-heading:hover { background: var(--rail-hover); }
-.agent-entry.active .agent-heading { background: #e7e8e4; }
+.agent-entry.active .agent-heading { background: #eaeaf3; }
 .agent-row {
   display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; min-height: 54px; padding: 8px 5px 8px 10px;
   border: 0; border-radius: 13px; background: transparent; color: var(--ink); text-align: start;
@@ -101,7 +97,12 @@
 #session-list li+li { margin-top: 1px; }
 .session-button { min-height: 31px; padding: 5px 9px; color: var(--muted); font-size: 12px; line-height: 1.55; }
 .session-button:hover { background: var(--rail-hover); color: var(--ink); }
-.session-button[aria-current="true"] { background: #ebede7; color: #252822; }
+.session-button[aria-current="true"] { background: #eeedf9; color: #443c91; }
+#session-list li:has([aria-current="true"]) { position: relative; }
+#session-list li:has([aria-current="true"])::before {
+  content: ""; position: absolute; left: -13px; width: 3px; inset-block: 7px;
+  border-radius: 3px; background: #7772e6;
+}
 .session-placeholder, #session-list:empty::after { padding: 7px 9px; color: var(--muted); }
 #session-list[aria-busy="true"]:empty::after { content: "正在读取会话…"; }
 #session-list[data-state="error"]:empty::after { content: "会话列表读取失败"; }

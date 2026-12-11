@@ -1,7 +1,7 @@
 apiVersion: loom/v1alpha1
 kind: PluginPackage
 id: webui
-version: "1.12.0"
+version: "1.13.0"
 entrypoint: plugin.lua
 description: A browser client for Loom conversations and agent management.
 webui:
@@ -23,6 +23,7 @@ webui:
     - agent-settings.css
     - appearance.js
     - appearance.css
+    - motion.css
     - thread-cat-anime.webp
     - thread-cat-bean.webp
     - thread-cat-full.webp

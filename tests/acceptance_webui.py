@@ -189,6 +189,7 @@ class WebUi(unittest.TestCase):
                 "/webui/console-shell.css": "text/css",
                 "/webui/appearance.js": "text/javascript",
                 "/webui/appearance.css": "text/css",
+                "/webui/motion.css": "text/css",
             }
             for character in ("cat", "dog", "sheep", "lion"):
                 for variant in ("anime", "bean", "full"):
