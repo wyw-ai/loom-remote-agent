@@ -3,7 +3,7 @@ use rusqlite::TransactionBehavior;
 
 const WEBUI_MANIFEST: &str = include_str!("bundled/webui/plugin.yaml");
 const WEBUI_ENTRYPOINT: &str = include_str!("bundled/webui/plugin.lua");
-const WEBUI_VERSION: &str = "1.6.0";
+const WEBUI_VERSION: &str = "1.6.1";
 const WEBUI_1_2_ASSETS: &[&str] = &[
     "index.html",
     "app.css",
@@ -175,7 +175,9 @@ impl Catalog {
             ),
             Some("1.2.0") => ("1.2.0", json!(WEBUI_1_2_ASSETS)),
             Some("1.3.0") => ("1.3.0", json!([WEBUI_1_2_ASSETS, &["usage.js"]].concat())),
-            Some(version @ ("1.4.0" | "1.4.1" | "1.4.2" | "1.4.3" | "1.4.4" | "1.5.0")) => (
+            Some(
+                version @ ("1.4.0" | "1.4.1" | "1.4.2" | "1.4.3" | "1.4.4" | "1.5.0" | "1.6.0"),
+            ) => (
                 version,
                 json!([WEBUI_1_2_ASSETS, &["usage.js", "console-shell.css"]].concat()),
             ),
@@ -349,6 +351,10 @@ mod tests {
     #[test]
     fn official_webui_upgrade_preserves_disabled_instances_and_owner_scope() {
         for (version, assets) in [
+            (
+                "1.6.0",
+                json!([WEBUI_1_2_ASSETS, &["usage.js", "console-shell.css"]].concat()),
+            ),
             (
                 "1.5.0",
                 json!([WEBUI_1_2_ASSETS, &["usage.js", "console-shell.css"]].concat()),

@@ -1,10 +1,16 @@
 # Loom Remote Agent 管控台与对话
 
-官方 `webui@1.6.0` 在 `/webui/` 默认打开云端 Agent 对话，左下角齿轮打开管理页。管理员可以通过页面发现 OI Service 并绑定给 Agent，普通用户可以选择会话工作区，从对话展开一次工具执行，核对回执、目标 Host 与 OI 调用号。[复现方法](../../../README.md#验证) · [当前目标](../../goal-shaping/current/webui/design.md) · [封板记录](../../goal-shaping/archive/webui/2026-11-24-product-scope/notes.md)
+官方 `webui@1.6.1` 在 `/webui/` 默认打开云端 Agent 对话，左下角齿轮打开管理页。管理员可以通过页面发现 OI Service 并绑定给 Agent，普通用户可以选择会话工作区，从对话展开一次工具执行，核对回执、目标 Host 与 OI 调用号。[复现方法](../../../README.md#验证) · [当前目标](../../goal-shaping/current/webui/design.md) · [封板记录](../../goal-shaping/archive/webui/2026-11-24-product-scope/notes.md)
 
 ## 目标
 
 交付一个能使用和管理整个 Loom Harness 的 WebUI。用户既能与 Agent 协作，也能找到自己有权管理的资源、查看当前配置，并核实一次修改或运行的实际结果。Agent 管理、插件管理和工具管理均属于核心范围。
+
+### 设备登录
+
+在 HTTPS 和受信任的本机地址，用户连接成功后默认保持登录 30 天，也可以选择只登录当前页面。新标签页、浏览器和服务重启后，使用当前身份重新校验访问权限，按原链接恢复 Agent、会话或管理页。断开连接会撤销该浏览器的登录。切换账号时旧标签页不得用新身份发出旧草稿。原令牌被移除或权限变更后需要重新连接。[浏览器验收](../../../tests/webui_login_e2e.py)
+
+浏览器通过 `/api/webui/session` 建立、恢复或撤销登录。宿主只保存随机凭据及其身份绑定的摘要和到期时间。业务请求必须同时携带 HttpOnly、Secure、SameSite=Strict Cookie 和匹配当前登录的 `X-Loom-WebUI` 请求头。显式 Bearer 认证优先，现有 API 客户端保持原用法。
 
 ## 已确认的产品范围
 

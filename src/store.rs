@@ -19,6 +19,7 @@ mod stream;
 #[cfg(test)]
 mod tests;
 mod usage;
+mod webui;
 mod work;
 
 pub(crate) use prompt::{
@@ -341,6 +342,8 @@ impl Store {
             CREATE TABLE IF NOT EXISTS requests(owner TEXT NOT NULL,op TEXT NOT NULL,key TEXT NOT NULL,
               request TEXT NOT NULL,resource TEXT NOT NULL,PRIMARY KEY(owner,op,key));
             CREATE TABLE IF NOT EXISTS instance_settings(name TEXT PRIMARY KEY,value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS webui_logins(
+              id TEXT PRIMARY KEY, binding BLOB NOT NULL, expires INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS suggestion_usage(owner TEXT NOT NULL,subject TEXT NOT NULL,
               minute INTEGER NOT NULL,samples INTEGER NOT NULL,PRIMARY KEY(owner,subject));
         ")?;

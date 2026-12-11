@@ -1,14 +1,83 @@
 """Exercise the official WebUI plugin from the public HTTP entry point."""
 
+import json
+import sqlite3
 import unittest
 from urllib.error import HTTPError
 from urllib.parse import quote
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from harness import Instance
 
 
 class WebUi(unittest.TestCase):
+    def test_remembered_login_is_bound_to_the_browser_and_current_bearer(self):
+        with Instance({"LOOM_ROLE": "api"}) as loom:
+            def request(path, headers, method="GET"):
+                req = Request(loom.base + "/api/" + path, headers=headers, method=method)
+                with urlopen(req, timeout=10) as response:
+                    self.assertEqual(response.status, 200)
+                    return json.loads(response.read() or b"{}"), response.headers.get("Set-Cookie")
+
+            def connect(token, cookie=""):
+                data, issued = request("webui/session", {
+                    "Authorization": "Bearer " + token, "X-Loom-WebUI": "connect", "Cookie": cookie,
+                }, "POST")
+                self.assertTrue(data["session"])
+                self.assertNotIn(token, issued + json.dumps(data))
+                attrs = {s.strip().lower() for s in issued.split(";")[1:]}
+                self.assertTrue({"secure", "httponly", "samesite=strict", "path=/", "max-age=2592000"} <= attrs)
+                return {"Cookie": issued.split(";")[0], "X-Loom-WebUI": data["session"]}
+
+            def rejected(headers):
+                with self.assertRaises(HTTPError) as exc:
+                    request("identity", headers)
+                self.assertIn(exc.exception.code, (401, 403))
+                exc.exception.close()
+
+            login = connect("admin-token")
+            loom.stop()
+            loom.start()
+            restore = {**login, "X-Loom-WebUI": "restore"}
+            self.assertEqual(request("webui/session", restore)[0]["session"], login["X-Loom-WebUI"])
+            self.assertTrue(request("identity", login)[0]["admin"])
+            rejected({"Cookie": login["Cookie"]})
+            rejected({"X-Loom-WebUI": login["X-Loom-WebUI"]})
+            rejected({**login, "Sec-Fetch-Site": "cross-site"})
+            rejected({**login, "Authorization": "Bearer invalid"})
+            other = request("identity", {**login, "Authorization": "Bearer other-token"})[0]
+            self.assertEqual(other["owner"], "another")
+
+            with self.assertRaises(HTTPError) as invalid:
+                connect("bad-token", login["Cookie"])
+            self.assertEqual(invalid.exception.code, 401)
+            invalid.exception.close()
+            self.assertTrue(request("identity", login)[0]["admin"])
+
+            switched = connect("other-token", login["Cookie"])
+            self.assertEqual(request("identity", switched)[0]["owner"], "another")
+            rejected({**login, "Cookie": switched["Cookie"]})
+            rejected(login)
+            _, cleared = request("webui/session", switched, "DELETE")
+            self.assertIn("max-age=0", cleared.lower())
+            rejected(switched)
+            self.assertIsNone(request("webui/session", {**switched, "X-Loom-WebUI": "restore"})[0]["session"])
+
+            expired = connect("user-token")
+            with sqlite3.connect(loom.home / "state" / "loom.db") as db:
+                db.execute("UPDATE webui_logins SET expires=unixepoch()")
+            db.close()
+            rejected(expired)
+            login = connect("admin-token")
+            loom.stop()
+            tokens = json.loads(loom.env["LOOM_AUTH_JSON"])
+            del tokens["admin-token"]
+            loom.env["LOOM_AUTH_JSON"] = json.dumps(tokens)
+            loom.start()
+            rejected(login)
+            self.assertIsNone(request("webui/session", {**login, "X-Loom-WebUI": "restore"})[0]["session"])
+            self.assertEqual(loom.api("GET", "identity")["owner"], "qa")
+
     def test_overview_is_owner_scoped_and_returns_only_recent_summaries(self):
         with Instance({"LOOM_ROLE": "api"}) as loom:
             empty = {"session_count": 0, "run_counts": {}, "recent_sessions": [], "recent_runs": []}

@@ -12,6 +12,7 @@ pub(crate) mod oi_connect;
 mod openapi;
 mod stream;
 mod webui;
+mod webui_session;
 
 type ApiResult = Result<Value, ApiError>;
 struct ApiError(StatusCode, String);
@@ -75,6 +76,17 @@ pub fn router(app: App) -> Router {
         .layer(DefaultBodyLimit::max(12 * 1024 * 1024))
         .with_state(app)
 }
+fn bearer<'a>(app: &'a App, headers: &HeaderMap) -> Option<(&'a str, &'a Identity)> {
+    let token = headers
+        .get("authorization")?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")?;
+    app.cfg
+        .tokens
+        .get_key_value(token)
+        .map(|(key, who)| (key.as_str(), who))
+}
 async fn handle(
     State(app): State<App>,
     OriginalUri(uri): OriginalUri,
@@ -88,11 +100,15 @@ async fn handle(
             Json(json!({"status":"ok","event_bus":app.cfg.event_bus.name()})).into_response(),
         );
     }
-    let token = headers
-        .get("authorization")
-        .and_then(|h| h.to_str().ok())
-        .and_then(|h| h.strip_prefix("Bearer "));
-    let who = token.and_then(|s| app.cfg.tokens.get(s)).ok_or_else(|| {
+    if path == "/api/webui/session" {
+        return webui_session::handle(&app, &headers, method);
+    }
+    let who = if headers.contains_key("authorization") {
+        bearer(&app, &headers).map(|(_, who)| who)
+    } else {
+        webui_session::authenticate(&app, &headers)?
+    }
+    .ok_or_else(|| {
         ApiError(
             StatusCode::UNAUTHORIZED,
             "bearer credential required".into(),

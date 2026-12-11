@@ -168,6 +168,8 @@ dialog::backdrop { background:#23253742; }
 dialog h2 { margin:16px 0 8px; font-size:22px; font-weight:620; }
 #credential-description,#credential-error { margin:0; font-size:13px; line-height:1.65; }#credential-description { color:var(--muted); }
 #credential-form label { display:block; margin:18px 0 6px; font-size:13px; }
+#credential-form .remember-login { display:flex; gap:8px; align-items:center; margin-top:14px; color:var(--muted); cursor:pointer; }
+#remember-device { margin:0; width:15px; height:15px; accent-color:var(--ink); }
 #token-input { width:100%; height:40px; padding:0 10px; border:1px solid var(--line); border-radius:8px; }
 #credential-error:not(:empty) { margin-top:8px; }.dialog-actions { margin-top:22px; }
 #credential-save { margin-left:auto; min-height:37px; padding:7px 16px; border:0; border-radius:8px; background:var(--ink); color:#fff; font-size:13px; }

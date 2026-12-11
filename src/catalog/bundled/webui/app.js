@@ -13,6 +13,13 @@
   const projectPicker = el('workspace-select');
   const prompt = el('prompt');
   const dialog = el('credential-dialog');
+  const remember = el('remember-device');
+  const logins = window.BroadcastChannel ? new BroadcastChannel('loom-webui-login') : null;
+  if (!window.isSecureContext) {
+    remember.checked = false;
+    remember.disabled = true;
+    remember.nextElementSibling.textContent = '使用 HTTPS 后可保持登录';
+  }
   const messages = el('messages');
   const scroll = el('conversation-scroll');
   const mobile = matchMedia('(max-width: 720px)');
@@ -178,6 +185,7 @@
   }
 
   function showCredentials() {
+    if (login?.restoring) cancelLogin();
     credentialsError();
     if (!dialog.open) dialog.showModal();
     el('token-input').focus();
@@ -200,12 +208,12 @@
   }
 
   async function request(identity, path, {body, method, key, signal = identity.controller.signal, stream = false} = {}) {
-    const headers = {Authorization: 'Bearer ' + identity.token};
+    const headers = identity.session ? {'X-Loom-WebUI': identity.session} : {Authorization: 'Bearer ' + identity.token};
     if (body) headers['Content-Type'] = 'application/json';
     if (key) headers['Idempotency-Key'] = key;
     if (stream) headers.Accept = 'text/event-stream';
     const response = await fetch('/api/' + path, {
-      method: method || (body ? 'POST' : 'GET'), mode: 'same-origin', credentials: 'omit',
+      method: method || (body ? 'POST' : 'GET'), mode: 'same-origin', credentials: identity.session ? 'same-origin' : 'omit',
       cache: 'no-store', redirect: 'error', signal, headers,
       body: body ? JSON.stringify(body) : undefined,
     });
@@ -1436,11 +1444,27 @@
 
   stop.addEventListener('click', () => controlRun('stop'));
 
-  el('credential-form').addEventListener('submit', async event => {
-    event.preventDefault();
-    const token = el('token-input').value.trim();
-    if (!token) { credentialsError('请输入 Bearer 令牌。'); return; }
-    const candidate = {token, controller: new AbortController(), drafts: new Map(), emptyDrafts: new Map(),
+  // Only the browser carries the HttpOnly cookie. This marker pins calls to the
+  // login under which the tab loaded its Agent, Session and drafts.
+  async function deviceLogin(method, marker, signal, token) {
+    const headers = {'X-Loom-WebUI': marker};
+    if (token) headers.Authorization = 'Bearer ' + token;
+    const res = await fetch('/api/webui/session', {
+      method, headers, signal, mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+    });
+    if (!res.ok) throw Error('无法更新设备登录状态，请重试。');
+    return (await res.json()).session;
+  }
+
+  function cancelLogin() {
+    login?.controller.abort();
+    login = null;
+    el('credential-save').disabled = false;
+  }
+
+  async function connectAccount({token, session, persist = false}) {
+    cancelLogin();
+    const candidate = {token, session, restoring: !!session, controller: new AbortController(), drafts: new Map(), emptyDrafts: new Map(),
       pending: new Map(), controls: new Map(), extras:new Map(), reading:new Map(), titles:new Map(),
       lastSessions:new Map(), agentPreviews:new Map()};
     login = candidate;
@@ -1452,6 +1476,21 @@
       );
       candidate.agents = agents;
       candidate.identity = identity;
+      if (login !== candidate) return;
+      if (persist) {
+        const signal = candidate.controller.signal;
+        const saved = await deviceLogin('POST', 'connect', signal, token);
+        if (await deviceLogin('GET', 'restore', signal) !== saved) {
+          throw Error('浏览器未保存登录状态。请允许本站使用 Cookie，或取消勾选保持登录。');
+        }
+        candidate.session = saved;
+        delete candidate.token;
+      } else if (token && window.isSecureContext) {
+        // Switching to a page-only login must also forget any previous account.
+        const signal = candidate.controller.signal;
+        const oldSession = await deviceLogin('GET', 'restore', signal);
+        if (oldSession) await deviceLogin('DELETE', oldSession, signal);
+      }
       if (login !== candidate) return;
       const preferred = new URLSearchParams(location.hash.slice(1));
       disconnect(true);
@@ -1467,29 +1506,74 @@
       account = candidate;
       desk.connect(identity,spec);
       login = null;
+      if (token) logins?.postMessage('changed');
       dialog.close();
       renderAgents();
       restoreLocation(preferred);
     } catch (e) {
       if (login === candidate) {
-        candidate.controller.abort();
+        cancelLogin();
+        if (session) showCredentials();
         credentialsError(e.message);
       }
     } finally {
-      if (login === candidate) login = null;
-      el('credential-save').disabled = false;
+      if (!login || login === candidate) el('credential-save').disabled = false;
     }
+  }
+
+  async function restoreLogin() {
+    if (!window.isSecureContext || login || account?.token) return;
+    const current = account;
+    let session;
+    try {
+      session = await deviceLogin('GET', 'restore');
+    } catch {
+      if (!account && !login && !dialog.open) setStatus('暂时无法恢复登录，请检查网络后刷新。', 'error');
+      return;
+    }
+    if (login || account !== current || session === current?.session) return;
+    if (current) disconnect();
+    if (session && !dialog.open) await connectAccount({session});
+  }
+
+  el('credential-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const token = el('token-input').value.trim();
+    if (!token) { credentialsError('请输入 Bearer 令牌。'); return; }
+    connectAccount({token, persist: remember.checked});
   });
 
   dialog.addEventListener('close', () => {
-    login?.controller.abort();
-    login = null;
+    cancelLogin();
     el('token-input').value = '';
     credentialsError();
   });
   el('credential-close').addEventListener('click', () => dialog.close());
   el('connection-button').addEventListener('click', showCredentials);
-  el('logout').addEventListener('click', () => { disconnect(); dialog.close(); });
+  el('logout').addEventListener('click', async () => {
+    const current = account;
+    cancelLogin();
+    el('logout').disabled = el('credential-save').disabled = true;
+    try {
+      if (current?.session) {
+        await deviceLogin('DELETE', current.session);
+        logins?.postMessage('changed');
+      }
+      if (account === current) {
+        disconnect();
+        dialog.close();
+      }
+    } catch {
+      credentialsError('未能断开设备登录，请检查网络后重试。');
+    } finally {
+      el('logout').disabled = el('credential-save').disabled = false;
+    }
+  });
+  logins?.addEventListener('message', restoreLogin);
+  window.addEventListener('pageshow', e => { if (e.persisted) restoreLogin(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && account?.session) restoreLogin();
+  });
   el('new-session').addEventListener('click', newChat);
   el('settings-button').addEventListener('click', () => desk.open('overview', undefined, { root: true }));
   el('create-agent').addEventListener('click', createAgent);
@@ -1575,5 +1659,7 @@
   });
   drawer(false);
   updateControls();
-  if (new URLSearchParams(location.hash.slice(1)).get('view') === 'oi') showCredentials();
+  restoreLogin().then(() => {
+    if (!account && !login && !dialog.open && new URLSearchParams(location.hash.slice(1)).get('view') === 'oi') showCredentials();
+  });
 })();

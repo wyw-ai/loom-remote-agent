@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::{collections::BTreeMap, env, num::NonZeroU64, path::PathBuf};
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 pub struct Identity {
     pub owner: String,
     pub subject: Option<String>,
