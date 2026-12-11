@@ -3,7 +3,7 @@ use rusqlite::TransactionBehavior;
 
 const WEBUI_MANIFEST: &str = include_str!("bundled/webui/plugin.yaml");
 const WEBUI_ENTRYPOINT: &str = include_str!("bundled/webui/plugin.lua");
-const WEBUI_VERSION: &str = "1.11.0";
+const WEBUI_VERSION: &str = "1.12.0";
 const WEBUI_1_2_ASSETS: &[&str] = &[
     "index.html",
     "app.css",
@@ -42,6 +42,36 @@ const WEBUI_1_9_ASSETS: &[&str] = &[
 ];
 const WEBUI_1_10_ADDITIONS: &[&str] =
     &["agent-tools.js", "agent-settings.js", "agent-settings.css"];
+const WEBUI_1_11_ASSETS: &[&str] = &[
+    "index.html",
+    "app.css",
+    "app.js",
+    "workspaces.js",
+    "desk.js",
+    "shell.js",
+    "richtext.js",
+    "chat-flow.css",
+    "desk-workspace.css",
+    "usage.js",
+    "console-shell.css",
+    "agent-tools.js",
+    "agent-settings.js",
+    "agent-settings.css",
+    "appearance.js",
+    "appearance.css",
+    "thread-cat-anime.webp",
+    "thread-cat-bean.webp",
+    "thread-cat-full.webp",
+    "thread-dog-anime.webp",
+    "thread-dog-bean.webp",
+    "thread-dog-full.webp",
+    "thread-sheep-anime.webp",
+    "thread-sheep-bean.webp",
+    "thread-sheep-full.webp",
+    "thread-lion-anime.webp",
+    "thread-lion-bean.webp",
+    "thread-lion-full.webp",
+];
 
 macro_rules! webui_webp {
     ($name:literal) => {
@@ -277,6 +307,7 @@ impl Catalog {
                 "1.10.0",
                 json!([WEBUI_1_9_ASSETS, WEBUI_1_10_ADDITIONS].concat()),
             ),
+            Some("1.11.0") => ("1.11.0", json!(WEBUI_1_11_ASSETS)),
             _ => return Ok(()),
         };
         let legacy = self.home.join("packages/webui").join(version);
@@ -456,6 +487,7 @@ mod tests {
     #[test]
     fn official_webui_upgrade_preserves_disabled_instances_and_owner_scope() {
         for (version, assets) in [
+            ("1.11.0", json!(WEBUI_1_11_ASSETS)),
             (
                 "1.10.0",
                 json!([WEBUI_1_9_ASSETS, WEBUI_1_10_ADDITIONS].concat()),
@@ -582,15 +614,18 @@ mod tests {
             ("1.10.0", Some("plugin.yaml")),
             ("1.10.0", Some("plugin.lua")),
             ("1.10.0", None),
+            ("1.11.0", Some("plugin.yaml")),
+            ("1.11.0", Some("plugin.lua")),
+            ("1.11.0", None),
         ] {
             let home = tempfile::tempdir().unwrap();
             let legacy = home.path().join("packages/webui").join(version);
             let mut manifest: Value = serde_yaml::from_str(WEBUI_MANIFEST).unwrap();
             manifest["version"] = json!(version);
-            manifest["webui"]["assets"] = if version == "1.10.0" {
-                json!([WEBUI_1_9_ASSETS, WEBUI_1_10_ADDITIONS].concat())
-            } else {
-                json!(WEBUI_1_9_ASSETS)
+            manifest["webui"]["assets"] = match version {
+                "1.11.0" => json!(WEBUI_1_11_ASSETS),
+                "1.10.0" => json!([WEBUI_1_9_ASSETS, WEBUI_1_10_ADDITIONS].concat()),
+                _ => json!(WEBUI_1_9_ASSETS),
             };
             let mut code = WEBUI_ENTRYPOINT.to_string();
             if changed_file == Some("plugin.yaml") {

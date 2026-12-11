@@ -85,7 +85,9 @@ async function serve(route) {
   if (dest === 'catalog/toolsets') return respond([...services, {id:'loom.daily', source:'builtin', members:['read_note']}]);
   if (dest === 'catalog/tools') return respond([{id:'read_note', source:'builtin', description:'读取会话笔记'}]);
   if (dest === 'sessions' && request.method() === 'POST') {
-    session = {...body,owner:'qa'};
+    requests.push({action:'create_session',body});
+    session = {...body,owner:'qa',workspaces:body.workspaces ?? agent.default_workspaces,
+      services:body.services ?? agent.default_services};
     return respond(session);
   }
   if (dest === 'sessions') return respond(session ? [session] : []);
@@ -202,8 +204,24 @@ async function test(p) {
   await picker.filter({hasText:'mac / Loom One'}).waitFor();
   assert.match(await picker.innerText(), /2 个服务/);
   await capture('draft-picker');
-  await p.locator('.agent-new-session').click();
   const choices = p.locator('#new-session-dialog');
+  const createWithDefaults = async () => {
+    const created = p.waitForResponse(r => r.url().endsWith('/api/sessions') && r.request().method() === 'POST');
+    await p.locator('.agent-new-session').click();
+    const response = await created;
+    assert.ok(response.ok());
+    const body = response.request().postDataJSON();
+    assert.equal(body.agent_id,agent.id);
+    assert.ok(!('workspaces' in body) && !('services' in body));
+    assert.ok(await choices.isHidden());
+    await p.waitForURL(url => url.hash.includes(session.id));
+    await p.locator('#prompt:enabled').waitFor();
+    assert.deepEqual(session.workspaces,agent.default_workspaces);
+    assert.deepEqual(session.services,agent.default_services);
+  };
+  await createWithDefaults();
+  await picker.click();
+  await choices.getByRole('heading',{name:'本会话的工作区与服务'}).waitFor();
   await p.locator('#new-session-create:enabled').waitFor();
   assert.equal(await choices.locator('input:checked').count(),4);
   assert.ok(!await choices.getByLabel(/manager/).isChecked());
@@ -214,11 +232,11 @@ async function test(p) {
   await p.setViewportSize({width:390,height:800});
   await capture('session-resources');
   assert.ok(await choices.evaluate(d => d.scrollWidth <= d.clientWidth));
-  const created = p.waitForResponse(r => r.url().endsWith('/api/sessions') && r.request().method() === 'POST');
-  await button('创建',choices).click();
-  await created;
-  await p.waitForURL(url => url.hash.includes(session.id));
-  await p.locator('#prompt:enabled').waitFor();
+  const enabled = p.waitForResponse(r => r.url().endsWith('/sessions/' + session.id) && r.request().method() === 'PATCH');
+  await button('保存',choices).click();
+  const saved = await enabled;
+  assert.ok(saved.ok());
+  assert.deepEqual(saved.request().postDataJSON(),{services:['office.docs','office.search','office.manager']});
   assert.deepEqual(session.workspaces,agent.allowed_workspaces);
   assert.deepEqual(session.services,['office.docs','office.search','office.manager']);
   await picker.filter({hasText:'本会话可用'}).waitFor();
@@ -248,7 +266,7 @@ async function test(p) {
   const changed = p.waitForResponse(r => r.url().endsWith('/sessions/' + session.id) && r.request().method() === 'PATCH');
   await button('保存',choices).click();
   await changed;
-  assert.deepEqual(requests.find(r => r.action === 'patch_session').body,{services:agent.default_services});
+  assert.deepEqual(requests.filter(r => r.action === 'patch_session').at(-1).body,{services:agent.default_services});
   assert.deepEqual(session.workspaces,agent.allowed_workspaces);
   await picker.filter({hasText:'1 项不可用'}).waitFor();
   projects[1].status = 'ready';
@@ -281,8 +299,7 @@ async function test(p) {
   // the cleared conversation must restore its own selection.
   const cleared = session.id;
   await p.setViewportSize({width:1280,height:800});
-  await p.locator('.agent-new-session').click();
-  await button('创建',choices).click();
+  await createWithDefaults();
   await picker.filter({hasText:'mac / Loom One'}).waitFor();
   assert.notEqual(session.id,cleared);
   assert.deepEqual(session.workspaces,agent.default_workspaces);
@@ -316,11 +333,19 @@ async function test(p) {
   assert.ok(p.url().includes(cleared));
   assert.equal(await p.locator('#prompt').inputValue(),draft);
   await picker.filter({hasText:'本会话未选工作区或服务'}).waitFor();
+  // A stale default must interrupt creation, with the missing project still
+  // checked. Correct the Agent defaults without losing the original draft.
+  const creationCount = () => requests.filter(r => r.action === 'create_session').length;
+  const beforeStale = creationCount();
+  projects[0].status = 'stopped';
   await p.locator('.agent-new-session').click();
-  await p.locator('#new-session-create:enabled').waitFor();
+  await choices.locator('.ws-unavailable input:checked').waitFor();
+  assert.ok(await p.locator('#new-session-create').isDisabled());
+  assert.equal(creationCount(),beforeStale);
   assert.equal(await choices.getByLabel(/Loom OI|search/).count(),0);
   assert.equal(await choices.locator('input:checked').count(),2);
   await capture('agent-defaults');
+  projects[0].status = 'ready';
   await p.locator('#session-agent-access').click();
   await permission('mac / Loom OI').getByLabel('允许').check();
   await permission('mac / Loom One').getByLabel('默认').uncheck();
@@ -344,6 +369,7 @@ async function test(p) {
   assert.deepEqual(agent.default_services,['office.search']);
   assert.equal(await choices.locator('input:checked').count(),1);
   await button('取消',choices).click();
+  assert.equal(creationCount(),beforeStale);
   await p.setViewportSize({width:390,height:800});
   await picker.click();
   await p.locator('#session-agent-access').click();

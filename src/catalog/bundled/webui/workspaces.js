@@ -50,6 +50,16 @@ window.LoomWorkspaces = (() => {
   }
   const equal = (a, b) => !Object.keys(changes(a, b)).length;
 
+  function indexCatalog(catalog) {
+    const projects = new Map(catalog.projects.map(p => [projectKey(p), p]));
+    const services = new Map(catalog.services.map(s => [s.id, s]));
+    const missing = selection => ({
+      workspaces: selection.workspaces.filter(p => !projects.has(projectKey(p))),
+      services: selection.services.filter(id => !services.has(id)),
+    });
+    return {projects, services, missing};
+  }
+
   function option(label, note, value, checked, update) {
     const row = node('label', 'ws-choice');
     const input = node('input');
@@ -75,14 +85,10 @@ window.LoomWorkspaces = (() => {
     const projects = new Map(initial.workspaces.map(p => [projectKey(p), projectRef(p)]));
     const services = new Set(initial.services);
     const defaults = new Set(preferred.workspaces.map(projectKey));
-    const selectedProjects = new Map(catalog.projects.map(p => [projectKey(p), p]));
-    const selectedServices = new Map(catalog.services.map(s => [s.id, s]));
+    const {projects:selectedProjects, services:selectedServices, missing} = indexCatalog(catalog);
     const update = () => {
-      const missing = {
-        workspaces:[...projects.values()].filter(p => !selectedProjects.has(projectKey(p))),
-        services:[...services].filter(id => !selectedServices.has(id)),
-      };
-      change({workspaces:[...projects.values()], services:[...services]}, missing);
+      const next = {workspaces:[...projects.values()], services:[...services]};
+      change(next, missing(next));
     };
     const projectBox = section('工作区');
     const serviceBox = section('其他服务');
@@ -141,8 +147,8 @@ window.LoomWorkspaces = (() => {
   function accessControl(agent, projects, catalog, granted, admin) {
     const root = node('div', 'ws-access');
     root.append(node('p', 'ws-access-guide', admin ?
-      '「允许」决定这个 Agent 的所有会话能选哪些工作区和服务。「默认」只在新建会话时预选。' :
-      '可用范围由管理员设置。你可以在允许范围内选择新会话的默认项。'));
+      '「允许」决定这个 Agent 的会话可以使用哪些工作区和服务。「默认」决定新会话自动使用哪些，已有会话不变。' :
+      '可用范围由管理员设置。新会话自动使用你勾选的默认项，已有会话不变。'));
     const policy = node('select');
     policy.name = 'workspace_policy';
     policy.setAttribute('aria-label', '允许使用的工作区');
@@ -571,5 +577,5 @@ window.LoomWorkspaces = (() => {
     }
     return {manage, access};
   }
-  return {projectKey, projectLabel, selected, defaults, changes, equal, choices, attachDesk};
+  return {projectKey, projectLabel, selected, defaults, changes, equal, indexCatalog, choices, attachDesk};
 })();

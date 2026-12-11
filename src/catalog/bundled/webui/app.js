@@ -420,8 +420,6 @@
       add.dataset.agentId = agent.id;
       add.title = '为 ' + (agent.name || agent.id) + ' 新建会话';
       add.setAttribute('aria-label', add.title);
-      add.setAttribute('aria-haspopup', 'dialog');
-      add.setAttribute('aria-controls', 'new-session-dialog');
       const plus = element('span', 'icon icon-plus');
       plus.setAttribute('aria-hidden', 'true');
       add.append(plus);
@@ -521,8 +519,7 @@
 
   function renderProjectPicker(w) {
     const selected = selectedResources(w);
-    const projects = new Map((w.projects || []).map(p => [resources.projectKey(p), p]));
-    const services = new Map((w.services || []).map(s => [s.id, s]));
+    const {projects, services} = resources.indexCatalog({projects:w.projects || [], services:w.services || []});
     const names = selected.workspaces.map(p => projects.get(resources.projectKey(p)))
       .filter(Boolean).map(resources.projectLabel);
     const serviceNames = selected.services.map(id => services.get(id)).filter(Boolean)
@@ -578,7 +575,7 @@
   projectPicker.addEventListener('click', async () => {
     const w = workspace, t = thread;
     if (!w || projectPicker.disabled || sessionDialog.open) return;
-    const selection = await chooseProject(w.agent, false, true);
+    const {selection} = await chooseProject(w.agent, false, true) || {};
     if (!selection || workspace !== w || thread !== t) return;
     if (!t) {
       w.draftResources = selection;
@@ -815,7 +812,7 @@
     }
   }
 
-  async function createSession(selection, sendFirstMessage, replaceLocation) {
+  async function createSession({selection, inherit}, sendFirstMessage, replaceLocation) {
     if (!account) { drawer(false); showCredentials(); return; }
     const w = workspace;
     if (!w?.listed || w.creating) return;
@@ -828,7 +825,10 @@
     try {
       let session;
       try {
-        const body = {id, agent_id:w.agent.id, ...selection};
+        // Omit both sets so the server applies the Agent's defaults at creation.
+        // An explicit draft, including two empty sets, always takes precedence.
+        const body = {id, agent_id:w.agent.id};
+        if (!inherit) Object.assign(body, selection);
         session = await request(identity, 'sessions', {body});
       } catch (e) {
         if (e.status !== 409) throw e;
@@ -966,14 +966,14 @@
   // A new conversation only inherits the destination Agent's current defaults,
   // or its own unsent draft. Editing an existing one starts from its saved sets.
   async function chooseProject(agent, sendFirstMessage, editing = false) {
-    const identity = account, source = workspace, originalThread = thread;
+    const identity = account, source = workspace, originalThread = thread, navigation = navigationVersion;
     const draft = !thread && source?.agent.id === agent.id ? source.draftResources : undefined;
     const hint = el('new-session-hint'), create = el('new-session-create');
     const retry = el('new-session-retry'), manage = el('new-session-manage');
     const access = el('session-agent-access');
     const controller = new AbortController();
     const {signal} = controller;
-    const current = () => !signal.aborted && identity === account &&
+    const current = () => !signal.aborted && identity === account && navigation === navigationVersion &&
       (!editing || (originalThread === thread && source === workspace)) &&
       (!sendFirstMessage || (source === workspace && !thread && el('desk-panel').hidden));
     let catalog, selected, preferred, poll, previous, catalogVersion = 0;
@@ -996,7 +996,7 @@
             '暂无可用工作区或服务，可以直接对话。新项目上线后会自动同步。';
       });
     };
-    async function load() {
+    async function load({automatic = false} = {}) {
       const version = ++catalogVersion;
       // Follow changed Agent defaults only while the new Session is untouched.
       // Existing Sessions and explicit draft selections keep their own choices.
@@ -1019,6 +1019,12 @@
         preferred = resources.defaults(fresh, catalog.services, catalog.projects);
         previous = editing && originalThread ? resources.selected(originalThread.session, catalog.services, catalog.projects) : undefined;
         selected = keep || previous || draft || preferred;
+        if (automatic) {
+          const missing = resources.indexCatalog(catalog).missing(selected);
+          if (!missing.workspaces.length && !missing.services.length) {
+            return {selection:selected, inherit:!draft};
+          }
+        }
         render();
       } catch (e) {
         if (!current()) return;
@@ -1059,13 +1065,18 @@
       }
     }
     try {
-      if (sendFirstMessage) {
-        source.preparing = true;
+      if (!editing) {
+        if (source) source.preparing = true;
         updateControls();
-        try { await load(); }
-        finally { source.preparing = false; if (workspace === source) updateControls(); }
+        let choice;
+        try { choice = await load({automatic:true}); }
+        finally {
+          if (source) source.preparing = false;
+          if (workspace === source) updateControls();
+        }
         if (!current()) return;
-        if (!catalog?.projects.length && !catalog?.services.length && !create.disabled) return selected;
+        // Only interrupt creation when the selection is stale or discovery failed.
+        if (choice) return choice;
       }
       el('new-session-title').textContent = editing ?
         (originalThread ? '本会话的工作区与服务' : '新会话的工作区与服务') : '新建会话';
@@ -1075,21 +1086,21 @@
       retry.addEventListener('click', load, {signal});
       access.addEventListener('click', editAgentAccess, {signal});
       const closed = new Promise(resolve => sessionDialog.addEventListener('close', resolve, {once:true}));
-      if (!sendFirstMessage) load();
+      if (editing) load();
       sessionDialog.showModal();
       poll = setTimeout(refreshChoices, 5000);
       await closed;
       if (!current()) return;
       if (sessionDialog.returnValue === 'manage' && !manage.hidden) desk.open('workspaces', undefined, {root:true});
+      if (sessionDialog.returnValue === 'create' && !create.disabled) return {selection:selected};
+    } finally {
       // Refresh the visible names and availability even if the user cancelled.
       // Never apply unsaved checkbox changes to the conversation.
-      if (catalog && workspace === source && source?.agent.id === agent.id) {
+      if (current() && catalog && workspace === source && source?.agent.id === agent.id) {
         source.projectRequest++;
         Object.assign(source, catalog);
         renderProjectPicker(source);
       }
-      if (sessionDialog.returnValue === 'create' && !create.disabled) return selected;
-    } finally {
       clearTimeout(poll);
       controller.abort();
     }
@@ -1102,8 +1113,8 @@
     const agent = account.chatAgents.find(a => a.id === agentId);
     if (!agent || sessionDialog.open || workspace?.preparing || workspace?.creating) return;
     const before = navigationVersion;
-    const selection = await chooseProject(agent, sendFirstMessage);
-    if (selection === undefined || before !== navigationVersion) return;
+    const choice = await chooseProject(agent, sendFirstMessage);
+    if (!choice || before !== navigationVersion) return;
     const version = ++navigationVersion;
     const fromDesk = !el('desk-panel').hidden && location.hash;
     const switching = workspace?.agent.id !== agentId || !workspace.listed;
@@ -1111,7 +1122,7 @@
     if (version !== navigationVersion || !w || w !== workspace || !w.listed || (fromDesk && location.hash !== fromDesk)) return;
     desk.close({ silent: true });
     // Replace the intermediate blank Agent view so Back returns to the previous conversation.
-    await createSession(selection, sendFirstMessage, switching && !fromDesk);
+    await createSession(choice, sendFirstMessage, switching && !fromDesk);
   }
 
   function restoreLocation(params = new URLSearchParams(location.hash.slice(1))) {
