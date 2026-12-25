@@ -498,7 +498,10 @@ async fn route(
             if body.get("selection").is_some() && !body["expected_revision"].is_string() {
                 return Err(bad("Session selection requires expected_revision"));
             }
-            prepare_choices(app, o, Some(&session), &mut body)?;
+            // A title-only edit must not pin the inherited Chat selection.
+            if body.get("selection").is_some() {
+                prepare_choices(app, o, Some(&session), &mut body)?;
+            }
             Ok(crate::store::native::session_doc(
                 &db.select_resources(o, sid, &session, &body)?,
             ))

@@ -174,7 +174,7 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
       ['instructions.self', '自写指令', '记录工作方法，可通过 refresh_context 刷新当前运行的指令。'],
       ['description', '描述', '更新自己的用途说明。'],
       ['tools', '工具和工具集', '只能选用已获授权的工具。'],
-      ['default_selection', '默认能力', '仅影响新会话。'],
+      ['default_selection', '默认能力', '用于新工作会话和聊天的下次运行，已单独选择的会话不受影响。'],
       ['extensions', 'Agent 级插件配置', '仅限插件允许此 Agent 修改的配置。'],
     ];
     const extra = [

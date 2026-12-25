@@ -74,7 +74,7 @@
       if(account!==who)return;
       account.agents=agents;
       renderAgents();
-      if (workspace) {
+      if (workspace && (!saved || saved.id===workspace.agent.id)) {
         const updated = account.chatAgents.find(a => a.id === workspace.agent.id);
         if (updated) {
           const previous = workspace.agent;

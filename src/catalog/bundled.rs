@@ -3,7 +3,7 @@ use loom_core::db::TransactionBehavior;
 
 const WEBUI_MANIFEST: &str = include_str!("bundled/webui/plugin.yaml");
 const WEBUI_ENTRYPOINT: &str = include_str!("bundled/webui/plugin.lua");
-const WEBUI_VERSION: &str = "1.19.1";
+const WEBUI_VERSION: &str = "1.19.2";
 
 enum WebuiState {
     Disabled,
@@ -74,6 +74,11 @@ const WEBUI_ASSETS: &[WebAsset] = &[
         "chat-rail.js",
         "text/javascript; charset=utf-8",
         include_bytes!("bundled/webui/chat-rail.js"),
+    ),
+    (
+        "chat-agent.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("bundled/webui/chat-agent.js"),
     ),
     (
         "chat.js",

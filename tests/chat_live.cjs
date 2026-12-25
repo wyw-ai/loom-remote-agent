@@ -88,6 +88,28 @@ async function run() {
     assert.notDeepEqual(a,b);
     const task = '@小明 请和小红讨论服务重启后怎样验证消息不重复。你先用一句话给出思路并提及小红，请她用一句话补充反例。两人各发一次就结束。';
     await page.locator('#chat-message').fill(task);
+    // Exercise the real owner settings and effective directory without
+    // navigating away, creating a work Session or sending the draft.
+    await page.locator('#chat-heading').getByRole('button',{name:'Agent 设置'}).click();
+    await page.locator('.lc-agent-picker .lc-item').filter({hasText:'小明'}).click();
+    const editor=page.locator('#desk-dialog');
+    await editor.locator('#as-tab-tools').click();
+    await editor.locator('#as-tab-tools[aria-selected=true]').waitFor();
+    await editor.locator('.agent-tools input[type=search]').waitFor();
+    assert.equal(await editor.locator('.agent-tool-option[data-id="chat_send_message"]').count(),0);
+    await editor.getByRole('button',{name:'已生效',exact:true}).click();
+    await editor.locator('.agent-tool-option[data-id="chat_send_message"]').waitFor();
+    await editor.locator('#as-tab-profile').click();
+    await editor.locator('[name=description]').fill('负责消息测试');
+    await editor.getByRole('button',{name:'保存',exact:true}).click();
+    await editor.waitFor({state:'hidden'});
+    const edited=ready.agents.find(x=>x.name===agents[0]).agent_id;
+    const saved=await page.request.get(url+'/api/agents/'+encodeURIComponent(edited),
+      {headers:{Authorization:'Bearer '+token}});
+    assert.equal((await saved.json()).description,'负责消息测试');
+    assert.equal(await page.locator('#chat-message').inputValue(),task);
+    assert.equal((await read()).scopes[0].last_position,0);
+    console.log('PASS Chat tool management, owner settings update and unsent group draft.');
     await page.locator('#chat-message').press('Enter');
     await page.waitForFunction(names => names.every(n=>
       [...document.querySelectorAll('article.lc-line-msg:not(.lc-self) .lc-byline strong')]

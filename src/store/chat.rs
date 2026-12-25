@@ -7,6 +7,66 @@ mod reception_tests;
 mod routing;
 pub(super) use routing::{claim, mark_chat_session, return_address, transfer};
 
+/// A Chat-owned Session follows the Agent's defaults until it gets a selection
+/// of its own. Resolve this inside admission so a queued message uses the same
+/// Agent revision for its defaults, authorizations and Run snapshot.
+pub(super) fn sync_defaults(
+    c: &Connection,
+    owner: &str,
+    session: &Value,
+    agent: &Value,
+) -> Result<Option<Value>> {
+    if session["chat_route"] != true || session.get("_selection_version").is_some() {
+        return Ok(None);
+    }
+    let empty = json!([]);
+    let defaults = agent.get("default_selection").unwrap_or(&empty);
+    if session["selection"] == *defaults {
+        return Ok(None);
+    }
+    let aid = field(agent, "id")?;
+    let sid = field(session, "id")?;
+    let Some((mid, handoff)) = c.query_row(
+        "SELECT m.mid,h.revision FROM matters m
+         JOIN chat_bindings b ON b.owner=m.owner AND b.principal=? AND b.bound=1
+         JOIN chat_matters t ON t.subject=b.subject AND t.mid=m.mid AND t.audience<>('closed:' || t.mid)
+         LEFT JOIN matter_handoffs h ON h.owner=m.owner AND h.agent=m.agent
+            AND h.mid=m.mid AND h.next_sid=m.sid
+         WHERE m.owner=? AND m.agent=? AND m.sid=?",
+        params![format!("a:{aid}"), owner, aid, sid],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)),
+    ).optional()? else {
+        return Ok(None);
+    };
+    // A handoff can target a manually created Session, even an explicitly
+    // empty one without a selection version. Require the recorded operation
+    // to prove that Chat created this Session rather than adopting it.
+    let (op, key) = match handoff {
+        Some(rev) => (format!("matter.handoff:{aid}:{mid}"), (rev - 1).to_string()),
+        None => (format!("matter.bind:{aid}"), mid),
+    };
+    let request = c
+        .query_row(
+            "SELECT request FROM requests WHERE owner=? AND op=? AND key=? AND resource=?",
+            params![owner, op, key, sid],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?;
+    let Some(request) = request else {
+        return Ok(None);
+    };
+    if serde_json::from_str::<Value>(&request)?
+        .get("session_id")
+        .is_some()
+    {
+        return Ok(None);
+    }
+    let mut updated = session.clone();
+    updated["selection"] = defaults.clone();
+    save(c, "session", &updated)?;
+    Ok(Some(updated))
+}
+
 fn parse(row: (String, String, String, String, i64)) -> Result<Binding> {
     Ok(Binding {
         owner: row.0,

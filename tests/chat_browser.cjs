@@ -8,7 +8,8 @@ const {assertFitsHorizontally} = require('./browser_layout.cjs');
 const base = 'http://127.0.0.1:7360/webui/';
 const ui = path.join(__dirname, '../src/catalog/bundled/webui');
 const actor = subject => ({issuer:'qa.chat',subject});
-const agents = [{id:'agent-a',name:'小明'},{id:'agent-b',name:'小红'}].map(a => ({...a,owner:'qa'}));
+const agents = [{id:'agent-a',name:'小明'},{id:'agent-b',name:'小红'}].map(a => ({...a,owner:'qa',revision:'v1',tools:[]}));
+const optionalTool = {id:'notes.lookup',source:'home',description:'查询笔记',direct:true};
 const me = actor('me');
 const member = actor => ({actor,permissions:['read','send'],revision:1});
 const everyone = ['read','send','invite','remove','manage'];
@@ -35,7 +36,22 @@ async function serve(route) {
   if (dest === 'agents') return send(agents);
   if (dest === 'openapi.json') return send({paths:{}});
   if (dest==='sessions' && offline) return send([]);
-  if (dest==='agents/agent-a') return send(agents[0]);
+  if (dest==='catalog/tools') return send([optionalTool]);
+  const agent=dest.startsWith('agents/') && agents.find(a=>a.id===dest.split('/')[1]);
+  if (agent && dest==='agents/'+agent.id) {
+    if (req.method()==='PATCH') {
+      const patch=req.postDataJSON();
+      events.push({action:'updateAgent',agent:agent.id,patch});
+      const {expected_revision,...fields}=patch;
+      if (expected_revision!==agent.revision) return route.fulfill({status:409,json:{error:'Stale revision'}});
+      Object.assign(agent,fields,{revision:'v2'});
+    }
+    return send(agent);
+  }
+  if (agent && dest==='agents/'+agent.id+'/tools') {
+    events.push({action:'agentTools',agent:agent.id});
+    return send(agent.tools.some(t=>t.tool===optionalTool.id) ? [optionalTool] : []);
+  }
   if (dest==='sessions' && req.method()==='POST') {
     const session={...req.postDataJSON(),owner:'qa',title:'新的工作记录'};
     workSessions.push(session);
@@ -150,6 +166,16 @@ async function test(page) {
   await page.locator('.lc-welcome').waitFor();
   assert.deepEqual(events.find(e=>e.action==='create_group').arguments.members,[actor('agent-a'),actor('agent-b')]);
   const msg=page.locator('#chat-message');
+  const editor=page.locator('#desk-dialog');
+  const settings=page.locator('#chat-heading').getByRole('button',{name:'Agent 设置',exact:true});
+  assert.equal(await page.locator('.lc-composer').getByRole('button',{name:'选择工具'}).count(),0);
+  const people=page.locator('dialog.lc-agent-picker');
+  const lastPatch=()=>events.filter(e=>e.action==='updateAgent').at(-1);
+  const saveAgent=async()=>{
+    await editor.getByRole('button',{name:'保存',exact:true}).click();
+    await editor.waitFor({state:'hidden'});
+  };
+  assert.ok(!events.some(e=>e.action==='agentTools'),'Opening Chat must not load every Agent tool list');
   await button('@小明').click();
   await msg.fill('请和小红讨论一下今天的发布计划。');
   await msg.press('Enter');
@@ -163,6 +189,19 @@ async function test(page) {
   await group.getByText('小明：我来负责把版本打包。').waitFor();
   await snap('chat-room');
   await button('回复').last().click();
+  const groupUrl=page.url();
+  await msg.fill('那测试交给你了。');
+  await settings.click();
+  await people.locator('.lc-item').filter({hasText:'小红'}).click();
+  await editor.getByRole('heading',{name:'Agent 设置 · 小红'}).waitFor();
+  await editor.locator('#as-tab-tools').click();
+  await editor.getByRole('checkbox',{name:'工具 · notes.lookup'}).check();
+  await saveAgent();
+  assert.deepEqual(lastPatch(),{action:'updateAgent',agent:'agent-b',
+    patch:{expected_revision:'v1',tools:[{tool:'notes.lookup'}]}});
+  assert.equal(page.url(),groupUrl);
+  assert.equal(await msg.inputValue(),'那测试交给你了。');
+  assert.equal(history.length,2);
   await msg.fill('@小红 那测试交给你了。');
   await msg.press('Enter');
   await page.locator('.lc-quote').waitFor();
@@ -193,10 +232,24 @@ async function test(page) {
   await button('邀请其他 Agent 建群').click();
   assert.equal(await page.getByRole('checkbox',{name:'小明'}).isChecked(),true);
   await page.keyboard.press('Escape');
+  const privateUrl=page.url();
+  await msg.fill('这条先别发。');
+  await settings.click();
+  await editor.locator('input[name=name]').fill('明哥');
+  await snap('chat-settings');
+  await saveAgent();
+  assert.deepEqual(lastPatch(),{action:'updateAgent',agent:'agent-a',
+    patch:{expected_revision:'v1',name:'明哥'}});
+  await page.locator('#chat-heading .lc-title strong').filter({hasText:/^明哥$/}).waitFor();
+  await recents.locator('[data-kind=私聊]').getByText('明哥',{exact:true}).waitFor();
+  assert.equal(page.url(),privateUrl);
+  assert.equal(await msg.inputValue(),'这条先别发。');
+  await msg.clear();
   history.push({message_id:'m5',scope_id:'group1',position:4,created_at:new Date().toISOString(),
     author:actor('agent-b'),content:'好的，验证完会回到这里。'});
   await group.locator('.lc-unread').waitFor({timeout:11000});
   await snap('chat-direct');
+  assert.ok(!events.some(e=>e.action==='listSessions'),'Chat settings must not load work sessions');
   await page.keyboard.press('Control+k');
   await page.locator('#quick-query').fill('Loom 开发组');
   await page.locator('#quick-query').press('Enter');
@@ -215,6 +268,10 @@ async function test(page) {
   scopes[0].members.push(member(actor('observer')));
   await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
   await page.locator('.lc-title').getByText('4 人').waitFor();
+  await settings.click();
+  await people.waitFor();
+  assert.equal(await people.locator('.lc-item').count(),2,'Unknown participants cannot be configured');
+  await page.keyboard.press('Escape');
   assert.equal(await msg.inputValue(),'同步成员，暂不发送');
   scopes[0].members.pop();
   await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
@@ -229,6 +286,15 @@ async function test(page) {
   await page.setViewportSize({width:375,height:780});
   await assertFitsHorizontally(page,'#desk-panel','.lc-room','.lc-feed','.lc-composer');
   await snap('chat-mobile');
+  await settings.click();
+  await people.waitFor();
+  await assertFitsHorizontally(page,'#chat-heading','.lc-agent-picker');
+  await snap('chat-agent-picker-mobile');
+  await people.locator('.lc-item').filter({hasText:'小红'}).click();
+  await editor.locator('#as-tab-tools').click();
+  await editor.locator('#as-tab-tools[aria-selected=true]').waitFor();
+  assert.ok(await editor.getByRole('checkbox',{name:'工具 · notes.lookup'}).isChecked());
+  await page.keyboard.press('Escape');
   await page.locator('#sidebar-toggle').click();
   await assertFitsHorizontally(page,'#sidebar','#chat-recents');
   await snap('chat-mobile-list');
@@ -242,6 +308,12 @@ async function test(page) {
     {agent_id:'agent-b',scope_id:'group1',policy:'active'});
   await assertFitsHorizontally(page,'.lc-dialog');
   await snap('chat-members');
+  await button('设置 小红').click();
+  await editor.getByRole('heading',{name:'Agent 设置 · 小红'}).waitFor();
+  await assertFitsHorizontally(page,'#desk-dialog','.agent-settings');
+  await snap('chat-settings-mobile');
+  await page.keyboard.press('Escape');
+  await button('群成员与设置').click();
   await button('禁言').last().click();
   await button('群成员与设置').click();
   await button('取消禁言').waitFor();
@@ -280,6 +352,16 @@ async function test(page) {
   assert.equal(events.filter(e=>e.action==='open_dm').length,1);
   assert.equal(history.at(-1).scope_id,'dm1');
   assert.equal(history.at(-1).mentions,undefined);
+  const sessionReads=events.filter(e=>e.action==='listSessions').length;
+  const sends=events.filter(e=>e.action==='send_message').length;
+  await msg.fill('帮我看看最新的发布日志。');
+  await settings.click();
+  await editor.locator('#as-tab-workspaces').click();
+  await editor.locator('#as-tab-workspaces[aria-selected=true]').waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(events.filter(e=>e.action==='listSessions').length,sessionReads);
+  assert.equal(events.filter(e=>e.action==='send_message').length,sends);
+  assert.equal(await msg.inputValue(),'帮我看看最新的发布日志。');
 
   // Work stays with the Agent, even after creating and resuming sessions.
   await page.setViewportSize({width:1280,height:800});
@@ -298,7 +380,7 @@ async function test(page) {
   await page.locator('#prompt:enabled').waitFor();
   assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('session'),'qa-work');
   await page.locator('#chat-inbox').click();
-  await recents.getByText('小明',{exact:true}).waitFor();
+  await recents.getByText('明哥',{exact:true}).waitFor();
   await chatOnly();
   assert.equal(await recents.locator('.lc-recent').count(),2);
   assert.deepEqual(errors,[]);
@@ -307,7 +389,7 @@ async function test(page) {
   const browser=await chromium.launch({headless:true,executablePath:process.env.LOOM_BROWSER_EXECUTABLE || undefined});
   const page=await browser.newPage({viewport:{width:1280,height:800}});
   page.setDefaultTimeout(6200);
-  try { await test(page); console.log('PASS Chat-only recents, Agent work sessions, DM, group, handoff draft, unread, search, history, membership, mobile and disabled state'); }
+  try { await test(page); console.log('PASS Chat-only recents, Agent work sessions, DM, group, in-chat Agent settings and tool bindings, handoff draft, unread, search, history, membership, mobile and disabled state'); }
   catch(err) { console.error(errors,events.slice(-4),await page.locator('body').innerText().then(t=>t.slice(-350))); throw err; }
   finally { await browser.close(); }
 })().catch(err=>{console.error(err);process.exitCode=1;});

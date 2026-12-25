@@ -34,7 +34,7 @@ RA 内嵌官方 OIC SDK，复用本进程 Core 实现 OIS 标准协议。它既�
 
 ### 自己的配置与 RA 管理
 
-- **查看和调整自己。** RA 内置 `loom.self`，运行上下文确定当前 Agent。默认可自查，所有者按字段授权修改。所有者指令与自写指令分别保存，Agent 只维护后者。它可以在获准范围内调整工具绑定和默认选择，预览、查历史、恢复修订。指令可显式[刷新到当前 Run](../../../spec/reference/agent-management.md#refresh-context)，未刷新时由下一 Run 采用。模型从下一 Run 生效，默认能力选择供以后创建会话时采用。
+- **查看和调整自己。** RA 内置 `loom.self`，运行上下文确定当前 Agent。默认可自查，所有者按字段授权修改。所有者指令与自写指令分别保存，Agent 只维护后者。它可以在获准范围内调整工具绑定和默认选择，预览、查历史、恢复修订。指令可显式[刷新到当前 Run](../../../spec/reference/agent-management.md#refresh-context)，未刷新时由下一 Run 采用。模型从下一 Run 生效，默认能力选择用于新工作会话和自动管理的聊天的下一次运行。
 - **管理 RA 的其他资源。** 通过内嵌 OIC SDK 提供 `remote-agent` App。管理员限定成员和目标范围，使用者选择获准的实例或操作。Agent 沿用工具搜索与 Code Mode。管理其他 Agent、投递消息、查询或控制运行、查看目录和管理插件可以分别授权。日常会话历史、直接收件和 Note 仍按当前会话或 Agent 的权限读取。
 - **维护同一份定义。** 内置工具、WebUI/API、OI 管理操作和显式使用的 RA HOME 文件视图共享资源校验、修订和审计。普通项目文件不改变 RA 运行配置。模型无需选择文件路径或重复提交。停用原有特权模板，保留已有 Agent、历史和实际授权。[目标与验收](../../../spec/goals/agent-management.md) · [工具与旧配置迁移](../../../spec/reference/agent-management.md)
 
@@ -175,7 +175,7 @@ harness 提供统一的 settings 注册与管理机制。插件包声明配置�
 
 ## 外部接入边界
 
-[Chat](https://github.com/wyw-ai/loom-chat) 维护 Actor 在 Scope 中的成员关系和消息。RA 维护 Agent 与私有 Session，接入方核验参与身份、授权及回复去向。一个聊天空间可以涉及多次工作，Session 的历史不会随对外署名共享。用户可以在私聊或群聊中直接交办工作，Agent 按已有授权使用工具。聊天页签展示人与 Agent 之间的对话，独立的工作会话在 Agent 页签管理。
+[Chat](https://github.com/wyw-ai/loom-chat) 维护 Actor 在 Scope 中的成员关系和消息。RA 维护 Agent 与私有 Session，接入方核验参与身份、授权及回复去向。一个聊天空间可以涉及多次工作，Session 的历史不会随对外署名共享。用户可以在私聊或群聊中直接交办工作，Agent 按已有授权使用工具。所有者从聊天顶部调整对应 Agent 的配置，回到原对话继续编辑草稿。聊天页签展示人与 Agent 之间的对话，独立的工作会话在 Agent 页签管理。
 
 ### One 的宿主需求
 

@@ -120,6 +120,41 @@
 .lc-title > :first-child { width:32px; height:32px; }
 .lc-title .lc-note { font-size:13px; white-space:nowrap; }
 .lc-more { letter-spacing:2px; }
+.lc-action {
+  flex:none; gap:6px; justify-content:center; padding:0 12px; height:36px;
+  border:0; border-radius:var(--pill); background:var(--soft); color:var(--secondary);
+  font-size:var(--text-sm); font-weight:550; white-space:nowrap;
+}
+.lc-action svg, .lc-options svg {
+  width:18px; height:18px; stroke:currentColor; fill:none; stroke-width:1.8;
+  stroke-linecap:round; stroke-linejoin:round;
+}
+.lc-action:hover:enabled { background:var(--accent-soft); color:var(--accent-ink); }
+.lc-impact { flex:1; min-width:100px; font-size:var(--text-xs); color:var(--muted); }
+.lc-dialog.lc-agent-picker { width:min(500px,100% - 24px); }
+.lc-dialog.lc-agent-picker[open] {
+  display:flex; flex-direction:column; max-height:min(640px,100dvh - 32px);
+}
+.lc-dialog .lc-search { width:100%; flex:none; }
+.lc-options { overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; margin-inline:-6px; padding:4px; }
+.lc-options .lc-note { text-align:center; }
+.lc-options .lc-item {
+  width:100%; text-align:left; min-width:0; padding:10px 12px; gap:12px;
+  border:0; border-radius:var(--radius-md); background:transparent;
+}
+.lc-options svg { color:var(--muted); }
+.lc-options button:is(:hover,:focus-visible) svg { color:var(--accent-ink); }
+.in-room .thread-header { container-type:inline-size; }
+.in-room #chat-heading:has(.lc-action) .lc-title { max-width:calc(100% - 400px); }
+@container (max-width:660px) {
+  #chat-heading .lc-action { width:34px; padding:0; }
+  #chat-heading .lc-action span { display:none; }
+  .in-room #chat-heading:has(.lc-action) .lc-title { max-width:calc(100% - 224px); }
+}
+@container (max-width:440px) {
+  .in-room #chat-heading:has(.lc-action) { margin-left:0; flex:1; min-width:0; gap:2px; }
+  .in-room #chat-heading:has(.lc-action) .lc-title { position:static; transform:none; max-width:100%; min-width:0; margin-right:auto; }
+}
 .in-room #desk-panel { padding:0; background:var(--surface); overflow:hidden; }
 .in-room .desk-inner, .in-room #desk-content { width:100%; height:100%; }
 .in-inbox :is(.desk-location,#desk-heading) { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
@@ -230,7 +265,8 @@
   .lc-open, .lc-send, .lc-composer, .lc-filter button, .lc-pick, .lc-byline :is(time,button) {
     transition:background-color .17s, border-color .17s, box-shadow .17s, opacity .16s, color .16s;
   }
-  .lc-face, .lc-to-dm, .lc-access, .lc-send { transition:transform .18s var(--loom-ease), background-color .17s; }
+  .lc-face, .lc-to-dm, .lc-access, .lc-send, .lc-action { transition:transform .18s var(--loom-ease), background-color .17s; }
+  .lc-action:active { transform:scale(.95); }
   .lc-open:hover .lc-face, .lc-to-dm:hover { transform:translateY(-1px) scale(1.045); }
   :is(.lc-send:enabled,.lc-access,.lc-to-dm):active { transform:scale(.92); }
   .lc-arrived, .lc-receipt > *, .lc-chip, .lc-latest:not([hidden]) { animation:lc-pop .22s var(--loom-ease); }

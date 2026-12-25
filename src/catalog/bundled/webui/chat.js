@@ -1,5 +1,5 @@
 /* Group and direct messages belong to Chat. Their IDs never select an RA Session. */
-window.createLoomChat = function createLoomChat(client, node, open) {
+window.createLoomChat = function createLoomChat(client, node, open, configure) {
   'use strict';
   const el = id => document.getElementById(id);
   const drafts = new Map();
@@ -49,7 +49,7 @@ window.createLoomChat = function createLoomChat(client, node, open) {
     signal.throwIfAborted();
     if (!data?.enabled) throw new Error('无法读取聊天列表，请重试。');
     const {agents, me} = data;
-    const {nameOf:titleFor,agentFor,label,avatar,others,title,faces}=rail.personDirectory(data);
+    let {nameOf:titleFor,agentFor,label,avatar,others,title,faces}=rail.personDirectory(data);
     function member(actor, detail) {
       return panel('div','lc-profile',avatar(actor),panel('div','lc-copy',
         node('strong','',label(actor)),detail && muted(detail)));
@@ -153,6 +153,14 @@ window.createLoomChat = function createLoomChat(client, node, open) {
       for (const {actor,permissions,revision} of s.members) {
         const tools = node('div','desk-controls');
         const a = agentFor(actor);
+        if (a && client.canChat(a.agent_id)) {
+          const settings=button('设置',()=>{
+            dialog.close();
+            actions.settings(a);
+          },'desk-link');
+          settings.setAttribute('aria-label','设置 '+label(actor));
+          tools.append(settings);
+        }
         if (group && !same(actor,me)) {
           tools.append(button('私聊',()=>{dialog.close();rail.direct(actor);},'desk-link'));
           if (s.permissions.includes('manage') && permissions?.includes('read')) {
@@ -275,11 +283,14 @@ window.createLoomChat = function createLoomChat(client, node, open) {
     signal.throwIfAborted();
     const group = room.kind === 'group';
     const root = node('section','lc-room');
-    const chName = title(room);
+    let chName = title(room);
     const directPeer = !group && others(room)[0];
     const heading = button('',() => membersDialog(room),'lc-title');
-    heading.append(faces(room),node('strong','',chName));
-    if (group) heading.append(muted(count(room)));
+    function paintHeading() {
+      heading.replaceChildren(faces(room),node('strong','',chName));
+      if (group) heading.append(muted(count(room)));
+    }
+    paintHeading();
     const settings = button('',() => membersDialog(room),'icon-button lc-more');
     settings.append(node('span','','•••'));
     settings.title=group?'群成员与设置':'私聊设置';
@@ -298,10 +309,37 @@ window.createLoomChat = function createLoomChat(client, node, open) {
     // authoritative membership, without reloading on ordinary messages.
     const roster = s => JSON.stringify([s.title,s.permissions,s.members]);
     const membership=roster(room);
+    const peopleKey = () => {
+      const people=new Map(rail.snapshot()?.agents.map(a=>[key(a.actor),a]));
+      const agents=new Map(client.listAgents().map(a=>[a.id,a]));
+      return JSON.stringify(others(room).map(actor=>{
+        const person=people.get(key(actor));
+        const agent=person && agents.get(person.agent_id);
+        return [person?.agent_id,person?.name,agent?.webui?.avatar?.preset];
+      }));
+    };
+    let lastPeople = peopleKey();
     rail.watch(latest=>{
       if (signal.aborted) return;
       if (!latest) show(undefined,true);
       else if (roster(latest)!==membership) show(id,true);
+      else {
+        const nextPeople=peopleKey();
+        if (lastPeople===nextPeople) return;
+        lastPeople=nextPeople;
+        ({nameOf:titleFor,agentFor,label,avatar,others,title,faces}=rail.personDirectory(rail.snapshot()));
+        chName=title(room);
+        paintHeading();
+        syncSettings();
+        feed.setAttribute('aria-label',chName+' 聊天记录');
+        if (!group) prompt.placeholder='给 '+chName+' 发消息';
+        if (empty.isConnected) welcome();
+        for (const [key,message] of messages) {
+          const old=lines.get(key);
+          if (old && !same(message.author,me)) old.replaceWith(bubble(message));
+        }
+        tags();
+      }
     });
     const feed = node('div','lc-feed');
     feed.setAttribute('role','log');
@@ -505,6 +543,23 @@ window.createLoomChat = function createLoomChat(client, node, open) {
       }
       feed.append(empty);
     }
+    const candidates=()=>others(room).map(agentFor).filter(a=>a && client.canChat(a.agent_id));
+    const actions=window.createChatAgentActions({
+      client,node,button,popup,member,label:actor=>label(actor),signal,configure,group,candidates,
+      notify(text,failed) {
+        if (signal.aborted) return;
+        if (failed) { composeError.textContent=text; return; }
+        clearTimeout(receiptTimer);
+        receipt.textContent=text;
+        receiptTimer=setTimeout(()=>receipt.replaceChildren(),3600);
+      },
+    });
+    const agentSettings=actions.header();
+    function syncSettings() {
+      if (candidates().length) heading.after(agentSettings);
+      else agentSettings.remove();
+    }
+    syncSettings();
     if (capable) {
       tags();sync();
       let access = group && at;

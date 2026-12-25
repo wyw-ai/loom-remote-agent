@@ -83,7 +83,7 @@ window.LoomWorkspaces = (() => {
       return item;
     };
     const explain = node('p', 'cap-guide', agent ?
-      '允许决定可选范围，默认只影响新会话。展开可限定具体操作。' :
+      '允许决定可选范围。默认用于新工作会话和聊天中的下一次运行。单独选过的会话保留原选择。' :
       '勾选整项会跟随以后获准的操作。展开可只选指定操作。');
     const toolbar = node('div', 'cap-toolbar');
     const views = node('div', 'cap-views');
