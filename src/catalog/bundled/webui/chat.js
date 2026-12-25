@@ -1,5 +1,5 @@
 /* Group and direct messages belong to Chat. Their IDs never select an RA Session. */
-window.createLoomChat = function createLoomChat(client, node, open, configure) {
+window.createLoomChat = function createLoomChat(client, node, open, configure, access) {
   'use strict';
   const el = id => document.getElementById(id);
   const drafts = new Map();
@@ -544,15 +544,93 @@ window.createLoomChat = function createLoomChat(client, node, open, configure) {
       feed.append(empty);
     }
     const candidates=()=>others(room).map(agentFor).filter(a=>a && client.canChat(a.agent_id));
+    function notify(text,failed) {
+      if (signal.aborted) return;
+      if (failed) { composeError.textContent=text; return; }
+      clearTimeout(receiptTimer);
+      receipt.textContent=text;
+      receiptTimer=setTimeout(()=>receipt.replaceChildren(),3600);
+    }
+    // These are private controls for the administrator, never Chat messages.
+    const approvals=node('aside','lc-requests');
+    approvals.setAttribute('aria-label','本次运行的授权申请');
+    approvals.setAttribute('aria-live','polite');
+    let checking=false, revision=0;
+    const cards=new Map();
+    function approvalCard(call, agent) {
+      const info=access.summary(call.access_review);
+      const error=errorBox();
+      const approve=button('允许本次运行',()=>decide(true),'desk-button primary');
+      const reject=button('拒绝',()=>decide(false));
+      const row=panel('article','lc-request',
+        panel('div','lc-request-body',
+          panel('div','lc-request-title',avatar(agent.actor),node('strong','',label(agent.actor)+' 申请使用 '+info.resource)),
+          node('div','',info.host+' · '+info.actions),
+          info.writeLimit && node('div','lc-write-limit',info.writeLimit),
+          call.access_review.reason && muted('申请原因 · '+call.access_review.reason),
+          node('small','lc-request-scope',info.scope),error),
+        panel('div','lc-request-controls',reject,approve));
+      async function decide(allow) {
+        if (signal.aborted || !row.isConnected || approve.disabled || !access.available() ||
+            !candidates().some(a=>a.agent_id===call.agent_id)) return;
+        approve.disabled=reject.disabled=true;
+        error.replaceChildren();
+        try {
+          await client.request('tool-calls/'+encodeURIComponent(call.id)+'/approval',{
+            method:'POST',signal,body:{allow,arguments:call.arguments},key:'approval-'+client.uid(),
+          });
+          if (signal.aborted || !row.isConnected) return;
+          revision++; // Discard any older list still in flight.
+          cards.delete(call.id);
+          row.remove();
+          notify(allow ? '已授权本次运行' : '已拒绝本次申请');
+          refresh();
+        } catch (err) {
+          if (!signal.aborted) error.textContent='审批未确认。'+err.message;
+          approve.disabled=reject.disabled=false;
+        }
+      }
+      return row;
+    }
+    async function syncApprovals() {
+      if (checking || !access.available() || !candidates().length) return;
+      checking=true;
+      const started=revision;
+      try {
+        const list=await client.request('access-requests?chat_scope='+encodeURIComponent(id),{signal});
+        if (signal.aborted || !approvals.isConnected || started!==revision) return;
+        const members=new Map(candidates().map(a=>[a.agent_id,a]));
+        const current=new Set();
+        const follow=nearEnd();
+        let changed=false;
+        for (const call of list) {
+          const agent=members.get(call.agent_id);
+          if (!agent || call.chat_scope!==id || !call.id || !call.arguments ||
+              call.access_review?.scope!=='run' || !call.access_review.actions?.length) continue;
+          current.add(call.id);
+          const signature=JSON.stringify(call);
+          const old=cards.get(call.id);
+          if (old?.signature===signature) continue;
+          const row=approvalCard(call,agent);
+          if (old) old.row.replaceWith(row);
+          else approvals.append(row);
+          changed=true;
+          cards.set(call.id,{row,signature});
+        }
+        for (const [key,{row}] of cards) {
+          if (current.has(key)) continue;
+          row.remove();
+          cards.delete(key);
+          changed=true;
+        }
+        if (changed && follow) feed.scrollTop=feed.scrollHeight;
+      } catch (err) {
+        if (err.status===403) { cards.clear(); approvals.replaceChildren(); }
+        // A temporary failure must not block chat. The next history sync retries.
+      } finally { checking=false; }
+    }
     // Only use the current room's mapped actors. A display name never selects an Agent.
     function chatAgentActions() {
-      function notify(text,failed) {
-        if (signal.aborted) return;
-        if (failed) { composeError.textContent=text; return; }
-        clearTimeout(receiptTimer);
-        receipt.textContent=text;
-        receiptTimer=setTimeout(()=>receipt.replaceChildren(),3600);
-      }
       function icon(path) {
         const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
         svg.setAttribute('viewBox','0 0 24 24');
@@ -659,7 +737,7 @@ window.createLoomChat = function createLoomChat(client, node, open, configure) {
     } else form.append(muted('你在此聊天中没有发送权限。'));
     const jump = button('↓  最新消息',()=>{feed.scrollTop=feed.scrollHeight;track();},'lc-latest');
     jump.hidden=true;
-    root.append(feed,notice,composeError,receipt,form);
+    root.append(approvals,feed,notice,composeError,receipt,form);
     form.prepend(jump);
 
     let after = before, pending = false, timer, again = false, lastStamp=0, loaded=false, seen=0;
@@ -722,6 +800,7 @@ window.createLoomChat = function createLoomChat(client, node, open, configure) {
           if (page.has_more) again=true;
         } else if (!messages.size && !empty.isConnected) welcome();
         loaded=!page.has_more;
+        if (loaded) syncApprovals();
         track();
       } catch (err) {
         if (!signal.aborted) {
@@ -737,7 +816,7 @@ window.createLoomChat = function createLoomChat(client, node, open, configure) {
           if (signal.aborted) return;
           if (denied) {
             if (el('chat-heading').contains(heading)) el('chat-heading').replaceChildren();
-            feed.replaceChildren();form.remove();messages.clear();lines.clear();drafts.delete(id);rail.refresh(true);
+            approvals.remove();feed.replaceChildren();form.remove();messages.clear();lines.clear();drafts.delete(id);rail.refresh(true);
             notice.textContent = '已失去聊天访问权限。';
             return;
           }

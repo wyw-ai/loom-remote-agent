@@ -4,6 +4,16 @@
 
 对照[部署脚本与 Compose](../../../deploy/README.md)、[管理调用](../../../src/catalog/workspace_manager.rs)、[Run 多选](../../../src/catalog/run_selection.rs)和[主动刷新](../../../src/engine/tools/refresh.rs)核对实现。Windows 安装和多副本等已有[实测记录](../../acceptance/core-oi-results.md)。真实 Mac 和其他环境按下文分别验收。[职责边界](project.md) · [接入规范](../reference/oi-http-workspaces.md)
 
+<a id="first-use"></a>
+## 从空白 Agent 到第一次交付
+
+- 在站点配置一次独立工作区。新建标准 Agent 不逐台绑定 Host。跨 Session 保留自身文件，其他 Agent 用同一相对路径也读不到。缺少合格提供者时保留对话和说明缺口，禁止回落到用户目录或 RA 宿主文件系统。
+- 已接入两台电脑时，首轮能知道可发现设备的简短名称和系统。浏览 App 与工作区、选择已获准能力、申请临时授权分别处理。普通问候不触发工具调用。用户指定了某台设备或限定了会话范围，必须尊重该选择。
+- 新建 Agent，要求用给定资料制作 Word 简历并放到 Windows 桌面。先在独立目录制作可打开的文档。桌面仅在该账户已发布的目标中解析，重名先澄清。已有写入许可时自动选用，否则向管理者说明目标、用途、动作与期限。允许后同一 Run 完成交付并报告文件名。拒绝后保留草稿，不在其他设备重试。已有文件不能静默覆盖。
+- 同一 Run 的工具调用、Code Mode 和刷新使用相同范围。下次运行、同群另一位 Agent 和普通聊天参与者不继承临时权限。验收要检查文件内容与位置、目录隔离、审批前后真实可调用集合及撤销效果。
+
+[策略与审批契约](../reference/oi-http-workspaces.md#first-use)
+
 <a id="device-join"></a>
 ## 网页添加设备
 

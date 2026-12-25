@@ -13,6 +13,12 @@
   grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
   max-height: calc(100dvh - 40px);
 }
+.new-agent-capabilities {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--canvas);
+}
+.new-agent-capabilities p { margin: 0 0 10px; font-size: var(--text-sm); color: var(--secondary); line-height: 1.6; }
 #new-agent-access {
   display: flex;
   align-items: center;

@@ -72,6 +72,8 @@ pub(super) fn prepare(app: &App, w: &Work, tool: &Value, call: &Value) -> Result
     }
     let owner = s(&w.run, "owner")?;
     let session = app.db.get(owner, "session", s(&w.run, "session_id")?)?;
+    let session =
+        crate::catalog::Catalog::effective_session(&w.run, &session).map_err(anyhow::Error::msg)?;
     if !selected_in_session(tool, &session) {
         bail!("Action is not selected in this Session")
     }

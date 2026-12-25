@@ -117,8 +117,16 @@ pub(super) async fn execute(
     let directory = if projects.is_empty() {
         json!([])
     } else {
+        // A refreshed selection contains pins, not the identity of the Run
+        // that received a temporary grant.
+        let mut projection = selection.clone();
+        if work.run["capability_access"].is_object() {
+            for key in ["owner", "id", "agent_id", "capability_access"] {
+                projection[key] = work.run[key].clone();
+            }
+        }
         app.catalog
-            .run_tools(owner, false, agent, selection)
+            .run_tools(owner, false, agent, &projection)
             .map_err(anyhow::Error::msg)?
             .0
     };
@@ -131,9 +139,11 @@ pub(super) async fn execute(
             "workspace_ref":project["workspace_ref"],"code":code})
         };
         let authorized = |tool: &&Value| {
-            tool["id"]
-                .as_str()
-                .is_some_and(|id| app.catalog.authorize(owner, false, agent, id, tool).is_ok())
+            tool["id"].as_str().is_some_and(|id| {
+                app.catalog
+                    .authorize_scoped(owner, false, agent, id, tool, &work.run)
+                    .is_ok()
+            })
         };
         let Some(tool) = action(tools, project, "list_skills").filter(authorized) else {
             issues.push(issue("SKILLS_UNAVAILABLE"));

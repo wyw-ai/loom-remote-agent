@@ -59,6 +59,7 @@ const PUBLIC: &[(&str, &str)] = &[
     ("openapi.json", "get"),
 ];
 const ADMIN: &[(&str, &str)] = &[
+    ("access-requests", "get"),
     ("model-routes", "get post"),
     ("model-routes/{id}", "patch delete"),
     ("replies/{id}/retry", "post"),
@@ -160,6 +161,18 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                 };
                 if let Some((name, description)) = filter {
                     op["parameters"] = json!([{"name":name,"in":"query","schema":{"type":"string"},"description":description}]);
+                }
+                if path == "access-requests" {
+                    op["summary"] = json!("Pending Run access requests for this administrator's account. Approve or deny via tool-calls/{id}/approval with the unchanged arguments.");
+                    op["parameters"] = json!([
+                        {"name":"agent_id","in":"query","schema":{"type":"string"},"description":"Match the Agent that owns the Run."},
+                        {"name":"chat_scope","in":"query","schema":{"type":"string"},"description":"Only requests whose Run has this exact Chat return address."}
+                    ]);
+                    op["responses"]["200"]["content"]["application/json"]["schema"] = json!({
+                        "type":"array","items":{"type":"object","required":["id","agent_id","session_id","run_id","arguments","access_review"],
+                        "properties":{"id":{"type":"string"},"agent_id":{"type":"string"},"session_id":{"type":"string"},
+                          "run_id":{"type":"string"},"chat_scope":{"type":"string"},"arguments":{"type":"object"},"access_review":{"type":"object"}}}
+                    });
                 }
                 if path == "sessions" {
                     op["parameters"] = json!([

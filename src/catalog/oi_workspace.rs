@@ -595,7 +595,7 @@ pub(super) fn contains_member(choices: &Value, tool: &Value, settings: &Value) -
     }))
 }
 
-fn validate_choices(choices: &Value) -> R<()> {
+pub(super) fn validate_choices(choices: &Value) -> R<()> {
     let mut refs = BTreeSet::new();
     for item in choices
         .as_array()
@@ -743,6 +743,7 @@ impl Catalog {
         record: &Value,
     ) -> R<(Value, Option<String>)> {
         let mut agent = self.get_agent(owner, admin, agent_id)?;
+        self.apply_run_access(&mut agent, record)?;
         // Pin non-OI bindings at Run admission. Authorization is rechecked on dispatch.
         if record["agent_snapshot"]["id"] == agent_id && !record["refresh_base_call_id"].is_string()
         {
@@ -760,7 +761,7 @@ impl Catalog {
 
     // One projection feeds both views and live authorization. Never group by a
     // presentation label or use the first match for an ambiguous destination.
-    fn capability_members(&self, agent: &Value, scope: OiScope) -> R<Vec<Value>> {
+    pub(super) fn capability_members(&self, agent: &Value, scope: OiScope) -> R<Vec<Value>> {
         let mut members = self.selected_members(agent, scope)?;
         let mut connections = BTreeMap::new();
         for t in members.iter_mut().filter(|t| t["source"] == "oi") {
@@ -786,7 +787,7 @@ impl Catalog {
         Ok(members)
     }
 
-    fn capability_rows(&self, agent: &Value, all: bool) -> R<Value> {
+    pub(super) fn capability_rows(&self, agent: &Value, all: bool) -> R<Value> {
         let scope = if all {
             OiScope::AllInstances
         } else {
@@ -795,7 +796,7 @@ impl Catalog {
         Self::rows_from_members(agent, all, &self.capability_members(agent, scope)?)
     }
 
-    fn rows_from_members(agent: &Value, all: bool, members: &[Value]) -> R<Value> {
+    pub(super) fn rows_from_members(agent: &Value, all: bool, members: &[Value]) -> R<Value> {
         let mut rows = BTreeMap::new();
         for t in members.iter().filter(|t| t["source"] == "oi") {
             let key = string(t, "capability_ref")?;
@@ -1003,6 +1004,8 @@ impl Catalog {
             "workspaces",
             "workspace",
             "services",
+            "capability_access",
+            "_selection_version",
             "allowed_selection",
             "default_selection",
         ]

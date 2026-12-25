@@ -504,6 +504,7 @@ window.createLoomDesk = function createLoomDesk(client) {
       ident(),
       field('template', '模板', '0', 'select', {
         options: templates.map((t, i) => [String(i), t.id + ' · ' + t.source]),
+        hint: '标准模板可使用站点提供的私有工作区，并按任务申请已接入的设备和应用。',
       }),
       field('name', '名称'),
       field('portrait', '形象', {
@@ -1647,6 +1648,18 @@ window.createLoomDesk = function createLoomDesk(client) {
       data('完整模型调用', m),
     ];
   }
+  function accessSummary(review) {
+    const unique = (...names) => [...new Set(names.filter(Boolean))].join(' · ');
+    const createOnly = review.create_only === true && review.actions.includes('write_file');
+    const file = review.new_file ? '「' + review.new_file + '」' : '文件';
+    return {
+      host: unique(review.host_name, review.host),
+      resource: unique(review.name, review.target),
+      actions: review.actions.join('、'),
+      writeLimit: createOnly ? 'write_file 仅可在工作区根目录新建' + file + '，不能覆盖已有文件' : '',
+      scope: review.scope === 'run' ? '仅本次运行，结束后失效' : review.scope,
+    };
+  }
   async function toolView(id) {
     const c = await activeRead('tool-calls/' + eid(id));
     const blocks = c.result?.content || [c.result];
@@ -1662,6 +1675,18 @@ window.createLoomDesk = function createLoomDesk(client) {
           .filter(Boolean)
       : [];
     const review = c.install_review;
+    const access = c.access_review && accessSummary(c.access_review);
+    const requester = access && (c.agent_id || (await activeRead('runs/' + eid(c.run_id))).agent_id);
+    const accessFacts = access ? [
+      ['申请者', requester],
+      ['目标设备', access.host],
+      ['使用目标', access.resource],
+      ['实例引用', c.access_review.ref],
+      ['申请操作', access.actions],
+      ['写入限制', access.writeLimit],
+      ['使用范围', access.scope],
+      ['申请原因', c.access_review.reason],
+    ] : [];
     const proposed = review?.instances?.filter(i => i.exports).map(i =>
       i.name + ' → ' + i.exports.instance_ref + ' · ' + i.exports.actions.join('、')).join('\n');
     const artifacts = review?.packages?.map(p =>
@@ -1671,14 +1696,19 @@ window.createLoomDesk = function createLoomDesk(client) {
       '安装后，仅在当前已授权的范围内接入已发布的操作。';
     function approval(allow) {
       const op = client.uid();
+      const fields = [];
+      if (access) fields.push(field('access', '本次授权', {element:facts(accessFacts), read:()=>null}, 'custom'));
+      if (review) fields.push(
+        field('host', '目标设备', review.host + ' · ' + review.instance, 'text', {disabled:true}),
+        field('packages', '安装包与摘要', artifacts, 'textarea', {disabled:true}),
+        field('scope', '使用范围', review.agent_id + ' / ' + review.session_id, 'text', {disabled:true}),
+        field('actions', '发布的操作', [proposed, review.tool_names?.join('、')].filter(Boolean).join('\n') || '仅安装包', 'textarea', {disabled:true, hint:impact}),
+      );
+      fields.push(field('arguments', '本次调用参数', c.arguments || {}, 'json', {disabled:true}));
       edit(
-        review ? (allow ? '确认安装与授权' : '拒绝安装') : (allow ? '批准工具调用' : '拒绝工具调用'),
-        [...(review ? [
-          field('host', '目标设备', review.host + ' · ' + review.instance, 'text', {disabled:true}),
-          field('packages', '安装包与摘要', artifacts, 'textarea', {disabled:true}),
-          field('scope', '使用范围', review.agent_id + ' / ' + review.session_id, 'text', {disabled:true}),
-          field('actions', '发布的操作', [proposed, review.tool_names?.join('、')].filter(Boolean).join('\n') || '仅安装包', 'textarea', {disabled:true, hint:impact}),
-        ] : []), field('arguments', '本次调用参数', c.arguments || {}, 'json', { disabled: true })],
+        access ? (allow ? '确认授权' : '拒绝授权') :
+          review ? (allow ? '确认安装与授权' : '拒绝安装') : (allow ? '批准工具调用' : '拒绝工具调用'),
+        fields,
         async () => {
           await call(
             'tool-calls/' + eid(id) + '/approval',
@@ -1707,6 +1737,7 @@ window.createLoomDesk = function createLoomDesk(client) {
         ['App', binding.source?.app],
         ['Action', binding.source?.action],
         ['绑定修订', c.binding_revision],
+        ...accessFacts,
         ['目标设备', review?.host],
         ['安装包', artifacts],
         ['发布的操作', proposed],
@@ -1714,17 +1745,17 @@ window.createLoomDesk = function createLoomDesk(client) {
         ['授权给', review?.agent_id],
         ['发起会话', review?.session_id],
         ['接入结果', c.install_access?.state === 'selected' ? '已选入发起会话' : c.install_access?.reason],
-        ['审批人', review?.needs_admin ? '管理员' : undefined],
+        ['审批人', access || review?.needs_admin ? '管理员' : undefined],
         ['作业', c.job_id],
       ]),
       controls(
         c.run_id && link('运行记录', 'runs', c.run_id),
         c.session_id && link('会话详情', 'session', c.session_id),
       ),
-      (review?.needs_admin ? identity.admin : identity.approve) &&
+      (access || review?.needs_admin ? identity.admin : identity.approve) &&
         ['awaiting_approval', 'pending_approval'].includes(c.status) &&
         controls(
-          button(review?.needs_admin ? '批准安装与授权' : '批准', () => approval(true), 'desk-button primary'),
+          button(access ? '授权本次运行' : review?.needs_admin ? '批准安装与授权' : '批准', () => approval(true), 'desk-button primary'),
           button('拒绝', () => approval(false)),
         ),
       identity.source &&
@@ -2106,7 +2137,10 @@ window.createLoomDesk = function createLoomDesk(client) {
   const deviceApps = window.createLoomDeviceApps({
     client, node, button, open, link, edit, field, controls, facts, editor, getActor: () => identity,
   });
-  const inbox = window.createLoomChat(client, node, open, configureAgent);
+  const inbox = window.createLoomChat(client, node, open, configureAgent, {
+    available: () => identity?.admin && permitted('access-requests'),
+    summary: accessSummary,
+  });
   const views = {
     inbox: inbox.view,
     overview: overviewView,

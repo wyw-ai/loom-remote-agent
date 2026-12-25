@@ -35,6 +35,7 @@ const RUN_FIXED: &[&str] = &[
     "refresh_base_call_id",
     "skill_index",
     "reserved_oi_names",
+    "capability_access",
     "workspace_diagnostic",
     "agent_revision",
     "system_prompt_event_id",
@@ -392,7 +393,13 @@ impl Store {
             let mut run = run_for_lease(c, work)?;
             let owner = field(&work.run, "owner")?;
             let call = load(c, owner, "tool_call", cid)?;
-            if call["run_id"] != run["id"] || call["entry"] != "refresh" {
+            let access = call["entry"] == "direct"
+                && matches!(
+                    call["tool_id"].as_str(),
+                    Some("request_access" | "select_capabilities")
+                )
+                && selection.is_some_and(|s| s["capability_access"]["run_id"] == run["id"]);
+            if call["run_id"] != run["id"] || (call["entry"] != "refresh" && !access) {
                 return Err(StoreError::NotFound);
             }
             if terminal(&call["status"]) {
@@ -402,7 +409,7 @@ impl Store {
             let revision = run["tool_directory_revision"].as_u64().unwrap_or(0);
             if (selection.is_some() || receipt.get("skills").is_some())
                 && (revision != call["tool_directory_revision"].as_u64().unwrap_or(0)
-                    || ["id", "agent_id", "selection"]
+                    || ["id", "agent_id", "selection", "_selection_version"]
                         .iter()
                         .any(|k| current[*k] != session[*k]))
             {
@@ -413,6 +420,10 @@ impl Store {
             let mut dirty = false;
             if let Some(selection) = selection {
                 dirty = refresh_tools(c, &mut run, cid, selection, &mut receipt)?;
+                if access && run["capability_access"] != selection["capability_access"] {
+                    run["capability_access"] = selection["capability_access"].clone();
+                    dirty = true;
+                }
             }
             if let Some(index) = receipt["skills"].get("index")
                 && run["skill_index"] != *index

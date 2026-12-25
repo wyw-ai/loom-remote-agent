@@ -6,6 +6,34 @@
 
 新连接通过 HTTP 发现、配对并同步授权目录。原生绑定完成后，管理和执行请求通过[内嵌 OIC SDK 与 Core](#oi-events)送往 OIS。`transport: oi-http` 是目录适配器配置，不能据此推断实际调用走 HTTP。[按应用或设备选择](#selection) · [远程装包](#package-manager) · [显式刷新](#refresh-tools) · [升级核对](#service-baseline) · [目标与验收](../goals/oi-http-workspaces.md)
 
+<a id="first-use"></a>
+## 新建 Agent 的工作环境与跨设备授权
+
+[目标与 Word 验收](../goals/oi-http-workspaces.md#first-use) · [目录和计划](../../../src/catalog/access.rs) · [执行](../../../src/engine/tools/access.rs) · [隔离验收](../../../tests/first_use_e2e.py) · [本机实测记录](../../acceptance/agent-first-use.md)
+
+**准备一次。** 站点用官方 Workspace 发布项目，目录策略为 `per_subject` 且 `subject_kind=agent`。OIS 只接受授权 Core 签发者，RA 传稳定的账户与 Agent 身份，OIC 在首次文件操作时分配目录。Code Mode 的执行器由对应 OIS 连接授权。部署者另行发布桌面工作区，根目录由设备用户确认。不能用 Host 名推断桌面路径。安装 Workspace Bundle 1.3 时对独立目录显式传入 `--set directory_mode=per_subject --set subject_kind=agent --set apps=filesystem --set read_only=false` 并指定全新的专用根目录。默认共享工作区不能充当独立目录。配对时为该实例批准当前 RA 部署的主体签发权限。站点仅配置了普通 OIS 连接、没有主体授权时，RA 不能凭模板宣称已经建立私有环境。
+
+没有显式选择的标准模板优先使用站点指定的个人工作区，否则仅在已经允许且符合条件的项目唯一时选入。默认选用可用的文件与技能操作，不从目录策略推导 Shell 权限。显式 `allowed_selection`、`default_selection`（包括空数组）优先。指定的项目不可用或有歧义时不选共享目录。现有 Agent 保留配置。个人工作区、可发现设备均通过同一个授权实例目录投影。
+
+部署可用 `LOOM_AGENT_DEFAULTS_JSON` 按账户配置。下列占位值换成该账户管理员从 `GET /api/agents/{id}/capabilities?all=true` 看到的完整 ref。编排方不得使用显示名或列表顺序代替 ref。
+
+```json
+{"qa":{"personal_workspace":"<个人工作区 ref>","discover":[{"ref":"<已发布的 Windows 项目 ref>","actions":["write_file"]}]}}
+```
+
+**一次推理。** 首轮在 `discover_capabilities` 的描述中给出至多 12 个可见设备的名称和系统。只读本地已同步目录，不在用户发言时轮询设备，不把所有操作签名装入模型。基础工具继续由宿主、模板、插件和账户工具上限共同决定。默认不包含管理员、发布和设备安装权限。
+
+| 阶段 | 约束 |
+| --- | --- |
+| `discover_capabilities({query?})` | 已允许项目、同账户已接入设备和站点指定可申请的项目。允许列表中未加载为 `available`，已经装入为 `active`，其余可请求项为 `requestable`。返回 ref、target、动作名称与 ID，不返回本地路径、令牌或执行绑定。管理实例排除在外。 |
+| `select_capabilities({ref,actions})` | 已允许时单独调用，装配到当前 Run，不更改默认选择。未获准时不得代替人同意。 |
+| `request_access({ref,actions,reason,new_file?})` | 挂起当前 Run，管理者看到 Agent、设备、项目、动作、原因与期限。未确认前不执行。已获准动作不再弹窗。拒绝会作为工具结果回到原任务。 |
+| 继续 | 审批只覆盖本次 Run 中所示实例的指定操作。复核 Agent、会话、目标、目录版本和动作绑定，原子提交工具快照和回执。下一轮直接使用 `target`。同名工具必须明确目标。显式会话范围不由模型扩大。Code Mode 也要遵守该范围。刷新不增加授权。 |
+
+管理员通过 `GET /api/access-requests` 查询未完成的申请，支持 `agent_id`、`chat_scope`。通过原审批接口 `POST /api/tool-calls/{id}/approval` 提交原始 arguments、allow 和幂等键。Chat 由可信收件记录定位，只展示当前对话中可管理 Agent 的申请。Run 结束不留下授权。申请临时工作区 `write_file` 只允许 `mode=create` 在根目录新建，不能覆盖或创建父目录。只申请这一项时可同时提交 `new_file` 精确限定文件名，例如 `林澄简历.docx`。已有的长期授权仍按原范围生效。临时动作在 Code Mode 中回到 RA 复核，不能委派给本地直接通道绕过参数校验。Filesystem 1.1 可通过 `zip_entries` 写通用 ZIP 包，包括 Word 的 OOXML 部件。跨 Run 的授权期限选择、无站点配置时自行部署隔离运行时均属后续目标。
+
+**复现。** 设置 `LOOM_TEST_BIN` 指向本次 RA 构建，执行 `python tests/first_use_e2e.py --bundle <本机 Workspace 构建目录> --code-mode <Code Mode 的 app.yaml>`。测试使用脚本模型、隔离 Redis、OIS、两个 OIC 和真实文件。默认桌面是临时目录，指定 `--desktop` 会在该目录保留唯一命名的虚构简历。额外的反例只写入临时测试空间。脚本不代表外部模型的选择能力。
+
 <a id="device-join"></a>
 ## 管理员添加设备
 

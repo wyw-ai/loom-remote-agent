@@ -304,3 +304,103 @@ fn agent_and_session_choose_members_without_ambient_access() {
     assert!(!contains(&updated, "office.docs.read"));
     assert!(contains(&updated, "office.docs.write"));
 }
+
+#[test]
+fn access_discovery_and_temporary_routes_follow_the_run_only() {
+    let (_home, mut c) = oi_fixture();
+    let actor = c.create_agent("qa", true, json!({"id":"first"})).unwrap();
+    let rows = c.capabilities_for("qa", true, "first", true).unwrap();
+    let docs = array(&rows).find(|r| r["app"] == "docs").unwrap()["ref"].clone();
+    let manager = array(&rows).find(|r| r["app"] == "manage").unwrap()["ref"].clone();
+    c.first_use = Arc::new(
+        serde_json::from_value(
+            json!({"qa":{"discover":[{"ref":docs,"actions":["write"]},{"ref":manager}]}}),
+        )
+        .unwrap(),
+    );
+    let session = json!({"id":"s","agent_id":"first","selection":[]});
+    let run = json!({"id":"r","session_id":"s","agent_id":"first","owner":"qa","selection":[],"oi_bindings":[]});
+    let v = c.discover_capabilities(&run, "").unwrap();
+    assert_eq!(array(&v["items"]).count(), 1);
+    assert_eq!(v["items"][0]["ref"], docs);
+    let acts = &v["items"][0]["actions"];
+    assert_eq!(array(acts).count(), 1);
+    assert_eq!(acts[0]["status"], "requestable");
+    let mut call = json!({"id":"c","entry":"direct","directory":[],"tool_id":"select_capabilities",
+        "arguments":{"ref":docs,"actions":["write"],"reason":"new document"}});
+    assert!(c.access_plan(&run, &session, &call).is_err());
+    call["tool_id"] = "request_access".into();
+    for invalid in [
+        json!({"actions":["read"]}),
+        json!({"ref":manager}),
+        json!({"reason":"   "}),
+        json!({"actions":[]}),
+    ] {
+        let mut attempt = call.clone();
+        merge(&mut attempt["arguments"], &invalid);
+        assert!(c.access_plan(&run, &session, &attempt).is_err());
+    }
+    let mut fixed = session.clone();
+    fixed["_selection_version"] = "explicit".into();
+    assert!(c.access_plan(&run, &fixed, &call).is_err());
+    let (review, selection, _) = c.access_plan(&run, &session, &call).unwrap();
+    assert_eq!(review["needs_admin"], true);
+    let mut active = run.clone();
+    merge(&mut active, &selection);
+    let (tools, _) = c.run_tools("qa", false, "first", &active).unwrap();
+    let temporary = array(&tools).find(|v| v["source"] == "oi").unwrap();
+    let action = string(temporary, "id").unwrap();
+    assert!(
+        c.authorize("qa", false, "first", action, temporary)
+            .is_err()
+    );
+    assert!(
+        c.authorize_scoped("qa", false, "first", action, temporary, &active)
+            .is_ok()
+    );
+    assert!(Catalog::check_access_args(&active, temporary, &json!({})).is_ok());
+    assert!(Catalog::effective_session(&active, &fixed).is_err());
+    assert_eq!(actor, c.get_agent("qa", false, "first").unwrap());
+    for (key, bad) in [
+        ("id", json!("another-run")),
+        ("owner", json!("another-owner")),
+        ("agent_id", json!("another")),
+    ] {
+        let mut forged = active.clone();
+        forged[key] = bad;
+        assert!(
+            c.authorize_scoped("qa", false, "first", action, temporary, &forged)
+                .is_err()
+        );
+    }
+    c.first_use = Default::default();
+    assert!(
+        c.authorize_scoped("qa", false, "first", action, temporary, &active)
+            .is_err()
+    );
+}
+
+#[test]
+fn approved_file_is_a_new_leaf_and_pins_its_action() {
+    let t = json!({"source":"oi","id":"t","target":"win/files","revision":"v1","capability_ref":"files",
+        "binding":{"member":"write","source":{"action":"write_file"}}});
+    let run = json!({"capability_access":{"grants":[{"ref":"files","actions":["write"]}],
+        "create_only":{"files":"a.docx"},"bindings":{"files":{"write":["t","v1",null,null,"win/files"]}}}});
+    let verify = |v: &Value| Catalog::check_access_args(&run, &t, v);
+    let good = json!({"path":"a.docx","mode":"create"});
+    assert!(verify(&good).is_ok());
+    for path in [
+        "another.docx",
+        "../a.docx",
+        "sub/a.docx",
+        "D:\\a.docx",
+        "a.docx:extra",
+        "a.docx.",
+    ] {
+        assert!(verify(&json!({"path":path,"mode":"create"})).is_err());
+    }
+    assert!(verify(&json!({"path":"a.docx","mode":"replace"})).is_err());
+    let mut stale = t.clone();
+    stale["revision"] = "v2".into();
+    assert!(Catalog::check_access_args(&run, &stale, &good).is_err());
+}

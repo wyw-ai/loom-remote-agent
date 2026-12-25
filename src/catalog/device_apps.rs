@@ -55,7 +55,11 @@ impl Catalog {
     /// Device administration changes the calling Run's directory. It must
     /// execute as a top-level Session call, never as an executor child.
     pub(crate) fn direct_only(tool: &Value) -> bool {
-        tool["source"] == "builtin" && tool["id"] == NAME
+        tool["source"] == "builtin"
+            && (tool["id"] == NAME
+                || tool["id"]
+                    .as_str()
+                    .is_some_and(|id| access::NAMES.contains(&id)))
     }
 
     /// Resolve the official paired instance on use, never during prompt assembly.

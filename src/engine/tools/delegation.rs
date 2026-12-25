@@ -60,10 +60,12 @@ async fn child(app: &App, w: &Work, call: &Value, e: &Envelope) -> Result<Value>
         }
         let tool = app
             .catalog
-            .authorize(owner, false, agent, id, &call["directory"])
+            .authorize_scoped(owner, false, agent, id, &call["directory"], &w.run)
             .map_err(anyhow::Error::msg)?;
         if tool["source"] == "oi" {
             let current = app.db.get(owner, "session", s(&w.run, "session_id")?)?;
+            let current = crate::catalog::Catalog::effective_session(&w.run, &current)
+                .map_err(anyhow::Error::msg)?;
             if !super::selected_in_session(&tool, &current) {
                 bail!("forbidden: capability no longer selected in this session")
             }
@@ -194,9 +196,11 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
                 let mut local_by_id = std::collections::BTreeMap::new();
                 let mut live = app
                     .catalog
-                    .delegation_directory(owner, agent, &call["directory"])
+                    .delegation_directory(owner, agent, &call["directory"], &w.run)
                     .map_err(anyhow::Error::msg)?;
                 let current = app.db.get(owner, "session", s(&w.run, "session_id")?)?;
+                let current = crate::catalog::Catalog::effective_session(&w.run, &current)
+                    .map_err(anyhow::Error::msg)?;
                 super::retain_session_choices(&mut live, &current);
                 let mut routes = std::collections::BTreeMap::new();
                 let mut available = Vec::new();
@@ -224,7 +228,10 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
                         if !config.allows_result(from, dest) {
                             continue;
                         }
-                        if *from == instance && config.local_dispatch(t) {
+                        if *from == instance
+                            && config.local_dispatch(t)
+                            && !crate::catalog::Catalog::temporary_member(&w.run, t)
+                        {
                             let mut local_action = json!({
                                 "instance_ref":binding["instance_ref"], "action":binding["member"],
                                 "expected_source":binding["source"]

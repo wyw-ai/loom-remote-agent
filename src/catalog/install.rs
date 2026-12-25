@@ -3,7 +3,7 @@
 use super::*;
 use loom_core::db::Connection;
 
-fn extend(choices: &mut Value, key: &str, action: &str) -> R<()> {
+pub(super) fn extend(choices: &mut Value, key: &str, action: &str) -> R<()> {
     let rows = choices.as_array_mut().ok_or("invalid selection")?;
     if let Some(row) = rows.iter_mut().find(|v| v["ref"] == key) {
         if let Some(list) = row.get_mut("actions") {
@@ -21,7 +21,7 @@ fn extend(choices: &mut Value, key: &str, action: &str) -> R<()> {
 impl Catalog {
     // Freeze existing implicit access only when an operator or a delegated
     // install actually extends it. Never copy the admin candidate directory.
-    fn allowed_before_install(&self, agent: &Value) -> R<Value> {
+    pub(super) fn allowed_before_install(&self, agent: &Value) -> R<Value> {
         if let Some(choices) = agent.get("allowed_selection") {
             return Ok(choices.clone());
         }

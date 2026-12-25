@@ -85,9 +85,7 @@ impl Store {
         // Explicitly selecting the current defaults (including []) fixes the
         // Chat Session's scope even when the values happen to match today.
         let selecting = next.get("selection").is_some();
-        let mut changed = session["chat_route"] == true
-            && selecting
-            && session.get("_selection_version").is_none();
+        let mut changed = selecting && session.get("_selection_version").is_none();
         for key in ["selection", "title"] {
             if session[key] != before[key] {
                 return Err(StoreError::Conflict(
@@ -105,7 +103,7 @@ impl Store {
             }
         }
         if changed {
-            if selecting || session["chat_route"] != true {
+            if selecting {
                 session["_selection_version"] = id("selection").into();
             }
             save(c, "session", &session)?;
@@ -168,6 +166,9 @@ impl Store {
                     next["expected_revision"] = args["expected_revision"].clone();
                     Self::select_resources_in(c, owner, field(args, "session_id")?, &before, &next)?
                 } else {
+                    if patch.get("selection").is_some() {
+                        next["_selection_version"] = id("selection").into();
+                    }
                     next["agent_id"] = agent;
                     create_session_in(c, owner, next)?
                 };

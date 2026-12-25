@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uuid::Uuid;
 
+mod access_requests;
 mod chat;
 mod compaction;
 mod continuation;
@@ -14,8 +15,8 @@ mod delivery;
 mod dispatch;
 mod extensions;
 mod local_bus;
-mod models;
 pub(crate) mod matter;
+mod models;
 pub(crate) mod native;
 mod overview;
 mod prompt;
@@ -166,6 +167,11 @@ fn save(c: &Connection, kind: &str, doc: &Value) -> Result<()> {
 }
 fn create_session_in(c: &Connection, owner: &str, mut body: Value) -> Result<Value> {
     expect_object(&body)?;
+    if body.get("capability_access").is_some() {
+        return Err(StoreError::Invalid(
+            "access is issued by the Run only".into(),
+        ));
+    }
     if body.get("chat_route").is_some() {
         return Err(StoreError::Invalid(
             "Chat routes are assigned by the host".into(),
@@ -365,6 +371,9 @@ impl Store {
               WHERE kind='session' OR kind='run';
             CREATE INDEX IF NOT EXISTS console_run_status ON objects(owner,json_extract(doc,'$.status'))
               WHERE kind='run';
+            CREATE INDEX IF NOT EXISTS pending_access_requests ON objects(owner,seq)
+              WHERE kind='tool_call' AND json_extract(doc,'$.tool_id')='request_access'
+                AND json_extract(doc,'$.status') IN ('awaiting_approval','pending_approval');
             CREATE TABLE IF NOT EXISTS workq(seq INTEGER PRIMARY KEY,run_id TEXT NOT NULL UNIQUE,owner TEXT NOT NULL,
               ready INTEGER NOT NULL DEFAULT 1,token TEXT,worker TEXT,expires INTEGER);
             CREATE INDEX IF NOT EXISTS work_ready ON workq(ready,expires,seq);

@@ -250,7 +250,10 @@ async fn handle(
     let mut out = (status, Json(response)).into_response();
     if matches!(
         parts.as_slice(),
-        ["chat"] | ["oi", "device-invitations", ..] | ["agents", _, "device-apps", ..]
+        ["chat"]
+            | ["access-requests"]
+            | ["oi", "device-invitations", ..]
+            | ["agents", _, "device-apps", ..]
     ) {
         out.headers_mut()
             .insert("cache-control", "no-store".parse().unwrap());
@@ -326,6 +329,21 @@ async fn route(
     }
     match (method, p) {
         ("GET", ["console", "overview"]) => Ok(db.console_overview(o)?),
+        ("GET", ["access-requests"]) => {
+            if !who.admin {
+                return Err(deny());
+            }
+            if q.keys()
+                .any(|k| !matches!(k.as_str(), "agent_id" | "chat_scope"))
+            {
+                return Err(bad("expected agent_id or chat_scope"));
+            }
+            Ok(db.access_requests(
+                o,
+                q.get("agent_id").map(String::as_str),
+                q.get("chat_scope").map(String::as_str),
+            )?)
+        }
         ("GET", ["identity"]) => Ok(
             json!({"chat_enabled":!who.source && app.catalog.chat_gateway(o).is_some(),"owner":o,"subject":who.subject.as_deref().unwrap_or(o),"admin":who.admin,"approve":who.approve,"source":who.source}),
         ),
@@ -583,7 +601,11 @@ async fn route(
             if ["parent_session_id","cut_seq","prefix_hash","branch_at"].iter().any(|key|body.get(key).is_some()){
                 return Err(bad("Session ancestry is assigned by the host"));
             }
+            let explicit = body.get("selection").is_some();
             prepare_choices(app, o, None, &mut body)?;
+            if explicit {
+                body["_selection_version"] = json!("explicit");
+            }
             Ok(crate::store::native::session_doc(
                 &db.create_session(o, body)?,
             ))
@@ -772,7 +794,12 @@ async fn route(
         ("GET", ["sessions", s, "context", "items"]) => Ok(db.history(o, s)?),
         ("POST", ["sessions", s, "branches"]) => {
             let source = db.get(o, "session", s)?;
+            let explicit =
+                body.get("selection").is_some() || source.get("_selection_version").is_some();
             prepare_choices(app, o, Some(&source), &mut body)?;
+            if explicit {
+                body["_selection_version"] = json!("explicit");
+            }
             let at = body["at"]
                 .as_u64()
                 .or_else(|| body["at"].as_str()?.parse().ok())
@@ -890,7 +917,10 @@ async fn route(
             Ok(v)
         }
         ("POST", ["tool-calls", cid, "approval"]) => {
-            let needs_admin = db.get(o, "tool_call", cid)?["install_review"]["needs_admin"] == true;
+            let call = db.get(o, "tool_call", cid)?;
+            let needs_admin = call["tool_id"] == "request_access"
+                || call["access_review"].is_object()
+                || call["install_review"]["needs_admin"] == true;
             if (needs_admin && !who.admin) || (!needs_admin && !who.approve) {
                 return Err(deny());
             }

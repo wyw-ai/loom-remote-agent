@@ -89,8 +89,10 @@ impl Catalog {
         session: &Value,
         previous: &[Value],
     ) -> R<(Value, Value)> {
-        let agent = self.get_agent(string(run, "owner")?, false, string(run, "agent_id")?)?;
-        self.reselect_for_agent(&agent, run, session, previous)
+        let mut agent = self.get_agent(string(run, "owner")?, false, string(run, "agent_id")?)?;
+        self.apply_run_access(&mut agent, run)?;
+        let scoped = Self::effective_session(run, session)?;
+        self.reselect_for_agent(&agent, run, &scoped, previous)
     }
 
     pub(super) fn reselect_for_agent(

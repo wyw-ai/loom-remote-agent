@@ -2,6 +2,7 @@
 #[cfg(test)]
 mod agent_selection_tests;
 pub(crate) const OI_VERSION: &str = "2.0.0";
+mod access;
 mod bundled;
 mod device_apps;
 mod home;
@@ -58,6 +59,7 @@ pub struct Catalog {
     models: Arc<RwLock<BTreeSet<String>>>,
     pub(crate) chat: Option<Arc<crate::chat::Gateway>>,
     host_tools: Arc<host_tools::HostTools>,
+    first_use: Arc<BTreeMap<String, access::Policy>>,
     builtin_limits: Arc<BTreeMap<String, BTreeSet<String>>>,
     http: reqwest::Client,
     pub(crate) oi_http: reqwest::Client,
@@ -121,6 +123,7 @@ fn builtin_limits() -> R<BTreeMap<String, BTreeSet<String>>> {
             || names.iter().any(|id| {
                 id != "set_wakeup"
                     && id != device_apps::NAME
+                    && !access::NAMES.contains(&id.as_str())
                     && ![DAILY, AUTHOR, SELF, SETTINGS, crate::store::matter::NAMES]
                         .iter()
                         .any(|set| set.contains(&id.as_str()))
@@ -246,6 +249,7 @@ impl Catalog {
             chat: crate::chat::Gateway::load().map_err(err)?.map(Arc::new),
             host_tools: Arc::new(host_tools::HostTools::load(&home)?),
             home: Arc::new(home),
+            first_use: Arc::new(access::policies()?),
             builtin_limits: Arc::new(builtin_limits()?),
             models: Default::default(),
             http,
@@ -388,7 +392,8 @@ impl Catalog {
         } else {
             json!({})
         };
-        let agent = management::normalized(agent)?;
+        let mut agent = management::normalized(agent)?;
+        self.apply_first_use(&mut agent)?;
         self.validate_agent(&agent, None)?;
         self.save_agent(key, agent, Some(""), owner, false)
     }
@@ -553,6 +558,9 @@ impl Catalog {
         let mut oi_settings = BTreeMap::new();
         for src in self.all("tool")? {
             if src["id"] == device_apps::NAME
+                || src["id"]
+                    .as_str()
+                    .is_some_and(|n| access::NAMES.contains(&n))
                 || src["id"] == "set_wakeup"
                 || src["id"]
                     .as_str()
@@ -713,6 +721,12 @@ impl Catalog {
             tools.insert(device_apps::NAME.into(), tool);
             automatic.insert(device_apps::NAME.into());
         }
+        if self.access_enabled(a) {
+            for name in access::NAMES {
+                tools.insert(name.to_owned(), access::descriptor(name));
+                automatic.insert(name.to_owned());
+            }
+        }
         // This is a per-owner ceiling, never an additive grant. Apply it to
         // discovery, implicit self tools, toolsets and live reauthorization.
         if let Some(limit) = a["owner"].as_str().and_then(|o| self.builtin_limits.get(o)) {
@@ -766,6 +780,17 @@ impl Catalog {
         name: &str,
         snapshot: &Value,
     ) -> R<Value> {
+        self.authorize_scoped(owner, admin, agent_id, name, snapshot, &Value::Null)
+    }
+    pub(crate) fn authorize_scoped(
+        &self,
+        owner: &str,
+        admin: bool,
+        agent_id: &str,
+        name: &str,
+        snapshot: &Value,
+        run: &Value,
+    ) -> R<Value> {
         let old = if snapshot.is_array() {
             array(snapshot).find(|t| t["id"] == name)
         } else if snapshot["id"] == name {
@@ -775,7 +800,9 @@ impl Catalog {
         }
         .ok_or("forbidden: tool absent from model snapshot")?;
         let now = if old["source"] == "oi" {
-            self.recheck_oi(&self.get_agent(owner, admin, agent_id)?, old)?
+            let mut agent = self.get_agent(owner, admin, agent_id)?;
+            self.apply_run_access(&mut agent, run)?;
+            self.recheck_oi(&agent, old)?
         } else {
             self.tools_with_pinned_oi(owner, admin, agent_id, &[])?
         };
@@ -790,8 +817,10 @@ impl Catalog {
         owner: &str,
         agent: &str,
         snapshot: &Value,
+        run: &Value,
     ) -> R<Vec<Value>> {
-        let agent = self.get_agent(owner, false, agent)?;
+        let mut agent = self.get_agent(owner, false, agent)?;
+        self.apply_run_access(&mut agent, run)?;
         let mut scopes = BTreeMap::new();
         let mut live = Vec::new();
         for old in array(snapshot) {
@@ -880,13 +909,14 @@ impl Catalog {
         args: Value,
         context: &Value,
         tracking: &Value,
+        run: &Value,
     ) -> R<Value> {
         let ToolScope {
             owner,
             agent: agent_id,
             directory: snapshot,
         } = scope;
-        let tool = self.authorize(owner, false, agent_id, name, snapshot)?;
+        let tool = self.authorize_scoped(owner, false, agent_id, name, snapshot, run)?;
         schema(&tool["input_schema"], &args)?;
         let a = self.get_agent(owner, false, agent_id)?;
         if tool["source"] == "builtin" {
@@ -917,7 +947,7 @@ impl Catalog {
             )?,
             Some("mcp" | "oi") => {
                 self.remote_call(&raw, &args, tracking, || {
-                    self.authorize(owner, false, agent_id, name, snapshot)
+                    self.authorize_scoped(owner, false, agent_id, name, snapshot, run)
                         .map(|_| ())
                 })
                 .await?

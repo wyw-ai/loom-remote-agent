@@ -1,4 +1,5 @@
 use super::*;
+mod access;
 mod delegation;
 mod device_apps;
 pub(super) mod errors;
@@ -253,7 +254,11 @@ fn search(app: &App, w: &Work, directory: &[Value], call: &Value) -> Result<Valu
                         })
                 });
             }
-            retain_session_choices(tools, &current);
+            retain_session_choices(
+                tools,
+                &crate::catalog::Catalog::effective_session(&w.run, &current)
+                    .map_err(anyhow::Error::msg)?,
+            );
             discovery::search_page(
                 directory,
                 tools,
@@ -448,7 +453,7 @@ async fn invoke(app: &App, w: &Work, dir: &[Value], call: &Value) -> Result<Valu
         let snapshot=json!(dir);
         let tool=if dir.iter().any(|t|t["id"]==id && t["chat_only"]==true){
             app.catalog.chat_matter_member(owner,&w.run,id).context("Chat Matter access revoked")?
-        }else{app.catalog.authorize(owner,false,agent,id,&snapshot).map_err(anyhow::Error::msg)?};
+        }else{app.catalog.authorize_scoped(owner,false,agent,id,&snapshot,&w.run).map_err(anyhow::Error::msg)?};
         if call["entry"]=="direct" && tool["source"]=="oi" && tool["binding"]["workspace"].is_object() && tool["direct"]!=true {
             bail!("direct access to this workspace tool is disabled")
         }
@@ -460,6 +465,10 @@ async fn invoke(app: &App, w: &Work, dir: &[Value], call: &Value) -> Result<Valu
             }
         }
         if !app.db.renew(w,app.cfg.lease_seconds)?{bail!("run is no longer active")}
+        if tool["source"]=="builtin" && matches!(id,"discover_capabilities"|"select_capabilities"|"request_access"){
+            return access::execute(app,w,call);
+        }
+        crate::catalog::Catalog::check_access_args(&w.run,&tool,args).map_err(anyhow::Error::msg)?;
         if install::prepare(app,w,&tool,call)?{return Ok(pending(s(call,"id")?))}
         let host_review=tool["source"]=="oi" && app.catalog.native_config(&tool).map_err(anyhow::Error::msg)?.is_some_and(|ep|ep.requires_approval(&tool));
         if (host_review||tool["requires_approval"]==true||tool["approval"]=="required") && call["status"]!="approved"{
@@ -524,7 +533,7 @@ async fn invoke(app: &App, w: &Work, dir: &[Value], call: &Value) -> Result<Valu
                 }
                 if tracked{app.db.begin_external(w,cid,tracking.clone())?;}
                 let scope=ToolScope{owner,agent,directory:&snapshot};
-                let output=app.catalog.execute_tracked(scope,id,args.clone(),&ctx,&tracking).await;
+                let output=app.catalog.execute_tracked(scope,id,args.clone(),&ctx,&tracking,&w.run).await;
                 let out=match output{
                     Ok(out)=>out,
                     Err(ref error) if tracked && error.starts_with("external outcome unknown:")=>{
@@ -553,6 +562,11 @@ async fn invoke(app: &App, w: &Work, dir: &[Value], call: &Value) -> Result<Valu
         }
     }.await;
     // A verified installation selects the exact instance and advances this Run.
+    if matches!(id, "select_capabilities" | "request_access")
+        && outcome.as_ref().is_ok_and(|v| v["revision"].is_number())
+    {
+        return outcome;
+    }
     if id == "device_apps"
         && outcome
             .as_ref()

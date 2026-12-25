@@ -1504,7 +1504,10 @@
       action('回答问题',()=>prompt.focus());
     } else if (pending.length) {
       for (const call of pending.filter(c=>c.status==='awaiting_approval')) {
-        action(call.install_review ? '查看安装审批 · '+call.install_review.host : '查看审批 · '+resources.toolLabel(call),()=>desk.open('toolcall',call.id));
+        const review = call.access_review;
+        const title = review ? '查看授权申请 · '+(review.host_name || review.host)+' / '+review.name :
+          call.install_review ? '查看安装审批 · '+call.install_review.host : '查看审批 · '+resources.toolLabel(call);
+        action(title,()=>desk.open('toolcall',call.id));
       }
     }
     if (current?.status !== 'awaiting_approval' && !t.question) action('查看运行',()=>desk.open('runs',t.active.id));
