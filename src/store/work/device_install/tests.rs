@@ -53,10 +53,7 @@ fn install_adds_one_instance_and_refreshes_current_run_exactly_once() -> Result<
     let hash = |v: &Value| format!("{:x}", Sha256::digest(v.to_string().as_bytes()));
     let settings = json!({"transport":"oi-http","base_url":"http://127.0.0.1:8001","ois_instance_id":"office-1","workspace_owner":"u","id":"office"});
     let revision = hash(&settings);
-    let subject = hash(&json!([
-        "workspace-device-v1",
-        crate::catalog::workspace_subject("u", "reader")
-    ]));
+    let subject = hash(&json!(["workspace-device-owner-v2", "u"]));
     let home = tempfile::tempdir().unwrap();
     let catalog = crate::catalog::Catalog::open(home.path()).unwrap();
     let db = Store::open(home.path().join("state/loom.db"))?.with_catalog(catalog.clone())?;
@@ -103,6 +100,68 @@ fn install_adds_one_instance_and_refreshes_current_run_exactly_once() -> Result<
         "device_apps":{"pc":{"publisher":"lab","packages":["editor"]}}}}),
         )
         .unwrap();
+    let peer = catalog
+        .create_agent("u", true, json!({"id":"peer"}))
+        .unwrap();
+    catalog
+        .create_agent("different", true, json!({"id":"outsider"}))
+        .unwrap();
+    let candidates = catalog.capabilities_for("u", true, "peer", true).unwrap();
+    assert_eq!(candidates.as_array().unwrap().len(), 1);
+    assert_eq!(
+        catalog.capabilities_for("u", true, "reader", true).unwrap(),
+        candidates
+    );
+    assert_eq!(
+        catalog
+            .capabilities_for("different", true, "outsider", true)
+            .unwrap(),
+        json!([])
+    );
+    assert!(catalog.capabilities_for("u", false, "peer", true).is_err());
+    assert_eq!(
+        catalog.capabilities_for("u", false, "peer", false).unwrap(),
+        json!([])
+    );
+    let approved = json!({"host":"pc","channel":"pc","installed":true,
+        "instances":[{"instance_id":"editor","exports":{"instance_ref":"editor","actions":["read"]}}],
+        "packages":[{"name":"editor","registry":{"publisher":"lab"}}]});
+    let mut wrong = approved.clone();
+    wrong["packages"][0]["registry"]["publisher"] = json!("elsewhere");
+    assert!(
+        catalog
+            .grant_device_application(&peer, "office", "pc", &wrong)
+            .is_err()
+    );
+    assert!(
+        catalog
+            .grant_device_application(&peer, "office", "another", &approved)
+            .is_err()
+    );
+    let next = catalog
+        .patch_agent("u", true, "peer", json!({"name":"new name"}))
+        .unwrap();
+    assert!(
+        catalog
+            .grant_device_application(&peer, "office", "pc", &approved)
+            .is_err()
+    );
+    catalog
+        .grant_device_application(&next, "office", "pc", &approved)
+        .unwrap();
+    let updated = catalog.get_agent("u", false, "peer").unwrap();
+    assert_eq!(
+        updated["allowed_selection"],
+        json!([{"ref":candidates[0]["ref"],"actions":["read"]}])
+    );
+    assert_eq!(updated["default_selection"], peer["default_selection"]);
+    assert_eq!(updated["grants"], peer["grants"]);
+    assert_eq!(
+        catalog
+            .capabilities_for("u", false, "reader", false)
+            .unwrap(),
+        json!([])
+    );
     let session = db.create_session("u", json!({"agent_id":"reader","selection":[]}))?;
     let sid = field(&session, "id")?;
     let event = db.post_event("u", json!({"type":"message","text":"install editor"}), None)?;

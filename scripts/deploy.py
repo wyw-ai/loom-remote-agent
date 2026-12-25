@@ -623,12 +623,12 @@ def host(stack, root, bundle, env):
     def ready():
         if proc.poll() is not None:
             raise RuntimeError("OIC failed to start")
-        return (
-            subprocess.run(
-                [*args, "status"], check=False, timeout=10, env=env, capture_output=True
-            ).returncode
-            == 0
+        # OIC also exits successfully when reporting {"running":false}
+        # during startup. Wait for the control endpoint before installing.
+        status = subprocess.run(
+            [*args, "status"], check=False, timeout=10, env=env, capture_output=True
         )
+        return status.returncode == 0 and json.loads(status.stdout).get("running") is True
 
     wait(ready, "OIC")
     workspace = Path((root / "workspace").read_text(encoding="utf8"))

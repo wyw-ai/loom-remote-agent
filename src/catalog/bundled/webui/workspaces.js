@@ -309,14 +309,19 @@ window.LoomWorkspaces = (() => {
   }
   function attachDesk({client, activeRead, open, button, edit, field, link, controls, data, getActor, requestFor, rev}) {
     const eid = encodeURIComponent;
+    // An omitted policy inherits the current grants. Materialize exactly that
+    // scope on the first edit, including any restrictions on individual actions.
+    async function grantedSelection(agent, read, capabilities) {
+      if (agent.allowed_selection != null) return agent.allowed_selection;
+      const rows = capabilities ?? await read('agents/' + eid(agent.id) + '/capabilities');
+      return rows.map(row => row.whole ?
+        {ref:row.ref} : {ref:row.ref, actions:row.actions.map(action => action.id)});
+    }
+
     async function access(agent, read) {
       const actor = getActor(), path = 'agents/' + eid(agent.id);
       const capabilities = await read(path + '/capabilities' + (actor.admin ? '?all=true' : ''));
-      // When policy comes from device grants, an omitted list is distinct
-      // from an explicit empty list. Only persist a policy on a real edit.
-      const granted = agent.allowed_selection ??
-        (actor.admin ? await read(path + '/capabilities') : capabilities).map(row => row.whole ?
-          {ref:row.ref} : {ref:row.ref, actions:row.actions.map(action => action.id)});
+      const granted = await grantedSelection(agent, read, actor.admin ? undefined : capabilities);
       const initial = defaults(agent);
       return capabilityPicker({
         catalog:{capabilities}, initial, preferred:initial,
@@ -550,54 +555,85 @@ window.LoomWorkspaces = (() => {
     }
 
     function deviceInvitation(agentId, pageSignal, refreshHosts) {
+      const actor = getActor();
       const card = node('section', 'oi-instance device-join');
       const header = node('div', 'oi-connection');
       const title = node('div');
       title.append(node('h3', '', '接入 Windows 设备'),
-        node('p', '', '在设备上选择文件夹和权限，接入后可在新会话中选择工作区。'));
+        node('p', '', '设备接入当前账号。在设备上选择文件夹和权限，接入后再按需授权给 Agent。'));
       header.append(title);
       card.append(header);
-      const target = node('select');
-      target.id = 'device-agent';
-      for (const agent of client.listAgents().filter(a => client.canChat(a.id)))
-        target.add(new Option(agent.name || agent.id, agent.id, false, agent.id === agentId));
-      if (!target.length) {
-        header.append(link('先创建可对话的 Agent', 'agents'));
-        return card;
-      }
-      const label = node('label', 'device-agent', 'Agent');
-      label.append(target);
       const add = button('添加设备', invite, 'desk-button primary');
       add.id = 'device-add';
       const plus = node('span', 'icon icon-plus');
       plus.setAttribute('aria-hidden', 'true');
       add.prepend(plus);
-      const actions = controls(label, add);
-      header.append(actions);
+      header.append(add);
       const status = node('span', 'oi-state');
       status.id = 'device-status';
       status.setAttribute('role', 'status');
       const body = node('div', 'device-instructions');
       const footer = node('div', 'oi-connection');
       card.append(body, footer);
-      target.onchange = () => {
-        footer.replaceChildren();
-        add.classList.add('primary');
-      };
 
-      function report(state, message, action) {
-        if (status.dataset.state === state && status.textContent === message) return;
+      function workspaceGrant(workspace, prompt) {
+        const target = node('select');
+        target.id = 'device-agent';
+        for (const agent of client.listAgents().filter(a => a.owner === actor.owner))
+          target.add(new Option(agent.name || agent.id, agent.id, false, agent.id === agentId));
+        if (!target.length) return link('创建 Agent', 'agents');
+        const label = node('label', 'device-agent', '授权给');
+        label.append(target);
+        target.onchange = () => updateStatus('ready', prompt);
+        const start = button('授权并新建会话', async () => {
+          const id = target.value, path = 'agents/' + eid(id);
+          const read = url => client.request(url, {signal:pageSignal});
+          const current = () => !pageSignal.aborted && getActor() === actor && target.isConnected;
+          target.disabled = add.disabled = true;
+          try {
+            const agent = await read(path);
+            if (!current()) return;
+            if (agent.id !== id || agent.owner !== actor.owner || !agent.revision)
+              throw Error('请刷新后核对 Agent 和当前修订。');
+            const granted = await grantedSelection(agent, read);
+            if (!current()) return;
+            // Existing partial access must never turn into a whole-project grant.
+            if (!granted.some(item => item.ref === workspace.ref)) {
+              const saved = await client.request(path, {method:'PATCH', signal:pageSignal,
+                body:{...rev(agent), allowed_selection:[...granted, {ref:workspace.ref}]}});
+              if (!current()) return;
+              await client.reloadAgents(saved);
+            }
+            if (!current()) return;
+            updateStatus('ready', (agent.name || agent.id) + ' 已获授权。新建会话时可勾选 ' + projectLabel(workspace) + '。');
+            await client.newChat(id, {showPicker:true});
+          } catch (e) {
+            if (current()) updateStatus('error', e.status === 409 ?
+              'Agent 已在别处更新，请核对后重试。' : '请核对工作区授权后重试。' + e.message);
+          } finally {
+            target.disabled = add.disabled = false;
+          }
+        }, 'desk-button primary');
+        start.id = 'device-new-session';
+        return controls(label, start);
+      }
+
+      function updateStatus(state, message) {
         status.dataset.state = state;
-        status.removeAttribute('title');
         status.textContent = message;
         status.classList.toggle('ready', state === 'ready');
+      }
+      function report(state, message, action) {
+        if (status.dataset.state === state && status.textContent === message) return;
+        updateStatus(state, message);
+        status.removeAttribute('title');
         add.classList.toggle('primary', state !== 'ready');
         footer.replaceChildren(status);
         if (action) footer.append(action);
       }
 
       async function invite() {
-        const id = target.value, path = 'agents/' + eid(id) + '/device-invitations';
+        const path = 'oi/device-invitations';
         const controller = new AbortController();
         const signal = AbortSignal.any([pageSignal, controller.signal]);
         const request = (url, options) => client.request(url, {...options,
@@ -618,7 +654,7 @@ window.LoomWorkspaces = (() => {
           command.value = '';
           body.replaceChildren();
           footer.replaceChildren();
-          target.disabled = add.hidden = false;
+          add.hidden = false;
         }, {once:true});
         window.addEventListener('pagehide', () => controller.abort(), {signal});
         function finish(state, message, action) {
@@ -628,7 +664,7 @@ window.LoomWorkspaces = (() => {
         const expired = () => finish('expired', '命令已过期，请重新添加设备。');
         const close = button('关闭', () => controller.abort(), 'desk-link');
         const waiting = () => report('waiting', '等待设备连接，完成后会自动更新。', close);
-        target.disabled = add.hidden = true;
+        add.hidden = true;
         report('creating', '正在生成一次性命令…', close);
         try {
           const invitation = await request(path, {method:'POST', body:{}});
@@ -679,15 +715,12 @@ window.LoomWorkspaces = (() => {
             const {state, workspace} = await request(url);
             if (signal.aborted) return;
             if (state === 'ready') {
-              const start = button('新建会话', () => client.newChat(id, {showPicker:true}), 'desk-button primary');
-              start.id = 'device-new-session';
-              const name = workspace ? projectLabel(workspace) : '设备';
-              finish('ready', name + ' 已就绪。新建会话时可勾选工作区。', start);
-              if (workspace) describeDevice(status, workspace);
+              if (!workspace?.ref || workspace.kind !== 'workspace')
+                return finish('error', '未收到有效的工作区信息，请刷新目录。');
+              const prompt = projectLabel(workspace) + ' 已就绪。授权仅限此工作区，保留原有默认选择。';
+              finish('ready', prompt, workspaceGrant(workspace, prompt));
+              describeDevice(status, workspace);
               refreshHosts(workspace);
-              client.reloadAgents().catch(() => {
-                if (start.isConnected) status.textContent = name + ' 已就绪。目录刷新失败，请在新建会话时重试。';
-              });
               return;
             }
             if (state !== 'waiting') return finish('error', '无法确认设备状态，请检查设备上的提示。');

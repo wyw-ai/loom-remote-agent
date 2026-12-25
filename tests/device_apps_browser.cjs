@@ -31,7 +31,7 @@ const catalog = [
   app('code-mode','2026.1223.10'),app('code-mode','2026.1223.11',{deprecated:true}),
 ];
 const bundles = [], apps = [{name:'registry',version:'2026.1215.1',manageable:false}];
-let instances = [], corruptPreview = false, admin = true, onRead;
+let instances = [], listed = devices, corruptPreview = false, admin = true, onRead;
 const requests = [], errors = [];
 let plan;
 async function serve(route) {
@@ -58,8 +58,7 @@ async function serve(route) {
     }
     return send(agent);
   }
-  if (dest === 'agents/desk/device-apps') return send({items:devices});
-  if (dest === 'agents/other/device-apps') return send({items:[]});
+  if (dest === 'agents/desk/device-apps' || dest === 'agents/other/device-apps') return send({items:listed});
   if (!dest.includes('/device-apps/')) return send([]);
   const action = dest.split('/').pop();
   requests.push({action,body,dest,method:request.method()});
@@ -68,7 +67,9 @@ async function serve(route) {
   if (action === 'search_packages') return send(body.cursor ?
     {items:catalog.slice(10)} : {items:catalog.slice(0,10),next_cursor:'page2'});
   if (action === 'list_apps') return send({apps,bundles});
-  if (action === 'list_instances') return send({instances});
+  if (action === 'list_instances') return send({instances:instances.map(i=>({
+    ...i,agent_available:i.published && i.ready && dest.startsWith('agents/desk/'),
+  }))});
   if (action === 'plan_install') {
     const [kind,publisher,name] = body.source.split('/');
     plan = {...body,version:body.version,plan_id:'p-' + requests.length,name,publisher,kind,
@@ -85,8 +86,9 @@ async function serve(route) {
       instances.push({name:'workspace-manager',instance_id:'workspace-manager',package:'workspace',
         bundle:'workspace',ready:true,autostart:true,manageable:true});
     } else apps.push(pkg);
-    if (plan.instance) instances.push({name:pkg.name,instance_id:pkg.name,package:pkg.name,ready:true,autostart:true,manageable:true});
-    return send({installed:true});
+    if (plan.instance) instances.push({name:pkg.name,instance_id:pkg.name,package:pkg.name,
+      ready:true,autostart:true,manageable:true,published:plan.grant});
+    return send({installed:true,refresh:body.grant ? 'ready' : 'synced'});
   }
   if (action === 'upgrade_app') {
     const pkg = apps.find(row=>row.name === body.name);
@@ -101,7 +103,7 @@ async function serve(route) {
   if (action === 'remove_instance') instances = [];
   if (action === 'start_instance' || action === 'stop_instance')
     instances[0].ready = instances[0].autostart = action === 'start_instance';
-  return send({});
+  return send(action === 'start_instance' && dest.startsWith('agents/other/') ? {refresh:'available'} : {});
 }
 
 async function test(page) {
@@ -115,7 +117,7 @@ async function test(page) {
       await page.screenshot({animations:'disabled',path:path.join(process.env.LOOM_WORKBENCH_SCREENSHOTS,name + '.png')});
   };
   const target = page.locator('.da-panel').getByLabel('目标设备',{exact:true});
-  const scope = page.locator('.da-panel').getByLabel('Agent',{exact:true});
+  const scope = page.locator('.da-panel').getByLabel('授权对象',{exact:true});
   const access = page.locator('.da-install');
   await page.route('**/*',serve);
   await page.goto(base + '#view=workspaces');
@@ -140,13 +142,22 @@ async function test(page) {
   await target.selectOption('offline');
   await page.getByText('设备离线',{exact:true}).waitFor();
   await scope.selectOption('other');
+  await page.getByText('设备离线',{exact:true}).waitFor();
+  assert.equal(await target.inputValue(),'offline');
+  assert.equal(await target.locator('option').count(),devices.length);
+  await target.selectOption('windows');
+  await card('code-mode').waitFor();
+  listed = [];
+  await scope.selectOption('desk');
   await page.getByText('还没有接入的设备').waitFor();
+  listed = devices;
   // Changing the scope must invalidate in-flight reads even for a slow host.
   let resume;
   const delayed = new Promise(resolve => {resume = resolve;});
   const blocked = new Promise(resolve => {onRead = async () => {resolve(); await delayed;};});
-  await scope.selectOption('desk');
+  await scope.selectOption('other');
   await blocked;
+  await scope.selectOption('desk');
   await target.selectOption('offline');
   await page.getByText('设备离线',{exact:true}).waitFor();
   onRead = null;
@@ -167,17 +178,31 @@ async function test(page) {
   await dialog.getByLabel('安装后启动实例').check();
   await dialog.getByText('创建实例 · code-mode').waitFor();
   assert.equal(plan.grant,false);
-  await dialog.getByLabel('同时授权当前 Agent 使用下列操作').check();
+  await dialog.getByLabel('同时授权「小风风」使用下列操作').check();
   await dialog.getByText('创建实例 · code-mode').waitFor();
   assert.equal(plan.grant,true);
   assert.equal('publish' in plan,false);
   await dialog.getByText('code-mode · 发布 1 个操作').waitFor();
   await screenshot('plan');
   await submit('确认安装');
-  assert.deepEqual(requests.find(r=>r.action==='install_app').body,{plan_id:plan.plan_id});
+  assert.deepEqual(requests.find(r=>r.action==='install_app').body,{plan_id:plan.plan_id,grant:true});
+  await page.getByText(/「小风风」已获授权/).waitFor();
   assert.equal(plan.sha256,'a'.repeat(64));
   await navigate('devices');
   await card('code-mode').waitFor();
+  await card('code-mode').locator('summary').click();
+  await card('code-mode').getByText(/小风风 可用/).waitFor();
+  await scope.selectOption('other');
+  await card('code-mode').locator('summary').click();
+  assert.equal(await target.inputValue(),'windows');
+  assert.doesNotMatch(await card('code-mode').innerText(),/小风风 可用|开发助手 可用/);
+  await click(card('code-mode'),'停止');
+  await submit('确认停止实例');
+  await card('code-mode').locator('summary').click();
+  await click(card('code-mode'),'启动');
+  await submit('确认启动实例');
+  await page.getByText(/已发布到当前账号.*开发助手.*外部能力设置/).waitFor();
+  await scope.selectOption('desk');
   assert.equal(await card('registry').locator('button').count(),0);
   await target.selectOption('desktop');
   await page.getByText('在这台设备上允许应用管理').waitFor();
@@ -260,6 +285,7 @@ async function test(page) {
   await click(dialog,'预览安装');
   await submit('确认安装');
   assert.equal(plan.source,'bundle/polaris-b/workspace');
+  assert.deepEqual(requests.filter(r=>r.action==='install_app').at(-1).body,{plan_id:plan.plan_id});
   assert.equal(plan.inputs.root,'E:/Work');
   assert.equal(plan.inputs.read_only,true);
   await navigate('devices');
@@ -285,7 +311,19 @@ async function test(page) {
   await click(card('workspace'),'卸载');
   await submit('确认卸载');
   assert.equal(await card('workspace').count(),0);
-  assert.ok(requests.every(r => r.method === 'POST' && r.dest === 'agents/desk/device-apps/windows/' + r.action));
+  await navigate('discover');
+  await click(card('browser'),'安装');
+  await dialog.getByLabel('安装后启动实例').check();
+  const consent = dialog.getByLabel('同时授权「小风风」使用下列操作');
+  await consent.check();
+  await consent.uncheck();
+  await submit('确认安装');
+  assert.equal(plan.grant,false);
+  assert.deepEqual(requests.filter(r=>r.action==='install_app').at(-1).body,{plan_id:plan.plan_id});
+  assert.ok(requests.every(r => r.method === 'POST' && (r.dest === 'agents/desk/device-apps/windows/' + r.action ||
+    r.dest === 'agents/other/device-apps/windows/' + r.action)));
+  assert.deepEqual(requests.filter(r=>r.dest.startsWith('agents/other/') && !['get_host','list_apps','list_instances','search_packages'].includes(r.action))
+    .map(r=>r.action),['stop_instance','start_instance']);
   const before = requests.length;
   admin = false;
   await page.reload();

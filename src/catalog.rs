@@ -574,53 +574,46 @@ impl Catalog {
             let mut permitted = own_plugin
                 || includes(&grants["tools"], name)
                 || includes(&src["allowed_agents"], a["id"].as_str().unwrap_or(""));
-            if src["source"] == "oi"
-                && src["binding"]["manager"] == true
-                && (!workspace_enabled || !self.management_allowed(string(&src, "instance")?, a)?)
-            {
-                continue;
-            }
-            // An operator-approved application is an ordinary selectable instance,
-            // with a hard ceiling on its recipient. A toolset grant cannot bypass
-            // the enrollment, even after an Agent or a connection is changed.
-            if src["source"] == "oi" && src["binding"]["device_app"].is_object() {
+            if src["source"] == "oi" {
                 let instance = string(&src, "instance")?;
-                let expected = device_access
-                    .entry(instance.to_owned())
-                    .or_insert_with(|| self.device_app_subject(a, instance));
-                if !expected
-                    .as_ref()
-                    .is_some_and(|subject| src["binding"]["device_app"]["subject"] == *subject)
+                let binding = &src["binding"];
+                let managed = &binding["managed"];
+                if managed.is_object() && !workspace_enabled {
+                    continue;
+                }
+                // A join status lookup has no Agent and considers only verified,
+                // enrolled workspaces. It cannot supply tools to a Run.
+                if matches!(scope, OiScope::Enrollment)
+                    && managed.get("enrollment_subject").is_none()
                 {
                     continue;
                 }
-                automatic.insert(name.to_owned());
-                permitted = true;
-            }
-            if src["source"] == "oi" && src["binding"]["managed"].is_object() {
-                // Device enrollment remains an independent ceiling.
-                if !workspace_enabled || !oi_workspace::policy_allows(a, &src) {
+                if binding["manager"] == true
+                    && (!workspace_enabled || !self.management_allowed(instance, a)?)
+                {
                     continue;
                 }
-                let instance = string(&src, "instance")?;
-                if !managed_access.contains_key(instance) {
-                    managed_access.insert(instance.to_owned(), self.managed_access(a, instance)?);
-                }
-                match &managed_access[instance] {
-                    ManagedAccess::Denied => continue,
-                    ManagedAccess::Explicit => {}
-                    ManagedAccess::Admitted(refs)
-                        if !oi_workspace::admitted(refs, &src["binding"]["managed"]) => {}
-                    ManagedAccess::Admitted(_) | ManagedAccess::Automatic => {
-                        permitted = true;
-                        automatic.insert(name.to_owned());
+                let enrollment = if binding["device_app"].is_object() {
+                    Some(&binding["device_app"]["subject"])
+                } else {
+                    managed.get("enrollment_subject")
+                };
+                if let Some(subject) = enrollment {
+                    let expected = device_access.entry(instance.to_owned()).or_insert_with(|| {
+                        self.device_recipient(a["owner"].as_str().unwrap_or_default(), instance)
+                            .ok()
+                    });
+                    if !expected.as_ref().is_some_and(|s| subject == s) {
+                        continue;
                     }
                 }
-            }
-            if src["source"] == "oi" {
-                let instance = string(&src, "instance")?;
                 if !managed_access.contains_key(instance) {
-                    managed_access.insert(instance.to_owned(), self.managed_access(a, instance)?);
+                    let access = if matches!(scope, OiScope::Enrollment) {
+                        ManagedAccess::Explicit
+                    } else {
+                        self.managed_access(a, instance)?
+                    };
+                    managed_access.insert(instance.to_owned(), access);
                 }
                 if matches!(managed_access[instance], ManagedAccess::Denied) {
                     continue;
@@ -643,12 +636,20 @@ impl Catalog {
                 }
                 // Only administrative discovery lists all candidates. Dispatch and
                 // pinned runs always enforce the Agent's current restriction.
-                permitted = if matches!(scope, OiScope::AllInstances) {
+                permitted = if matches!(scope, OiScope::AllInstances | OiScope::Enrollment) {
                     true
                 } else if let Some(choices) = a.get("allowed_selection") {
                     oi_workspace::contains_member(choices, &src, settings)?
                 } else {
-                    automatic.contains(name)
+                    // Only ordinary workspace policy can implicitly admit a
+                    // project. An account device always needs an Agent grant.
+                    enrollment.is_none()
+                        && managed.is_object()
+                        && match &managed_access[instance] {
+                            ManagedAccess::Automatic => true,
+                            ManagedAccess::Admitted(refs) => oi_workspace::admitted(refs, managed),
+                            _ => false,
+                        }
                 };
                 if permitted {
                     automatic.insert(name.to_owned());

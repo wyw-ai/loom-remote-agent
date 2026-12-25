@@ -50,8 +50,11 @@ async function main() {
     await p.locator('#credential-save').click();
     await p.locator('#credential-dialog').waitFor({state:'hidden'});
     if(!p.url().includes('view=workspaces')) await p.goto(base+'/webui/#view=workspaces');
-    await p.locator('#device-agent').selectOption('assistant');
+    await p.locator('#device-add').waitFor();
+    assert.equal(await p.locator('#device-agent').count(),0);
+    const invite = p.waitForRequest(r=>r.url()===base+'/api/oi/device-invitations' && r.method()==='POST');
     await p.locator('#device-add').click();
+    assert.deepEqual((await invite).postDataJSON(),{});
     await p.locator('#device-status[data-state=waiting], #device-status[data-state=error]').waitFor();
     const status=p.locator('#device-status');
     assert.equal(await status.getAttribute('data-state'),'waiting',await status.innerText());
@@ -62,8 +65,13 @@ async function main() {
     await p.locator('#device-status[data-state=ready], #device-status[data-state=error]').waitFor({timeout:35000});
     assert.equal(await status.getAttribute('data-state'),'ready',await status.innerText());
     await p.locator('.ws-host').filter({hasText:'deskone'}).locator('.ws-card').first().waitFor();
+    const agent = p.locator('#device-agent');
+    await agent.selectOption('other');
+    await agent.selectOption('assistant');
     await shot('device-ready');
+    const grant = p.waitForRequest(r=>r.url()===base+'/api/agents/assistant' && r.method()==='PATCH');
     await p.locator('#device-new-session').click();
+    assert.deepEqual(Object.keys((await grant).postDataJSON()).sort(),['allowed_selection','expected_revision']);
     const dialog=p.locator('#new-session-dialog');
     const target=dialog.locator('.cap-row[data-kind=workspace]').filter({hasText:'deskone'})
       .locator(':scope > .cap-line input[data-col=select]');

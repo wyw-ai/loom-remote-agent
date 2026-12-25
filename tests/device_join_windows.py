@@ -90,9 +90,9 @@ def main():
         profile.mkdir()
         stack.callback(stop_profiles, profile)
         old = api("sessions", {"agent_id":"assistant"})
-        assert api("agents/assistant/device-invitations/server") == {"state":"waiting"}
+        assert api("oi/device-invitations/server") == {"state":"waiting"}
         try:
-            api("agents/assistant/device-invitations", {"url":"https://invalid.example"})
+            api("oi/device-invitations", {"url":"https://invalid.example"})
         except HTTPError as exc:
             assert exc.code == 400
         else:
@@ -115,16 +115,32 @@ def main():
         host = next(p for p in api("workspace-managers") if p["host"] == device["host"])
         assert host["instance_ref"] is None and host["actions"] == []
         assert any(p["workspace_ref"] == device["workspace_ref"] and p["ready"] for p in host["projects"])
-        assert not any(p["host"] == device["host"] for p in api("agents/other/workspaces?all=true"))
+        other_device, = [p for p in api("agents/other/workspaces?all=true") if p["host"] == device["host"]]
+        assert other_device["ref"] == device["ref"]
+        assert not any(p["host"] == device["host"] for p in api("agents/other/workspaces"))
         try:
             api("sessions",{"agent_id":"other","selection":[w]})
         except HTTPError as exc:
             assert exc.code == 403, exc.code
         else:
-            raise AssertionError("another Agent could use the device")
+            raise AssertionError("another Agent used the device without explicit authorization")
+        # No re-enrollment. Giving one Agent a single action does not change the other.
+        catalog = api("agents/other/capabilities?all=true")
+        project_row = next(row for row in catalog if row["ref"] == w["ref"])
+        read = next(a["id"] for a in project_row["actions"] if a["name"] == "read_file")
+        choice = {"ref": w["ref"], "actions":[read]}
+        api("agents/other", {"allowed_selection":[choice],"default_selection":[choice]}, "PATCH")
+        second = api("sessions", {"agent_id":"other"})
+        assert second["selection"] == [choice]
+        assert not api("agents/other").get("grants", {}).get("device_apps")
+        assert api("agents/other/workspaces")[0]["actions"] == ["read_file"]
+        assert proof in str(smoke.invoke(second["id"], "read_file", {"target":device["target"],"path":"probe.txt"})[0]["result"])
+        api("agents/other", {"allowed_selection":[],"default_selection":[]}, "PATCH")
+        assert api("agents/other/workspaces") == []
+        assert any(row["ref"] == w["ref"] for row in api("agents/other/workspaces?all=true"))
         assert api("sessions/"+old["id"]).get("selection")==old.get("selection")
         assert w in api("sessions/"+sid)["selection"]
-        print("PASS agent scope, session persistence, no terminal, write or host management")
+        print("PASS shared account device, independent grant, read, revoke, session persistence and local limits")
         steps = [("read_file",{"target":device["target"],"path":"probe.txt"}),
                  ("code_exec",{"code":"return tools.call('read_file',{target=" + json.dumps(device["target"]) + ",path='probe.txt'}).structuredContent.text"})]
         calls = smoke.invoke(sid,"steps",steps)

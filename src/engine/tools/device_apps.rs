@@ -249,8 +249,8 @@ fn validated_selection(
         instance == review["instances"][0]
             && result["plan_id"] == review["plan_id"]
             && result["installed"] == true
-            && result["instances"][0]["agent_available"] == true
-            && result["refresh"] == "ready",
+            // The delegated grant is committed with the Session below.
+            && matches!(result["refresh"].as_str(), Some("available" | "ready")),
         "installation returned but the authorized publication has not been verified"
     );
     let run = &work.run;

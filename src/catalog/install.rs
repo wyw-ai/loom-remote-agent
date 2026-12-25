@@ -19,6 +19,129 @@ fn extend(choices: &mut Value, key: &str, action: &str) -> R<()> {
 }
 
 impl Catalog {
+    // Freeze existing implicit access only when an operator or a delegated
+    // install actually extends it. Never copy the admin candidate directory.
+    fn allowed_before_install(&self, agent: &Value) -> R<Value> {
+        if let Some(choices) = agent.get("allowed_selection") {
+            return Ok(choices.clone());
+        }
+        let rows =
+            self.capabilities_for(string(agent, "owner")?, false, string(agent, "id")?, false)?;
+        Ok(Value::Array(
+            array(&rows).map(|v| json!({"ref":v["ref"]})).collect(),
+        ))
+    }
+
+    /// Operator approval is separate from the OIS publication. Validate the
+    /// exact live application before granting just the reviewed actions.
+    pub(crate) fn grant_device_application(
+        &self,
+        agent: &Value,
+        instance: &str,
+        host: &str,
+        receipt: &Value,
+    ) -> R<()> {
+        let owner = string(agent, "owner")?;
+        let agent_id = string(agent, "id")?;
+        if receipt["host"] != host || receipt["channel"] != host || receipt["installed"] != true {
+            return Err("conflict: unexpected device receipt".into());
+        }
+        let ([app], [pkg]) = (
+            receipt["instances"]
+                .as_array()
+                .ok_or("missing instance")?
+                .as_slice(),
+            receipt["packages"]
+                .as_array()
+                .ok_or("missing package")?
+                .as_slice(),
+        ) else {
+            return Err("conflict: expected a single device application".into());
+        };
+        let review = json!({
+            "instance":instance,"channel":host,"host":host,"instance_ref":app["exports"]["instance_ref"],
+            "packages":[{"publisher":string(&pkg["registry"],"publisher")?}],
+            "instances":[{"name":string(app,"instance_id")?, "package":string(pkg,"name")?, "exports":app["exports"]}]
+        });
+        let mut updated = agent.clone();
+        self.admit_members(&mut updated, &review, true, None)?;
+        self.patch_agent(owner,true,agent_id,json!({
+            "expected_revision":agent["revision"], "allowed_selection":updated["allowed_selection"]
+        }))?;
+        Ok(())
+    }
+
+    // UI and Run grants must validate exactly the same published members.
+    fn admit_members(
+        &self,
+        a: &mut Value,
+        review: &Value,
+        device: bool,
+        mut selected: Option<&mut Value>,
+    ) -> R<BTreeSet<String>> {
+        let instance = string(review, "instance")?;
+        let settings = self.get("settings", instance)?;
+        let subject = if device {
+            Some(self.device_connection_subject(string(a, "owner")?, string(a, "id")?, instance)?)
+        } else {
+            None
+        };
+        let mut added = BTreeSet::new();
+        a["allowed_selection"] = self.allowed_before_install(a)?;
+        for app in array(&review["instances"]).filter(|app| app["exports"].is_object()) {
+            let app_name = string(app, "name")?;
+            let exports = &app["exports"];
+            let reference = id(string(exports, "instance_ref")?)?;
+            let set = resources::scoped(instance, reference);
+            let members = exports["actions"]
+                .as_array()
+                .filter(|v| !v.is_empty())
+                .ok_or("invalid: missing instance members")?;
+            for member in members {
+                let action = id(member.as_str().ok_or("invalid action")?)?;
+                let key = format!("{set}.{action}");
+                let t = self.get("tool", &key)?;
+                let b = &t["binding"];
+                if t["source"] != "oi"
+                    || t["instance"] != instance
+                    || t["toolset"] != set
+                    || b["instance_ref"] != reference
+                    || b["managed"].is_object()
+                    || b["manager"] == true
+                    || b["host_manager"] == true
+                    || b["source"]["channel"] != review["channel"]
+                    || b["source"]["app"] != app_name
+                    || b["source"]["action"] != action
+                    || b["member"] != action
+                    || b["host"] != review["host"]
+                    || !self.source_enabled(&t)?
+                    || !added.insert(key.clone())
+                {
+                    return Err(format!(
+                        "conflict: {key} is not bound to the approved instance"
+                    ));
+                }
+                if let Some(subject) = &subject
+                    && (b["device_app"]["subject"] != *subject
+                        || reference != review["instance_ref"]
+                        || b["device_app"]["package"] != app["package"]
+                        || b["device_app"]["publisher"] != review["packages"][0]["publisher"])
+                {
+                    return Err("forbidden: device scope changed".into());
+                }
+                let cap = oi_workspace::capability_ref(&t, &settings)?;
+                extend(&mut a["allowed_selection"], &cap, action)?;
+                if let Some(choices) = selected.as_deref_mut() {
+                    extend(choices, &cap, action)?;
+                }
+            }
+        }
+        if added.is_empty() {
+            return Err("invalid: empty install selection".into());
+        }
+        Ok(added)
+    }
+
     pub(crate) fn install_review(&self, run: &Value, plan: &Value) -> R<Value> {
         let agent = self.get_agent(string(run, "owner")?, false, string(run, "agent_id")?)?;
         let instance = string(plan, "instance")?;
@@ -68,9 +191,8 @@ impl Catalog {
         {
             return Err("conflict: Agent scope changed; confirm the plan again".into());
         }
-        let instance = string(review, "instance")?;
-        let settings = self.get("settings", instance)?;
         if !device {
+            let settings = self.get("settings", string(review, "instance")?)?;
             if !array(&session["selection"]).any(|i| {
                 i["ref"].is_string()
                     && i["ref"] == review["management_ref"]
@@ -90,64 +212,7 @@ impl Catalog {
         }
         let old = a.clone();
         let mut selected = session["selection"].clone();
-        let mut added = BTreeSet::new();
-        if a.get("allowed_selection").is_none() && !device {
-            a["allowed_selection"] = Value::Array(
-                array(&self.capabilities_for(owner, false, agent_id, false)?)
-                    .map(|v| json!({"ref":v["ref"]}))
-                    .collect(),
-            );
-        }
-        for app in array(&review["instances"]).filter(|app| app["exports"].is_object()) {
-            let app_name = string(app, "name")?;
-            let exports = &app["exports"];
-            let reference = id(string(exports, "instance_ref")?)?;
-            let set = resources::scoped(instance, reference);
-            let members = exports["actions"]
-                .as_array()
-                .filter(|v| !v.is_empty())
-                .ok_or("invalid: missing instance members")?;
-            for member in members {
-                let action = id(member.as_str().ok_or("invalid action")?)?;
-                let key = format!("{set}.{action}");
-                let t = self.get("tool", &key)?;
-                let b = &t["binding"];
-                if t["source"] != "oi"
-                    || t["instance"] != instance
-                    || t["toolset"] != set
-                    || b["instance_ref"] != reference
-                    || b["managed"].is_object()
-                    || b["manager"] == true
-                    || b["host_manager"] == true
-                    || b["source"]["channel"] != review["channel"]
-                    || b["source"]["app"] != app_name
-                    || b["source"]["action"] != action
-                    || b["member"] != action
-                    || b["host"] != review["host"]
-                    || !self.source_enabled(&t)?
-                    || !added.insert(key.clone())
-                {
-                    return Err(format!(
-                        "conflict: {key} is not bound to the approved instance"
-                    ));
-                }
-                if device
-                    && (reference != review["instance_ref"]
-                        || b["device_app"]["package"] != app["package"]
-                        || b["device_app"]["publisher"] != review["packages"][0]["publisher"])
-                {
-                    return Err("forbidden: device scope changed".into());
-                }
-                let cap = oi_workspace::capability_ref(&t, &settings)?;
-                if a["allowed_selection"].is_array() {
-                    extend(&mut a["allowed_selection"], &cap, action)?;
-                }
-                extend(&mut selected, &cap, action)?;
-            }
-        }
-        if added.is_empty() {
-            return Err("invalid: empty install selection".into());
-        }
+        let added = self.admit_members(&mut a, review, device, Some(&mut selected))?;
         self.validate_agent(&a, Some(&old))?;
         let resolved = self.prepare_selection(&a, Some(session), &json!({"selection":selected}))?;
         let visible = self.project_selection(&a, &resolved, false)?.0;

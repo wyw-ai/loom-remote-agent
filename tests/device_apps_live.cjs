@@ -30,6 +30,11 @@ async function run() {
     const response = await pending;
     const data = await response.json();
     assert.equal(response.ok(),true,action+' failed: '+(data.error || response.status()));
+    if (action === 'install_app') {
+      const payload = response.request().postDataJSON();
+      assert.ok(payload.plan_id);
+      assert.deepEqual(payload,selected === host ? {plan_id:payload.plan_id,grant:true} : {plan_id:payload.plan_id});
+    }
     await dialog.waitFor({state:'hidden'});
     return data;
   };
@@ -41,8 +46,15 @@ async function run() {
     await page.locator('#credential-dialog').waitFor({state:'hidden'});
     await page.locator('#desk-nav [data-section=discover]').click();
     const panel = page.locator('.da-panel');
-    await panel.getByLabel('Agent',{exact:true}).selectOption('assistant');
-    await panel.getByLabel('目标设备',{exact:true}).selectOption(host);
+    const agent = panel.getByLabel('授权对象',{exact:true});
+    const device = panel.getByLabel('目标设备',{exact:true});
+    await agent.selectOption('other');
+    await device.selectOption(other);
+    await card.waitFor();
+    await agent.selectOption('assistant');
+    await card.waitFor();
+    assert.equal(await device.inputValue(),other);
+    await device.selectOption(host);
     await card.waitFor();
     assert.equal(await panel.getByLabel('目标设备',{exact:true}).inputValue(),host);
     await page.locator('article[data-package="bundle:workspace"]').waitFor();
@@ -51,7 +63,7 @@ async function run() {
     await button(card,'安装').click();
     await dialog.getByLabel('安装后启动实例').check();
     await dialog.getByText('创建实例 · code-mode').waitFor();
-    await dialog.getByLabel('同时授权当前 Agent 使用下列操作').check();
+    await dialog.getByLabel('同时授权「assistant」使用下列操作').check();
     await dialog.getByText('创建实例 · code-mode').waitFor();
     await shot('install');
     const installed = await submit('确认安装','install_app');
@@ -63,7 +75,7 @@ async function run() {
     for (const explicit of [false,true]) {
       const response=await page.request.post(base+'/api/sessions',{
         headers:{Authorization:'Bearer '+token},
-        data:{agent_id:'assistant',selection:explicit ? [{ref:published[0].ref}] : []}
+        data:{agent_id:'assistant',selection:explicit ? [{ref:published[0].ref,actions:published[0].actions.map(a=>a.id)}] : []}
       });
       assert.equal(response.ok(),true);
       const session=await response.json();

@@ -83,7 +83,7 @@ fn registry_app(source: &Value) -> bool {
 
 // An ordinary OIC plan (including an operator's Bundle preview) is never
 // eligible here. Only OIS verifies the signature, subject and target.
-fn publication_plan(plan: &Value) -> Option<&str> {
+pub(super) fn publication_plan(plan: &Value) -> Option<&str> {
     let mut fields = plan.as_str()?.strip_prefix("dev1.")?.split('.');
     let raw = fields.next()?;
     [raw, fields.next()?, fields.next()?]
@@ -164,7 +164,7 @@ pub(crate) async fn agent_device_action(
         matched["items"]
             .as_array()
             .is_some_and(|rows| rows.len() == 1),
-        "设备离线、未接入当前 Agent 或尚未授权此操作。"
+        "设备离线、未接入当前账号或尚未授权此操作。"
     );
     // The delegated install tool requires use in this Session. Only this
     // server-side path can request a signed grant after validating the

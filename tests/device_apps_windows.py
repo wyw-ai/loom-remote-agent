@@ -3,6 +3,7 @@ Needs OpenSSL, Windows ois.exe / oic.exe / loom-harness.exe in --bin, a built
 Registry app.yaml and two trusted Windows release catalogs with different
 Code Mode versions. No system trust installation or external service changes.
 --agent tests scoped auto-install and reviewed installation through live Runs.
+--previous-ra exercises an offline account migration from the specified old binary.
 """
 
 from contextlib import ExitStack
@@ -157,7 +158,7 @@ def start(root, stack, args):
             "registry_artifacts": {"directory": str(store), "origin": files},
         },
     )
-    deploy.start(
+    ois_proc = deploy.start(
         stack,
         [args.bin / "ois.exe", "--config", ois, "start", "--foreground"],
         {**env, **auth},
@@ -307,7 +308,7 @@ def start(root, stack, args):
         import device_apps_agent
 
         model = device_apps_agent.configure(stack, ra_env)
-    deploy.start(stack, [args.bin / "loom-harness.exe"], ra_env)
+    ra_proc = deploy.start(stack, [args.previous_ra or args.bin / "loom-harness.exe"], ra_env)
     deploy.wait(lambda: deploy.api(base, "/health"), "RA", timeout=15)
 
     def api(path, body=None, bearer=token, *, method=None, key=None):
@@ -341,7 +342,12 @@ def start(root, stack, args):
     prefix = "agents/assistant/device-apps"
     assert not api(prefix)["items"]
     refused(prefix, bearer=viewer)
-    invitation = api("agents/assistant/device-invitations", {})
+    if args.previous_ra:
+        invitation = api("agents/assistant/device-invitations", {})
+    else:
+        refused("oi/device-invitations", {}, bearer=viewer)
+        refused("oi/device-invitations", {"agent":"other"})
+        invitation = api("oi/device-invitations", {})
     host = invitation["host_id"]
     cfg = profile / "Loom" / "devices" / host / "oic.yaml"
     cfg.parent.mkdir(parents=True)
@@ -371,11 +377,48 @@ def start(root, stack, args):
 
     unapproved = deploy.wait(device, "initial device")
     assert not unapproved["managed"] and "enable_command" in unapproved
+    if args.previous_ra:
+        def project_for(agent, all_instances=False):
+            suffix = "?all=true" if all_instances else ""
+            return next((row for row in api("agents/" + agent + "/workspaces" + suffix)
+                         if row["host"] == host), None)
+
+        before = deploy.wait(lambda: project_for("assistant"), "old project")
+        assert not project_for("other", True) and not api("agents/other/device-apps")["items"]
+        selection = [{"ref": before["ref"]}]
+        saved = api("sessions", {"agent_id":"assistant", "selection":selection})
+        old = [sys.executable, HERE.parent / "scripts" / "migrate_device_subject.py",
+               "--ra", base, "--owner", "lab", "--instance-id", instance,
+               "--device", "assistant", host]
+        admin = {**env, "RA_ADMIN_TOKEN": token}
+        plan, review = root/"plan.json", root/"review.json"
+        run([*old, "--output", plan, "--review-allowed", review], admin)
+        run([*old, "--apply-allowed", review], admin)
+        ra_proc.terminate()
+        ra_proc.wait(timeout=15)
+        service = [args.bin / "ois.exe", "--config", ois]
+        run([*service, "stop"], {**env, **auth})
+        ois_proc.wait(timeout=20)
+        migrate = [*service, "migrate-device-subject", "--input", "@" + str(plan)]
+        for mode, expected in [("--dry-run", [host]), ("--apply", [host]), ("--dry-run", [])]:
+            result = json.loads(run([*migrate, mode], {**env, **auth}))
+            assert result["changed_hosts"] == expected
+        deploy.start(stack, [*service, "start", "--foreground"], {**env, **auth})
+        deploy.wait(lambda: deploy.api(origin, "/.well-known/loom-oi", ca=cert), "OIS restart")
+        deploy.start(stack, [args.bin / "loom-harness.exe"], ra_env)
+        deploy.wait(lambda: deploy.api(base, "/health"), "new RA")
+        deploy.wait(device, "migrated host", timeout=40)
+        assert deploy.wait(lambda: project_for("assistant"), "restored grant") == before
+        assert project_for("other", True)["ref"] == before["ref"] and not project_for("other")
+        assert api("sessions/" + saved["id"])["selection"] == selection
+        print("PASS old enrollment, explicit migration, preserved access and Session, shared discovery", flush=True)
+        return
     endpoint = prefix + "/" + host + "/"
     refused(endpoint + "list_apps", {})
-    assert not api("agents/other/device-apps")["items"]
+    assert [r["host"] for r in api("agents/other/device-apps")["items"]] == [host]
+    refused("agents/other/device-apps/" + host + "/list_apps", {})
     print(
-        "PASS enrolled operator, default denial, other Agent and viewer isolation",
+        "PASS shared account inventory, local denial, viewer isolation",
         flush=True,
     )
     # PowerShell and the child process both read stdin. Wait for OIC's own
@@ -406,7 +449,8 @@ def start(root, stack, args):
     deploy.wait(lambda: (device() or {}).get("managed"), "operator grant", timeout=20)
     refused(endpoint + "update_config", {})
     refused(endpoint + "list_apps", {"subject": "other"})
-    refused("agents/other/device-apps/" + host + "/list_apps", {})
+    assert api("agents/other/device-apps/" + host + "/list_apps", {})["bundles"]
+    refused("agents/other/device-apps/" + host + "/list_apps", {}, bearer=viewer)
     rows = api(endpoint + "search_packages", {"keyword": "", "limit": 100})["items"]
     versions = sorted(
         [x["version"] for x in rows if x["name"] == "code-mode"],
@@ -426,7 +470,7 @@ def start(root, stack, args):
     if args.browser:
         # A second Windows profile pairs without installing any package, then
         # explicitly authorizes one existing directory on its own filesystem.
-        bare = api("agents/assistant/device-invitations", {})
+        bare = api("oi/device-invitations", {})
         second = bare["host_id"]
         second_cfg = profile / "Loom" / "devices" / second / "oic.yaml"
         other = root / "approved folder"
@@ -539,8 +583,8 @@ def start(root, stack, args):
     print("PASS install, upgrade, uninstall and revocation", flush=True)
 
     # The Registry installer can also opt in during first join. No management
-    # from the previous Agent should appear on this independent connection.
-    third_invite = api("agents/other/device-invitations", {})
+    # from any other device should appear on this independent connection.
+    third_invite = api("oi/device-invitations", {})
     third = third_invite["host_id"]
     third_cfg = profile / "Loom" / "devices" / third / "oic.yaml"
     third_project = root / "another project"
@@ -568,8 +612,9 @@ def start(root, stack, args):
         r["name"] == "bundle:workspace" and r["manageable"] for r in items["bundles"]
     )
     assert any(r["name"] == "code-mode" and r["manageable"] for r in items["apps"])
-    assert not any(r["host"] == third for r in api(prefix)["items"])
-    refused(prefix + "/" + third + "/list_apps", {})
+    assert any(r["host"] == third for r in api(prefix)["items"])
+    assert api(prefix + "/" + third + "/list_apps", {})["bundles"] == items["bundles"]
+    refused(other_prefix + "/" + host + "/list_apps", {})
     run([*third_cli, "stop"], env)
     deploy.wait(
         lambda: any(
@@ -580,7 +625,7 @@ def start(root, stack, args):
         timeout=25,
     )
     print(
-        "PASS consent during first join, delegated packages, other Agent isolation and offline state",
+        "PASS local consent, delegated packages, device isolation and offline state",
         flush=True,
     )
 
@@ -593,6 +638,7 @@ if __name__ == "__main__":
     parser.add_argument("--publisher", required=True)
     parser.add_argument("--browser", action="store_true")
     parser.add_argument("--agent", action="store_true")
+    parser.add_argument("--previous-ra", type=Path)
     parser.add_argument("--artifacts", type=Path)
     args = parser.parse_args()
     assert os.name == "nt"

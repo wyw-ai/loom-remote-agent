@@ -43,41 +43,36 @@ fn host_display(entry: &Value) -> BTreeMap<String, Value> {
 }
 
 impl Catalog {
-    /// Use the existing official transport and workspace plugins. There is no
-    /// second device catalog or host-specific discovery loop.
-    pub(crate) fn device_recipient(&self, owner: &str, agent_id: &str, key: &str) -> R<String> {
-        let agent = self.get_agent(owner, false, agent_id)?;
+    /// The account owns the enrollment. Only the pinned OIS can assert a
+    /// device subject, even if another directory publishes the same value.
+    pub(crate) fn device_recipient(&self, owner: &str, key: &str) -> R<String> {
         let plugin = self.oi_instance(key)?;
         let settings = self.get("settings", key)?;
-        if !self.workspace_enabled()
-            || plugin["enabled"] != true
-            || settings["auto_sync_instances"] == false
-            || !matches!(self.managed_access(&agent, key)?, ManagedAccess::Automatic)
-        {
-            return Err("forbidden: 请启用官方 OI 和工作区插件、自动同步和自动接入。".into());
-        }
-        Ok(oi_workspace::enrollment_subject(&agent))
-    }
-
-    // Only the official connection used for enrollment can assert a device
-    // grant. A catalog with the same subject on another OIS is unrelated.
-    pub(super) fn device_app_subject(&self, agent: &Value, instance: &str) -> Option<String> {
-        let settings = self.get("settings", instance).ok()?;
         let origin = |s: &str| {
             reqwest::Url::parse(s)
                 .ok()
                 .map(|u| u.origin().ascii_serialization())
         };
-        let site = origin(&std::env::var("LOOM_OI_LOCAL_URL").ok()?)?;
-        let identity = std::env::var("LOOM_OI_LOCAL_INSTANCE_ID").ok()?;
-        if identity.is_empty()
-            || settings["ois_instance_id"] != identity
-            || origin(settings["base_url"].as_str()?)? != site
-        {
-            return None;
-        }
-        self.device_recipient(agent["owner"].as_str()?, agent["id"].as_str()?, instance)
+        let site = std::env::var("LOOM_OI_LOCAL_URL")
             .ok()
+            .and_then(|s| origin(&s));
+        let identity = std::env::var("LOOM_OI_LOCAL_INSTANCE_ID").unwrap_or_default();
+        if owner.is_empty()
+            || settings["workspace_owner"] != owner
+            || (plugin["allowed_owners"].is_array() && !includes(&plugin["allowed_owners"], owner))
+            || !self.workspace_enabled()
+            || plugin["enabled"] != true
+            || plugin["oi_setup_pending"] == true
+            || settings["transport"] != "oi-http"
+            || settings["auto_sync_instances"] == false
+            || identity.is_empty()
+            || settings["ois_instance_id"] != identity
+            || site.is_none()
+            || settings["base_url"].as_str().and_then(origin) != site
+        {
+            return Err("forbidden: 请检查本账号的官方 OIS 连接、工作区插件和自动同步。".into());
+        }
+        Ok(oi_workspace::enrollment_subject(owner))
     }
 
     pub(crate) fn device_connection_subject(
@@ -86,13 +81,11 @@ impl Catalog {
         agent_id: &str,
         key: &str,
     ) -> R<String> {
-        let settings = self.get("settings", key)?;
-        if settings["transport"] != "oi-http" || self.oi_instance(key)?["oi_setup_pending"] == true
-        {
+        let agent = self.get_agent(owner, false, agent_id)?;
+        if matches!(self.managed_access(&agent, key)?, ManagedAccess::Denied) {
             return Err("forbidden: device connection not active".into());
         }
-        self.device_app_subject(&self.get_agent(owner, false, agent_id)?, key)
-            .ok_or_else(|| "forbidden: unverified device connection".into())
+        self.device_recipient(owner, key)
     }
 
     fn oi_instance(&self, key: &str) -> R<Value> {

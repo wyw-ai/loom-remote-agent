@@ -83,9 +83,9 @@ struct Site {
 }
 
 // Both enrollment and subsequent management are tied to the exact same
-// instance, owner, Agent and official plugin settings. No browser endpoint,
+// instance, owner and official plugin settings. No browser endpoint,
 // connection override or caller-supplied enrollment subject is accepted.
-async fn site(app: &App, who: &Identity, agent: &str) -> Result<Site, ApiError> {
+async fn site(app: &App, who: &Identity) -> Result<Site, ApiError> {
     let internal = endpoint("LOOM_OI_LOCAL_URL")?;
     let identity = setting("LOOM_OI_LOCAL_INSTANCE_ID")?;
     let bound = connections(app, who)
@@ -100,7 +100,7 @@ async fn site(app: &App, who: &Identity, agent: &str) -> Result<Site, ApiError> 
         .ok_or_else(|| unavailable("请先接入部署时指定的 OIS 并启用连接。"))?;
     let subject = app
         .catalog
-        .device_recipient(&who.owner, agent, &bound.key)
+        .device_recipient(&who.owner, &bound.key)
         .map_err(catalog_err)?;
     Ok(Site {
         internal,
@@ -114,7 +114,6 @@ pub(crate) async fn handle(
     app: &App,
     who: &Identity,
     method: &str,
-    agent: &str,
     rest: &[&str],
     body: &Value,
 ) -> ApiResult {
@@ -123,12 +122,12 @@ pub(crate) async fn handle(
         identity,
         connection,
         subject,
-    } = site(app, who, agent).await?;
+    } = site(app, who).await?;
     match (method, rest) {
         ("GET", [host]) => {
             if let Some(workspace) = app
                 .catalog
-                .joined_workspace(&who.owner, agent, &connection, host, &subject)
+                .joined_workspace(&who.owner, &connection, host, &subject)
                 .map_err(catalog_err)?
             {
                 return Ok(json!({"state":"ready","workspace":workspace}));

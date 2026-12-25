@@ -402,15 +402,34 @@ async function test(p) {
 
 async function testDeviceInvitation(p, capture) {
   const original = structuredClone(session), previous = structuredClone(agent);
-  const target = {id:'assistant', owner:'qa', name:'随行助手', default_selection:[]};
+  const files = {...app('qa','docs'), whole:false, actions:[{id:'read',name:'read_file'}]};
+  const inherited = [files, app('qa','search')];
+  const defaults = [{ref:files.ref, actions:['read']}];
+  const target = {id:'assistant', owner:'qa', name:'随行助手', revision:1, default_selection:defaults};
+  const foreign = {id:'foreign',owner:'someone-else',name:'其他账号'};
+  const patches = [];
   const host = 'host-0123456789abcdef0123456789ab6965';
   const remote = {...ref('project-win'), host, name:'云端开发', alias:'deskone', kind:'workspace', ref:'project-win', target:'win/deskone', actions:[{id:'read',name:'read_file'}], ready:true, whole:true};
   const command = 'Write-Output "test only"';
-  const path = '**/api/agents/assistant/device-invitations';
-  let mode = 'offline', ready = false, polls = 0;
-  await p.route('**/api/agents', r => r.fulfill({json:[agent, target]}));
-  await p.route('**/api/agents/assistant', r => r.fulfill({json:target}));
-  await p.route('**/api/agents/assistant/capabilities', r => r.fulfill({json:ready ? [remote] : []}));
+  const path = '**/api/oi/device-invitations';
+  let mode = 'active', ready = true, polls = 0, agents = [];
+  await p.route('**/api/agents', r => r.fulfill({json:agents}));
+  await p.route('**/api/agents/assistant', r => {
+    if (r.request().method() === 'PATCH') {
+      const body = r.request().postDataJSON();
+      patches.push(body);
+      if (patches.length === 1) target.revision++; // Another operator edited this Agent.
+      if (body.expected_revision !== target.revision)
+        return r.fulfill({status:409,json:{error:'revision mismatch'}});
+      target.allowed_selection = body.allowed_selection;
+      target.revision++;
+    }
+    return r.fulfill({json:target});
+  });
+  await p.route('**/api/agents/assistant/capabilities', r => {
+    const grant = target.allowed_selection?.find(item => item.ref === remote.ref);
+    return r.fulfill({json:grant ? [...inherited, {...remote,whole:!grant.actions}] : inherited});
+  });
   await p.route('**/api/workspace-managers', r => {
     const managers = [{...manager, projects:catalog()}];
     if (ready) managers.push({instance:'office',host,ready:false,instance_ref:null,actions:[],projects:[remote]});
@@ -425,9 +444,19 @@ async function testDeviceInvitation(p, capture) {
   });
   await p.route(path + '/' + host, r => {
     assert.equal(r.request().method(),'GET');
-    if (++polls === 1) return r.fulfill({status:503, json:{}});
+    if (!ready && ++polls === 1) return r.fulfill({status:503, json:{}});
     return r.fulfill({json:ready ? {state:'ready',workspace:remote} : {state:'waiting'}});
   });
+  const add = p.locator('#device-add'), targetSelect = p.locator('#device-agent');
+  await p.reload();
+  await add.click();
+  await p.locator('#device-status[data-state=ready]').waitFor();
+  await p.locator('.device-join').getByRole('button',{name:'创建 Agent'}).waitFor();
+  assert.equal(await targetSelect.count(),0);
+  assert.deepEqual(patches,[]);
+  agents = [agent, target, foreign];
+  mode = 'offline';
+  ready = false;
   await p.reload();
   await p.evaluate(() => Object.defineProperty(navigator, 'clipboard', {value:{
     writeText(value) { window.copied = value; },
@@ -435,8 +464,8 @@ async function testDeviceInvitation(p, capture) {
   await p.goto(base + '/webui/#agent=desktop&session=' + original.id);
   await p.locator('#prompt:enabled').waitFor();
   await p.goto(base + '/webui/#view=workspaces');
-  const add = p.locator('#device-add'), targetSelect = p.locator('#device-agent');
-  await targetSelect.selectOption(target.id);
+  await add.waitFor();
+  assert.equal(await targetSelect.count(),0);
   await add.click();
   await p.locator('#device-status[data-state=error]').filter({hasText:'未配置设备接入服务'}).waitFor();
   mode = 'expired';
@@ -447,10 +476,10 @@ async function testDeviceInvitation(p, capture) {
   await add.click();
   await p.locator('#device-status[data-state=retrying]').waitFor();
   await p.locator('#device-status[data-state=waiting]').waitFor();
-  assert.ok(await targetSelect.isDisabled());
+  assert.equal(await targetSelect.count(),0);
   await p.locator('.device-join').getByRole('button',{name:'关闭'}).click();
   assert.equal(await p.locator('#device-command').count(), 0);
-  assert.ok(await targetSelect.isEnabled());
+  assert.ok(await add.isEnabled());
   await add.click();
   await p.locator('#device-status[data-state=waiting]').waitFor();
   assert.equal(await p.locator('#device-command').getAttribute('type'), 'password');
@@ -477,10 +506,25 @@ async function testDeviceInvitation(p, capture) {
   assert.equal(await p.locator('#device-command').count(), 0);
   assert.deepEqual(session, original);
   assert.deepEqual(agent, previous);
+  assert.deepEqual(patches,[]);
+  assert.deepEqual(await targetSelect.locator('option').evaluateAll(options => options.map(o => o.value)),[agent.id,target.id]);
+  await targetSelect.selectOption(target.id);
+  await p.setViewportSize({width:320,height:800});
+  await assertFitsHorizontally(p,'#desk-panel','#desk-content','.device-join','.device-agent');
+  await p.setViewportSize({width:1280,height:800});
   await capture('device-ready');
-  await p.locator('#device-new-session').click();
-  const dialog = p.locator('#new-session-dialog'), project = dialog.locator('.cap-row > .cap-line input');
+  const start = p.locator('#device-new-session'), dialog = p.locator('#new-session-dialog');
+  await start.click();
+  await p.locator('#device-status[data-state=error]').filter({hasText:'Agent 已在别处更新'}).waitFor();
+  assert.ok(await dialog.isHidden());
+  await start.click();
+  const project = dialog.locator('.cap-row[data-ref=project-win] > .cap-line input');
   await project.waitFor();
+  const allowed_selection = [...defaults,{ref:'qa-search'},{ref:remote.ref}];
+  assert.deepEqual(patches,[{expected_revision:1,allowed_selection},{expected_revision:2,allowed_selection}]);
+  assert.deepEqual(target.default_selection,defaults);
+  assert.deepEqual(agent,previous);
+  assert.deepEqual(session,original);
   const option = dialog.locator('.cap-row').filter({hasText:'设备 · 6965'});
   assert.equal(await option.locator('strong').innerText(),'设备 · 6965 / 云端开发');
   assert.equal(await option.getAttribute('data-host'),host);
@@ -488,19 +532,31 @@ async function testDeviceInvitation(p, capture) {
   await capture('device-session');
   assert.ok(!await project.isChecked());
   await p.locator('#new-session-cancel').click();
+  await status.filter({hasText:'随行助手 已获授权'}).waitFor();
+  await targetSelect.selectOption(agent.id);
+  assert.doesNotMatch(await status.innerText(), /随行助手/);
+  await targetSelect.selectOption(target.id);
+  // A separately edited, partial grant for this project must stay partial.
+  const partial = {ref:remote.ref, actions:['read']};
+  target.allowed_selection = [...defaults, {ref:'qa-search'}, partial];
+  await start.click();
+  await project.waitFor();
+  assert.equal(patches.length,2);
+  await p.locator('#new-session-cancel').click();
   await p.locator('#desk-chat').click();
   await p.waitForURL(url => url.hash.includes(original.id));
   await p.locator('.agent-new-session[data-agent-id=assistant]').click();
   await project.waitFor();
   assert.ok(!await project.isChecked());
-  await project.check();
+  await project.click();
+  assert.ok(await project.evaluate(input => input.indeterminate));
   const created = p.waitForResponse(r => r.url().endsWith('/api/sessions') && r.request().method() === 'POST');
   await p.locator('#new-session-create').click();
   const body = (await created).request().postDataJSON();
   assert.equal(body.agent_id,target.id);
-  assert.deepEqual(body.selection,[{ref:'project-win'}]);
+  assert.deepEqual(body.selection,[...defaults,partial]);
   await p.waitForURL(url => url.hash.includes(body.id));
-  console.log('PASS device invitation errors, expiry, command, automatic discovery and explicit workspace choice');
+  console.log('PASS account device invitation without Agent, expiry, scoped grants, revision conflict and explicit workspace choice');
 }
 (async () => {
   const browser = await chromium.launch({executablePath:process.env.LOOM_BROWSER_EXECUTABLE || undefined});

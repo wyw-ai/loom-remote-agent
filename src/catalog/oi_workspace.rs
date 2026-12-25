@@ -25,6 +25,7 @@ pub(super) enum OiScope {
     Exclude,
     AllowedInstances,
     AllInstances,
+    Enrollment,
 }
 
 // Connection polling and admission choices are not transport credentials.
@@ -222,26 +223,10 @@ pub(crate) fn workspace_subject(owner: &str, actor: &str) -> String {
     )
 }
 
-// Only the trusted OIS enrollment path can attach this recipient to an
-// aggregate. Compare here, before listing, selecting or re-authorizing tools.
-pub(super) fn enrollment_subject(agent: &Value) -> String {
-    sha(&json!([
-        "workspace-device-v1",
-        workspace_subject(
-            agent["owner"].as_str().unwrap_or_default(),
-            agent["id"].as_str().unwrap_or_default()
-        )
-    ]))
-}
-
-pub(super) fn policy_allows(agent: &Value, tool: &Value) -> bool {
-    let managed = &tool["binding"]["managed"];
-    if let Some(subject) = managed.get("enrollment_subject")
-        && subject != &enrollment_subject(agent)
-    {
-        return false;
-    }
-    true
+// Enrollment identifies the account. The caller of workspace actions still
+// carries its own Agent and Session identity, including per-subject directories.
+pub(super) fn enrollment_subject(owner: &str) -> String {
+    sha(&json!(["workspace-device-owner-v2", owner]))
 }
 
 pub(super) enum ManagedAccess {
@@ -886,13 +871,14 @@ impl Catalog {
     pub(crate) fn joined_workspace(
         &self,
         owner: &str,
-        agent_id: &str,
         connection: &str,
         host: &str,
         subject: &str,
     ) -> R<Option<Value>> {
-        let agent = self.get_agent(owner, false, agent_id)?;
-        let mut members = self.capability_members(&agent, OiScope::AllowedInstances)?;
+        // Only the admin invitation endpoint asks for this owner-only view.
+        // A ready device has not yet been assigned to any Agent or Session.
+        let account = json!({"owner":owner});
+        let mut members = self.capability_members(&account, OiScope::Enrollment)?;
         members.retain(|tool| {
             let managed = &tool["binding"]["managed"];
             tool["source"] == "oi"
@@ -900,7 +886,7 @@ impl Catalog {
                 && managed["host"] == host
                 && managed["enrollment_subject"] == subject
         });
-        let rows = Self::rows_from_members(&agent, false, &members)?;
+        let rows = Self::rows_from_members(&account, true, &members)?;
         Ok(array(&rows)
             .find(|row| row["kind"] == "workspace")
             .cloned()
@@ -1155,7 +1141,7 @@ mod tests {
     #[test]
     fn device_app_contract_is_bound_to_one_host_and_cannot_claim_management() {
         let mut service = json!({"channel":"pc","host_id":"pc","revision":"r","metadata":{
-            "device_app":true,"enrollment_subject":enrollment_subject(&json!({"id":"a","owner":"u"})),
+            "device_app":true,"enrollment_subject":enrollment_subject("u"),
             "package":"editor","instance":"docs","publisher":"lab"}});
         let mut b = json!({"member":"open","source":{"channel":"pc","app":"docs","action":"open"}});
         assert_eq!(instance_kind(&service), "device-app");
@@ -1175,16 +1161,13 @@ mod tests {
     }
 
     #[test]
-    fn invitation_scope_survives_explicit_grants() {
-        let a = json!({"owner":"user","id":"a"});
-        let t = json!({"instance":"demo","binding":{"managed":{"workspace_ref":"w",
-            "enrollment_subject":enrollment_subject(&a)}}});
-        assert!(policy_allows(&a, &t));
-        assert!(!policy_allows(&json!({"owner":"another","id":"a"}), &t));
-        assert!(!policy_allows(
-            &json!({"owner":"user","id":"b","allowed_selection":[{"ref":"demo"}]}),
-            &t
-        ));
+    fn account_enrollment_and_workspace_callers_are_distinct() {
+        assert_ne!(enrollment_subject("user"), enrollment_subject("another"));
+        assert_ne!(
+            workspace_subject("user", "a"),
+            workspace_subject("user", "b")
+        );
+        assert_ne!(enrollment_subject("user"), workspace_subject("user", "a"));
     }
 
     #[test]

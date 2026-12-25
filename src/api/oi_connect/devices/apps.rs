@@ -290,17 +290,23 @@ async fn reconcile_device(
         let Ok(capabilities) = app.catalog.capabilities_for(owner, false, agent, false) else {
             if changed { continue } else { return }
         };
+        let Ok(candidates) = app.catalog.capabilities_for(owner, true, agent, true) else {
+            if changed { continue } else { return }
+        };
         let mut published = false;
+        let mut unassigned = false;
         let mut pending = false;
         let mut check = |row: &mut Value| {
             if row["device_app"] != true {
                 return;
             }
             let granted = visible_to_agent(&capabilities, connection, channel, row);
+            let available = visible_to_agent(&candidates, connection, channel, row);
             row["agent_available"] = json!(granted);
             if row["ready"] == true && row["bundle"].as_str().is_none_or(str::is_empty) {
-                published |= granted;
-                pending |= !granted;
+                published |= available;
+                pending |= !available;
+                unassigned |= available && !granted;
             }
         };
         if *action == "start_instance" {
@@ -315,7 +321,7 @@ async fn reconcile_device(
             return;
         }
         if matches!(*action, "stop_instance" | "remove_instance") {
-            pending = capabilities.as_array().is_some_and(|rows| {
+            pending = candidates.as_array().is_some_and(|rows| {
                 rows.iter().any(|s| {
                     s["kind"] == "app"
                         && s["instance"] == connection
@@ -325,7 +331,13 @@ async fn reconcile_device(
             });
         }
         if !pending {
-            out["refresh"] = json!(if published { "ready" } else { "synced" });
+            out["refresh"] = json!(if unassigned {
+                "available"
+            } else if published {
+                "ready"
+            } else {
+                "synced"
+            });
             return;
         }
     }
@@ -420,8 +432,21 @@ pub(crate) async fn handle(
     body: &Value,
 ) -> ApiResult {
     let (path, list) = route(method, rest, body)?;
-    let site = site(app, who, agent).await?;
-    let v = device_request(app, &site, &path, list, body).await?;
+    // The selected Agent is for availability and optional usage grants only.
+    let selected = app
+        .catalog
+        .get_agent(&who.owner, false, agent)
+        .map_err(catalog_err)?;
+    let site = site(app, who).await?;
+    let mut args = body.clone();
+    let grant = matches!(rest, [_, "install_app"]) && args.get("grant").is_some();
+    if grant {
+        if args["grant"] != true || agent::publication_plan(&body["plan_id"]).is_none() {
+            return Err(bad("请先预览并勾选授权范围。"));
+        }
+        args.as_object_mut().unwrap().remove("grant");
+    }
+    let v = device_request(app, &site, &path, list, &args).await?;
     if list {
         let web = endpoint("LOOM_RA_PUBLIC_URL").ok();
         let archive = distribution().ok();
@@ -441,5 +466,21 @@ pub(crate) async fn handle(
         &mut result,
     )
     .await;
+    if grant && matches!(result["refresh"].as_str(), Some("available" | "ready")) {
+        // The install is committed. A stale Agent revision must not cause a
+        // second install or silently override an intervening permissions edit.
+        let verified = agent::publication_plan(&body["plan_id"]) == result["plan_id"].as_str();
+        if verified
+            && app
+                .catalog
+                .grant_device_application(&selected, &site.connection, rest[0], &result)
+                .is_ok()
+        {
+            result["refresh"] = json!("ready");
+            result["instances"][0]["agent_available"] = json!(true);
+        } else {
+            result["refresh"] = json!("available");
+        }
+    }
     Ok(result)
 }

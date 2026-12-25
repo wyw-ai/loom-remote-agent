@@ -268,19 +268,20 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
     return async (_, refreshing, {agentId, signal}) => {
       const actor = getActor();
       const available = client.listAgents().filter(a => client.canChat(a.id));
-      if (!available.length) return [controls(node('p','desk-empty','先创建一个可接入设备的 Agent。'), link('前往 Agent','agents'))];
+      if (!available.length) return [controls(node('p','desk-empty','可以先接入设备。创建 Agent 后，即可在这里管理应用和授权。'),
+        link('设备与工作区','workspaces'),link('创建 Agent','agents'))];
       const state = choices.get(actor) || {};
       choices.set(actor,state);
-      const agent = select('Agent');
+      const agent = select('授权对象');
       for (const a of available) agent.add(new Option(a.name || a.id,a.id,false,a.id === (agentId || state.agent || client.currentAgent())));
       const host = select('目标设备');
       host.disabled = true;
       const toolbar = node('div','da-toolbar');
-      const agents = labeled('Agent',agent);
+      const agents = labeled('授权对象',agent);
       const devices = labeled('目标设备',host);
       devices.prepend(icon('device'));
-      const add = button('添加设备', () => open('workspaces',undefined,{agentId:agent.value}));
-      toolbar.append(agents,devices,controls(add,discover ? link('我的设备','devices') : link('发现应用','discover')));
+      const add = button('添加设备', () => open('workspaces'));
+      toolbar.append(devices,agents,controls(add,discover ? link('我的设备','devices') : link('发现应用','discover')));
       const status = node('div','da-note');
       status.setAttribute('role','status');
       const area = node('div','da-area');
@@ -314,7 +315,7 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
           rows = response.items;
           if (!rows.length) {
             notify('');
-            area.append(blank('还没有接入的设备','可以添加新设备，或选择已关联设备的 Agent。',link('设备与工作区','workspaces')));
+            area.append(blank('还没有接入的设备','接入设备后，可为账号下的各个 Agent 分别授权。',link('设备与工作区','workspaces')));
             return;
           }
           const selected = rows.find(d => d.channel === state.channel)
@@ -348,7 +349,8 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
         const title = labelOf(device);
         const meta = node('div','da-meta');
         const online = node('span','da-status' + (device.online ? ' ok' : ''), device.online ? '在线' : '离线');
-        meta.append(online,node('span','',device.host || device.channel));
+        const note = node('span','','设备归当前账号管理。可为每个 Agent 单独授权。');
+        meta.append(online,node('span','',device.host || device.channel),note);
         area.append(meta);
         const showGrant = (catalog = []) => {
           if (discover || !actor.admin) return;
@@ -372,7 +374,7 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
           const info = device.platform && device.arch ? device : await call('get_host');
           if (!currentView()) return;
           if (!info.platform || !info.arch) throw Error('缺少目标设备的平台信息。');
-          meta.append(node('span','',info.platform + ' / ' + info.arch));
+          note.before(node('span','',info.platform + ' / ' + info.arch));
           const [catalog, packages, instances] = await Promise.allSettled([
             releases(call,info),
             call('list_apps'),
@@ -395,7 +397,7 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
           area.append(button('重新检查', loadHosts));
         }
       }
-      agent.onchange = () => {state.channel = '';loadHosts();};
+      agent.onchange = loadHosts;
       host.onchange = () => loadDevice();
       signal.addEventListener('abort', () => {
         if (editor.open && editor.querySelector('.da-review')) editor.close();
@@ -611,13 +613,14 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
     element.classList.add('da-review');
     return field('receipt',title,{element,read:() => null},'custom');
   };
-  const targetFacts = ctx => [['Agent',ctx.agentName],['设备',ctx.title],['通道',ctx.device.channel]];
+  const targetFacts = ctx => [['设备',ctx.title],['通道',ctx.device.channel]];
   async function commit(context,action,body,message) {
     try {
       const result = await context.call(action,body);
       if (!context.currentView()) return;
       if (result.retained_packages?.length) message += '。保留 ' + result.retained_packages.join('、');
-      if (result.refresh === 'ready') message += '。' + context.agentName + ' 已获授权，工具目录已刷新。已有会话保留原选择。';
+      if (result.refresh === 'ready') message += '。「' + context.agentName + '」已获授权，已有会话保留原选择。';
+      else if (result.refresh === 'available') message += '。已发布到当前账号。「' + context.agentName + '」尚未获授权，可在外部能力设置中授权。';
       else if (result.refresh === 'pending') message += '。设备操作已完成，等待应用目录同步，请稍后刷新。';
       await context.loadDevice(message);
     } catch (error) {
@@ -659,11 +662,11 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
     grant.type = 'checkbox';
     const consent = node('label','da-run');
     consent.hidden = true;
-    consent.append(grant,node('span','','同时授权当前 Agent 使用下列操作'));
+    consent.append(grant,node('span','','同时授权「' + context.agentName + '」使用下列操作'));
     if (!pkg && row.kind === 'app') {
       const label = node('label','da-run');
       label.append(run,node('span','','安装后启动实例'));
-      details.append(label, consent, node('p','da-caption','实例启动后自动发布。授予使用权后，仍受 Agent 允许范围和会话选择限制。'));
+      details.append(label, consent, node('p','da-caption','授权后可在会话中选用。其他 Agent 需单独授权。'));
     }
     details.append(receipt);
     let generation = 0, plan;
@@ -672,6 +675,7 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
       if (!valid()) throw Error('请重新读取操作计划。');
       run.disabled = grant.disabled = true;
       const payload = pkg ? {name:key,...release} : {plan_id:plan.plan_id};
+      if (!pkg && run.checked && grant.checked) payload.grant = true;
       if (pkg && plan.requires_stop?.length) payload.restart = true;
       try {
         await commit(context,pkg ? 'upgrade_app' : 'install_app',payload,

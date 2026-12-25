@@ -102,9 +102,8 @@
 #device-status[data-state="retrying"] { color: var(--warning); }
 @media (max-width: 520px) {
   .device-join .desk-controls { width: 100%; }
-  .device-join > .oi-connection:last-child { flex-wrap: nowrap; }
   .device-agent { flex: 1 1 175px; }
-  #device-agent, #device-add { flex: auto; }
+  #device-agent, #device-add, #device-new-session { flex: auto; }
   .device-command { grid-template-columns: minmax(0, 1fr) auto; }
   #device-copy { grid-column: 1 / -1; }
 }

@@ -27,7 +27,7 @@
   font-size: var(--text-sm);
 }
 .da-field > span { flex: none; }
-.da-field:nth-child(2) { flex: 1.4 1 240px; }
+.da-toolbar .da-field:first-child { flex: 1.4 1 240px; }
 .da-field select { flex: 1; color: var(--ink); text-overflow: ellipsis; cursor: pointer; }
 .da-panel select { font-size: var(--text-sm); }
 .da-panel select:disabled { cursor: default; }

@@ -250,7 +250,7 @@ async fn handle(
     let mut out = (status, Json(response)).into_response();
     if matches!(
         parts.as_slice(),
-        ["chat"] | ["agents", _, "device-invitations" | "device-apps", ..]
+        ["chat"] | ["oi", "device-invitations", ..] | ["agents", _, "device-apps", ..]
     ) {
         out.headers_mut()
             .insert("cache-control", "no-store".parse().unwrap());
@@ -298,11 +298,11 @@ async fn route(
         }
         return oi_connect::devices::apps::handle(app, who, method, agent, rest, &body).await;
     }
-    if let ["agents", agent, "device-invitations", rest @ ..] = p {
+    if let ["oi", "device-invitations", rest @ ..] = p {
         if !who.admin {
             return Err(deny());
         }
-        return oi_connect::devices::handle(app, who, method, agent, rest, &body).await;
+        return oi_connect::devices::handle(app, who, method, rest, &body).await;
     }
     if let ["oi", rest @ ..] = p {
         if !who.admin {

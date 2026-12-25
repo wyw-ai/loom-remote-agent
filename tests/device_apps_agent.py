@@ -160,6 +160,15 @@ def exercise(model, api, wait, host, publisher, versions, endpoint, viewer):
         assert release["version"] == version
         instance, = apps()
         assert not apps("other")
+        # Same device and publication, independent grants and selections.
+        candidate, = [row for row in api("agents/other/capabilities?all=true") if row["ref"] == instance["ref"]]
+        single = {"ref": candidate["ref"], "actions":[candidate["actions"][0]["id"]]}
+        api("agents/other", {"allowed_selection":[single]}, method="PATCH")
+        peer = api("sessions", {"agent_id":"other","selection":[single]})
+        assert peer["selection"] == [single] and len(apps("other")[0]["actions"]) == 1
+        assert not api("agents/other").get("grants", {}).get("device_apps")
+        api("agents/other", {"allowed_selection":[]}, method="PATCH")
+        assert not apps("other") and apps() == [instance]
         assert instance["instance_ref"] == receipt["instance_ref"] and receipt["instance_revision"]
         selection, = api("sessions/" + sid)["selection"]
         assert selection["ref"] == instance["ref"]
