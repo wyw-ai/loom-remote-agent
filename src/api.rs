@@ -1,4 +1,4 @@
-use crate::{App, config::Identity, context, store::StoreError};
+use crate::{App, config::{Identity, Provider}, context, store::StoreError};
 use axum::{
     Json, Router,
     body::Bytes,
@@ -9,6 +9,8 @@ use axum::{
 use serde_json::{Value, json};
 use std::collections::HashMap;
 mod interpret;
+#[cfg(test)]
+mod model_routes_tests;
 pub(crate) mod oi_connect;
 mod openapi;
 mod stream;
@@ -16,6 +18,7 @@ mod webui;
 mod webui_session;
 
 type ApiResult = Result<Value, ApiError>;
+type RouteInput = Result<(Provider, Option<String>), ApiError>;
 struct ApiError(StatusCode, String);
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -86,6 +89,64 @@ fn catalog_err(s: String) -> ApiError {
         StatusCode::BAD_REQUEST
     };
     ApiError(code, s)
+}
+fn route_json(id: &str, route: &Provider, has_secret: bool) -> Value {
+    json!({
+        "id":id,
+        "base_url":route.base_url,
+        "model":route.model,
+        "images":route.images,
+        "replay_reasoning":route.replay_reasoning,
+        "api_key_env":route.api_key_env,
+        "api_key_set":has_secret,
+    })
+}
+
+fn route_input(app: &App, id: &str, body: &Value) -> RouteInput {
+    if !id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        || id.is_empty()
+        || id.len() > 64
+    {
+        return Err(bad("model route id must use 1-64 lowercase letters, digits, '-' or '_'"));
+    }
+    let existing = app.model(id)?;
+    let base_url = body["base_url"].as_str().map(str::trim).filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .or_else(|| existing.as_ref().map(|r| r.base_url.clone()))
+        .ok_or_else(|| bad("base_url is required"))?;
+    let model = body["model"].as_str().map(str::trim).filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .or_else(|| existing.as_ref().map(|r| r.model.clone()))
+        .ok_or_else(|| bad("model is required"))?;
+    let images = body["images"].as_bool().unwrap_or_else(|| existing.as_ref().is_some_and(|r| r.images));
+    let replay_reasoning = body["replay_reasoning"].as_bool()
+        .unwrap_or_else(|| existing.as_ref().is_some_and(|r| r.replay_reasoning));
+    let api_key_env = if body["api_key_env"].is_null() {
+        existing.as_ref().and_then(|r| r.api_key_env.clone())
+    } else {
+        body["api_key_env"].as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned)
+    };
+    let api_key = match body.get("api_key") {
+        Some(Value::Null) => None,
+        Some(Value::String(value)) if value.trim().is_empty() => None,
+        Some(Value::String(value)) => Some(value.trim().to_owned()),
+        Some(_) => return Err(bad("api_key must be a string or null")),
+        None => existing.as_ref().and_then(|r| r.api_key.clone()),
+    };
+    if api_key.is_some() && api_key_env.is_some() {
+        return Err(bad("choose api_key or api_key_env, not both"));
+    }
+    let mut provider = Provider {
+        base_url,
+        model,
+        api_key_env,
+        images,
+        replay_reasoning,
+        api_key,
+    };
+    provider.validate().map_err(|e| bad(e.to_string()))?;
+    let stored_key = provider.api_key.take();
+    Ok((provider, stored_key))
 }
 pub fn router(app: App) -> Router {
     Router::new()
@@ -207,6 +268,9 @@ async fn route(
 ) -> ApiResult {
     let o = who.owner.as_str();
     let db = &app.db;
+    // Another process sharing this HOME may have changed the routes since
+    // the last request; agent and Run validation read the refreshed catalog.
+    app.refresh_model_routes()?;
     if p == ["chat"] {
         if who.source {
             return Err(deny());
@@ -334,12 +398,54 @@ async fn route(
                 .unwrap_or(Value::Null))
         }
         ("GET", ["models"]) => Ok(json!(
-            app.cfg
-                .models
-                .iter()
-                .map(|(k, v)| json!({"id":k,"model":v.model,"images":v.images,"replay_reasoning":v.route().requires_reasoning()}))
-                .collect::<Vec<_>>()
+            app.model_ids()?.into_iter().filter_map(|id| {
+                app.model(&id).ok().flatten().map(|route| json!({
+                    "id":id,"model":route.model,"images":route.images,
+                    "replay_reasoning":route.route().requires_reasoning()
+                }))
+            }).collect::<Vec<_>>()
         )),
+        ("GET", ["model-routes"]) => {
+            if !who.admin {
+                return Err(deny());
+            }
+            Ok(json!(app.db.list_model_routes().map_err(StoreError::from)?
+                .into_iter()
+                .map(|(id, route, secret)| route_json(&id, &route, secret))
+                .collect::<Vec<_>>()))
+        }
+        ("POST", ["model-routes"]) => {
+            if !who.admin {
+                return Err(deny());
+            }
+            let id = body["id"].as_str().unwrap_or_default();
+            let (route, api_key) = route_input(app, id, &body)?;
+            app.db.save_model_route(id, &route, api_key.as_deref()).map_err(StoreError::from)?;
+            app.refresh_model_routes()?;
+            let saved = app.model(id)?.ok_or_else(|| bad("model route was not saved"))?;
+            Ok(route_json(id, &saved, saved.api_key.is_some()))
+        }
+        ("PATCH", ["model-routes", id]) => {
+            if !who.admin {
+                return Err(deny());
+            }
+            let (route, api_key) = route_input(app, id, &body)?;
+            app.db.save_model_route(id, &route, api_key.as_deref()).map_err(StoreError::from)?;
+            app.refresh_model_routes()?;
+            let saved = app.model(id)?.ok_or_else(|| bad("model route was not saved"))?;
+            Ok(route_json(id, &saved, saved.api_key.is_some()))
+        }
+        ("DELETE", ["model-routes", id]) => {
+            if !who.admin {
+                return Err(deny());
+            }
+            if app.cfg.default_model.as_deref() == Some(id) {
+                return Err(bad("the default model route cannot be removed"));
+            }
+            app.db.delete_model_route(id).map_err(StoreError::from)?;
+            app.refresh_model_routes()?;
+            Ok(json!({"id":id,"deleted":true}))
+        }
         ("GET", ["agent-templates"] | ["templates"]) => {
             app.catalog.templates_for(o, who.admin).map_err(catalog_err)
         }
@@ -923,12 +1029,11 @@ async fn suggestion(app: &App, who: &Identity, s: &str, body: &Value) -> ApiResu
     let Ok(_slot) = app.suggestion_slots.try_acquire() else {
         return Ok(empty);
     };
-    let Some(model) = app
-        .cfg
-        .default_model
-        .as_ref()
-        .and_then(|k| app.cfg.models.get(k))
-    else {
+    let model = match app.cfg.default_model.as_deref() {
+        Some(name) => app.model(name)?,
+        None => None,
+    };
+    let Some(model) = model else {
         return Ok(empty);
     };
     let Some(prompt) = plugin["prompt"].as_str().filter(|p| !p.trim().is_empty()) else {

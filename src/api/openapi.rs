@@ -59,6 +59,8 @@ const PUBLIC: &[(&str, &str)] = &[
     ("openapi.json", "get"),
 ];
 const ADMIN: &[(&str, &str)] = &[
+    ("model-routes", "get post"),
+    ("model-routes/{id}", "patch delete"),
     ("replies/{id}/retry", "post"),
     ("agents/{id}/device-invitations", "post"),
     ("agents/{id}/device-invitations/{host_id}", "get"),

@@ -31,7 +31,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, RwLock},
 };
 use store::{err, id, safe, sha};
 pub type R<T> = Result<T, String>;
@@ -55,7 +55,7 @@ pub(crate) use oi_workspace::selectors;
 #[derive(Clone)]
 pub struct Catalog {
     home: Arc<PathBuf>,
-    models: Arc<BTreeSet<String>>,
+    models: Arc<RwLock<BTreeSet<String>>>,
     pub(crate) chat: Option<Arc<crate::chat::Gateway>>,
     host_tools: Arc<host_tools::HostTools>,
     builtin_limits: Arc<BTreeMap<String, BTreeSet<String>>>,

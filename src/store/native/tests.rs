@@ -6,7 +6,9 @@ use crate::{
     catalog::Catalog,
     config::{Config, EventBusConfig},
     context::NoteStore,
+    ModelRoutes,
 };
+use std::sync::RwLock;
 
 fn app(home: &Path) -> App {
     let cfg = Config {
@@ -32,6 +34,7 @@ fn app(home: &Path) -> App {
         http: reqwest::Client::new(),
         ready: Default::default(),
         suggestion_slots: Arc::new(tokio::sync::Semaphore::new(1)),
+        models: Arc::new(RwLock::new(ModelRoutes::default())),
     }
 }
 

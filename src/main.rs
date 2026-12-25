@@ -12,8 +12,13 @@ mod host_projection;
 mod store;
 
 use anyhow::Result;
-use config::{Config, EventBusConfig};
-use std::{sync::Arc, time::Duration};
+use config::{Config, EventBusConfig, Provider};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, RwLock},
+    time::Duration,
+};
+use store::StoreError;
 
 // Compose uses SIGTERM. Keep the bus, lease renewals and meter client alive
 // until the current step has reached its durable boundary.
@@ -40,6 +45,71 @@ pub struct App {
     notes: Arc<context::NoteStore>,
     ready: Arc<tokio::sync::Notify>,
     suggestion_slots: Arc<tokio::sync::Semaphore>,
+    models: Arc<RwLock<ModelRoutes>>,
+}
+
+/// The routes a process loaded last from the shared state. `version` is the
+/// committed change they belong to; API and worker processes compare it with
+/// the shared version before resolving a route or reading the model catalog.
+#[derive(Default)]
+pub(crate) struct ModelRoutes {
+    version: u64,
+    routes: BTreeMap<String, Provider>,
+}
+
+const LOCK_POISONED: &str = "model route lock poisoned";
+
+impl App {
+    fn loaded_version(&self) -> Result<u64, StoreError> {
+        self.models
+            .read()
+            .map(|loaded| loaded.version)
+            .map_err(|_| StoreError::Storage(LOCK_POISONED.into()))
+    }
+
+    /// Loads route changes committed by any process sharing the HOME and
+    /// reports whether the in-memory copy changed.
+    pub(crate) fn refresh_model_routes(&self) -> Result<bool, StoreError> {
+        let committed = self.db.model_routes_version()?;
+        if self.loaded_version()? == committed {
+            return Ok(false);
+        }
+        let (version, routes) = self.db.load_model_routes()?;
+        let ids = {
+            let mut loaded = self
+                .models
+                .write()
+                .map_err(|_| StoreError::Storage(LOCK_POISONED.into()))?;
+            // A concurrent reload may already hold a newer commit.
+            if loaded.version >= version {
+                return Ok(false);
+            }
+            loaded.version = version;
+            loaded.routes = routes;
+            loaded.routes.keys().cloned().collect::<Vec<_>>()
+        };
+        self.catalog
+            .set_models(ids.into_iter())
+            .map(|_| true)
+            .map_err(StoreError::Storage)
+    }
+
+    pub(crate) fn model(&self, id: &str) -> Result<Option<Provider>, StoreError> {
+        self.refresh_model_routes()?;
+        let loaded = self
+            .models
+            .read()
+            .map_err(|_| StoreError::Storage(LOCK_POISONED.into()))?;
+        Ok(loaded.routes.get(id).cloned())
+    }
+
+    pub(crate) fn model_ids(&self) -> Result<Vec<String>, StoreError> {
+        self.refresh_model_routes()?;
+        self.models
+            .read()
+            .map(|loaded| loaded.routes.keys().cloned().collect())
+            .map_err(|_| StoreError::Storage(LOCK_POISONED.into()))
+    }
 }
 
 #[tokio::main]
@@ -49,9 +119,11 @@ async fn main() -> Result<()> {
     let state = cfg.home.join("state");
     std::fs::create_dir_all(&state)?;
     let db = store::Store::open(state.join("loom.db"))?;
+    db.import_model_routes(&cfg.models)?;
+    let (version, routes) = db.load_model_routes()?;
     let catalog = catalog::Catalog::open(&cfg.home)
         .map_err(anyhow::Error::msg)?
-        .with_models(cfg.models.keys().cloned());
+        .with_models(routes.keys().cloned());
     let app = App {
         db: db.with_catalog(catalog.clone())?,
         catalog,
@@ -63,6 +135,7 @@ async fn main() -> Result<()> {
             .build()?,
         ready: Default::default(),
         suggestion_slots: Arc::new(tokio::sync::Semaphore::new(4)),
+        models: Arc::new(RwLock::new(ModelRoutes { version, routes })),
     };
     let instance = uuid::Uuid::new_v4().simple().to_string();
     let bus: Arc<dyn bus::EventBus> = match &cfg.event_bus {
