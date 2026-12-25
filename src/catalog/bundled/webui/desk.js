@@ -534,7 +534,7 @@ window.createLoomDesk = function createLoomDesk(client) {
 
   // Chat and management share one revision, one draft and one PATCH. A slow
   // secondary panel never blocks opening the profile or editing the prompt.
-  async function configureAgent(id, {initial, signal, canOpen, onSaved} = {}) {
+  async function configureAgent(id, {initial, signal, canOpen, onSaved, fromChat} = {}) {
     const actor = identity, path = 'agents/' + eid(id);
     const agent = await client.request(path, {signal});
     if (identity !== actor || signal?.aborted || editor.open || (canOpen && !canOpen())) return;
@@ -575,6 +575,11 @@ window.createLoomDesk = function createLoomDesk(client) {
         '指令已保存，将在新运行中生效。';
       await onSaved?.(confirmation);
     });
+    if (fromChat) {
+      const footer = byId('desk-form').querySelector(':scope > .desk-controls');
+      footer.prepend(node('small','lc-impact','适用于该 Agent 的所有聊天'));
+      signal.addEventListener('abort', dismiss, {once:true,signal:controller.signal});
+    }
   }
   async function agentView(id) {
     if (!id) {
@@ -2101,7 +2106,7 @@ window.createLoomDesk = function createLoomDesk(client) {
   const deviceApps = window.createLoomDeviceApps({
     client, node, button, open, link, edit, field, controls, facts, editor, getActor: () => identity,
   });
-  const inbox = window.createLoomChat(client, node, open);
+  const inbox = window.createLoomChat(client, node, open, configureAgent);
   const views = {
     inbox: inbox.view,
     overview: overviewView,

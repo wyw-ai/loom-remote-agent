@@ -43,7 +43,7 @@ window.LoomAgentTools = async function({agent, admin, read, goToWorkspaces}) {
   }
 
   const kinds = {toolset:'工具集', tool:'工具'};
-  const sources = {builtin:'内置', plugin:'插件', home:'本地', mcp:'MCP', oi:'OI'};
+  const sources = {builtin:'内置', plugin:'插件', home:'本地', mcp:'MCP', oi:'OI', chat:'聊天插件'};
   const bindingId = (binding, kind) => typeof binding === 'string' ?
     (kind === 'tool' ? binding : undefined) : binding?.[kind];
   const initial = new Set();
@@ -110,7 +110,7 @@ window.LoomAgentTools = async function({agent, admin, read, goToWorkspaces}) {
     for (const row of rows) {
       const {kind, id, key, item} = row;
       const bound = selected.has(key);
-      if (!checking && kind === 'tool' && (automatic.has(id) || id.startsWith('self.') || id === 'context.preview')) continue;
+      if (!checking && kind === 'tool' && (automatic.has(id) || item?.source==='chat' || id.startsWith('self.') || id === 'context.preview')) continue;
       if (!row.terms.includes(query) || (filter === 'bound' && !bound)) continue;
       if (checking && (kind !== 'tool' || !live.has(id))) continue;
       if (!sections.has(kind)) {

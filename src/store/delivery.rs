@@ -364,6 +364,8 @@ pub(super) fn apply_delivery(
                 None
             };
             let session = session.as_ref().expect("session required for a Run");
+            let inherited = super::chat::sync_defaults(c, owner, session, &snapshot)?;
+            let session = inherited.as_ref().unwrap_or(session);
             // This write transaction fences concurrent Agent and catalog changes.
             // Only the exposed identities and aliases are pinned, never credentials.
             let mut selection = match catalog {

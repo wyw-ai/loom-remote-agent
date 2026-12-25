@@ -82,7 +82,12 @@ impl Store {
                 "Session revision changed; reload and retry".into(),
             ));
         }
-        let mut changed = false;
+        // Explicitly selecting the current defaults (including []) fixes the
+        // Chat Session's scope even when the values happen to match today.
+        let selecting = next.get("selection").is_some();
+        let mut changed = session["chat_route"] == true
+            && selecting
+            && session.get("_selection_version").is_none();
         for key in ["selection", "title"] {
             if session[key] != before[key] {
                 return Err(StoreError::Conflict(
@@ -100,7 +105,9 @@ impl Store {
             }
         }
         if changed {
-            session["_selection_version"] = id("selection").into();
+            if selecting || session["chat_route"] != true {
+                session["_selection_version"] = id("selection").into();
+            }
             save(c, "session", &session)?;
         }
         Ok(session)
@@ -144,9 +151,13 @@ impl Store {
                 let snapshot = catalog
                     .get_agent(owner, false, agent.as_str().ok_or(StoreError::NotFound)?)
                     .map_err(from_catalog)?;
-                let mut next = catalog
-                    .prepare_selection(&snapshot, before.as_ref(), patch)
-                    .map_err(from_catalog)?;
+                let mut next = if before.is_some() && patch.get("selection").is_none() {
+                    json!({})
+                } else {
+                    catalog
+                        .prepare_selection(&snapshot, before.as_ref(), patch)
+                        .map_err(from_catalog)?
+                };
                 if let Some(title) = patch.get("title") {
                     if !title.is_string() {
                         return Err(invalid("expected title text"));

@@ -713,8 +713,11 @@ async function selfManagement(p) {
   await capture(p, 'agent-settings-self-mobile');
   await p.setViewportSize(desktop);
   const fields = dialog.locator('#as-panel-self .agent-tools-group input[type=checkbox]');
-  assert.equal(await fields.count(),9);
-  assert.equal(await dialog.locator('#as-panel-self .agent-tools-group input:checked').count(),5);
+  const permissions = await fields.evaluateAll(items => items.map(i => [i.value, i.checked]));
+  assert.deepEqual(Object.fromEntries(permissions),{
+    'instructions.self':true, description:true, tools:true, default_selection:true, extensions:true,
+    name:false, avatar:false, model:false, inference:false, 'matter.routing':false,
+  });
   for (const box of await fields.all()) {
     if (await box.inputValue() !== 'description') await box.uncheck();
   }
@@ -775,10 +778,14 @@ async function selfManagement(p) {
   await submit(p, '填写草稿');
   const amended = await send(p, '请把先核验实际版本写到自己的指令中');
   await waitRun(amended.run_id, 'completed');
+  // Wait for the browser to leave add-input mode as well as backend completion.
+  await p.locator('#messages').getByText('完成', {exact:true}).last().waitFor();
+  await p.locator('#stop-run').waitFor({state:'hidden'});
   const changed = await read('agents/author');
   assert.deepEqual(changed.instructions, {owner:'只核对发布事项', self:'先核验实际版本'});
   assert.notEqual(changed.revision, latest.revision);
   const checked = await send(p, '核对下一轮指令');
+  assert.notEqual(checked.run_id, amended.run_id);
   await waitRun(checked.run_id, 'completed');
   await p.locator('#messages').getByText('两部分指令均已生效', {exact:true}).waitFor();
 }
@@ -1158,7 +1165,8 @@ async function sidebarCreation(p) {
   const dialog = p.locator('#new-agent-dialog');
   const portrait = preset => dialog.locator('input[type=radio][name=portrait][value="' + preset + '"]');
   assert.equal(await dialog.locator('input[type=radio][name=portrait]').count(), 8);
-  await checkAppearance(dialog, 'cat', 'anime');
+  // The monitor already has the cat portrait. Offer the next unused face.
+  await checkAppearance(dialog, 'dog', 'anime');
   for (const animal of ['cat', 'dog', 'sheep', 'lion']) {
     for (const style of ['anime', 'bean']) {
       await portrait('thread-' + animal + '-' + style).check();

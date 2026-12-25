@@ -131,7 +131,7 @@
 
 | 时机 | 保存什么 | 影响范围 |
 | --- | --- | --- |
-| 编辑 Agent | 允许范围、默认选择 | 默认必须在允许范围内。调整默认值只影响以后新建的会话。收紧范围立即阻断被移除的操作。 |
+| 编辑 Agent | 允许范围、默认选择 | 默认必须在允许范围内。默认值用于新工作会话和[自动管理的聊天](chat.md)的下一次运行。收紧范围立即阻断被移除的操作。 |
 | 创建 Session | 省略 `selection` 时复制当时默认值，显式 `[]` 为空，非空时核对每一项 | 会话没有外部能力时仍可对话并使用另获准的 RA 工具。 |
 | 修改 Session | 省略时保持原值，提交时带预期修订并替换完整选择 | 版本冲突先重读。新增项越权、不可用或身份不明时拒绝整次变更。失效旧项可移除，不自动替换。 |
 | 开始 Run | 固定本次选择、实际获授成员、资源范围及绑定修订 | 后续增授、安装和改选等到下一 Run 或[显式刷新](#refresh-tools)。撤权和失效对下一次派发立即生效。 |
@@ -183,7 +183,7 @@ One 可以从经历、当前认知和 Matter 提出待确认的问题。RA 不�
 
 ## 在当前 Run 刷新工具
 
-[`self_update`](agent-management.md#fields) 修改默认选择时，已有 Session 的选择保持原值。`remote-agent` 的 `refresh_catalog` 只更新 RA 候选目录。项目工作区不包含 RA 配置，`ra-home` 作为独立的[文件维护入口](home.md#ra-home)按需使用。
+[`self_update`](agent-management.md#fields) 修改默认选择时，已有工作会话和单独选过能力的聊天保留原选择。自动管理的聊天从下一次运行起使用新默认值。`remote-agent` 的 `refresh_catalog` 只更新 RA 候选目录。项目工作区不包含 RA 配置，`ra-home` 作为独立的[文件维护入口](home.md#ra-home)按需使用。
 
 [`refresh_context`](agent-management.md#refresh-context) 的 `tools` 范围只更新当前 Run 的可用工具目录，不申请授权、不替用户选择实例或工作区，也不提交 HOME 配置。后台自动同步只更新候选目录。
 

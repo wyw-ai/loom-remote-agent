@@ -105,6 +105,82 @@ fn oi_fixture() -> (tempfile::TempDir, Catalog) {
 }
 
 #[test]
+fn chat_uses_current_defaults_at_admission_without_rewriting_work_or_active_runs()
+-> crate::store::Result<()> {
+    let (home, c) = oi_fixture();
+    let db =
+        crate::store::Store::open(home.path().join("state/loom.db"))?.with_catalog(c.clone())?;
+    c.create_agent("qa", true, json!({"id":"worker"})).unwrap();
+    let rows = c.capabilities_for("qa", true, "worker", true).unwrap();
+    let docs = array(&rows).find(|r| r["app"] == "docs").unwrap()["ref"].clone();
+    let read = json!([{"ref":docs,"actions":["read"]}]);
+    let set = |selection: &Value| {
+        c.patch_agent(
+            "qa",
+            true,
+            "worker",
+            json!({"allowed_selection":selection,"default_selection":selection}),
+        )
+        .unwrap();
+    };
+    let binding = db.chat_binding("lab", "qa", "a:worker")?;
+    db.chat_bound(&binding, true)?;
+    let send = |key: &str| -> crate::store::Result<()> {
+        let p = db.chat_progress(&binding, "group")?;
+        let mut next = p.clone();
+        next.seen += 1;
+        let message = json!({"message_id":key,"author":"C","audience":"v1","content":"hello","source":"chat","type":"chat.message_received"});
+        assert!(db.chat_admit(&binding, "group", &p, &mut next, Some(message), None)?);
+        Ok(())
+    };
+    let work = db.create_session("qa", json!({"agent_id":"worker","selection":[]}))?;
+    send("first")?;
+    let first = db.claim("reader", 120)?.unwrap();
+    let sid = first.run["session_id"].as_str().unwrap();
+    assert_eq!(first.run["selection"], json!([]));
+    send("pending")?;
+    set(&read);
+    db.finish(&first, "completed", json!({}))?;
+    db.deliver_waiting_matters(None)?;
+    let second = db.claim("reader", 120)?.unwrap();
+    assert_eq!(second.run["session_id"], sid);
+    assert_eq!(second.run["selection"], read);
+    assert_eq!(db.get("qa", "session", sid)?["selection"], read);
+    let pins = &second.run["oi_bindings"];
+    assert_eq!(pins.as_array().unwrap().len(), 1);
+    assert_eq!(pins[0]["id"], "office.docs.read");
+    assert_eq!(
+        db.get("qa", "run", first.run["id"].as_str().unwrap())?["selection"],
+        json!([])
+    );
+    let start_work = db.post_event("qa", json!({"type":"message","text":"work"}), None)?;
+    let d = db.deliver(
+        "qa",
+        start_work["id"].as_str().unwrap(),
+        json!({"action":"start_run","target":{"session_id":work["id"]}}),
+        None,
+    )?;
+    let ordinary = db.claim("reader", 120)?.unwrap();
+    assert_eq!(ordinary.run["id"], d["run_id"]);
+    assert_eq!(ordinary.run["selection"], json!([]));
+    db.finish(&ordinary, "completed", json!({}))?;
+    set(&json!([]));
+    let (live, _) = c.run_tools("qa", false, "worker", &second.run).unwrap();
+    assert!(!array(&live).any(|t| t["source"] == "oi"));
+    db.finish(&second, "completed", json!({}))?;
+    send("third")?;
+    let third = db.claim("reader", 120)?.unwrap();
+    assert_eq!(third.run["session_id"], sid);
+    assert_eq!(third.run["selection"], json!([]));
+    assert_eq!(third.run["oi_bindings"], json!([]));
+    assert_eq!(
+        &db.get("qa", "run", second.run["id"].as_str().unwrap())?["oi_bindings"],
+        pins
+    );
+    Ok(())
+}
+
+#[test]
 fn agent_and_session_choose_members_without_ambient_access() {
     let (_home, c) = oi_fixture();
     let agent = c.create_agent("qa", true, json!({"id":"worker"})).unwrap();
