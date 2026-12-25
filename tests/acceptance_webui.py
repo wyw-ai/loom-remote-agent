@@ -184,7 +184,7 @@ class WebUi(unittest.TestCase):
                 "/webui/agent-settings.css": "text/css",
                 "/webui/desk.js": "text/javascript",
                 "/webui/shell.js": "text/javascript",
-                "/webui/chat-agent.js": "text/javascript",
+                "/webui/chat.js": "text/javascript",
                 "/webui/usage.js": "text/javascript",
                 "/webui/richtext.js": "text/javascript",
                 "/webui/chat-flow.css": "text/css",
