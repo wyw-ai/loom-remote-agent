@@ -927,11 +927,25 @@ async fn route(
             let allow = body["allow"]
                 .as_bool()
                 .ok_or_else(|| bad("allow must be boolean"))?;
+            let reason = body.get("reason")
+                .map(|v| v.as_str().ok_or_else(|| bad("reason must be a string")))
+                .transpose()?
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(text) = reason {
+                if allow {
+                    return Err(bad("reason is for denials only"));
+                }
+                if text.chars().count() > 240 || text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
+                    return Err(bad("reason must be one line of at most 240 characters"));
+                }
+            }
             let v = db.decide_approval(
                 o,
                 cid,
                 o,
                 allow,
+                reason,
                 &body["arguments"],
                 key.ok_or_else(|| bad("approval requires Idempotency-Key"))?,
             )?;

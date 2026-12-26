@@ -49,8 +49,10 @@ jobs:
 
   deliver:
     needs: build
+    # A push tagged [artifacts-only] publishes to GitHub without delivering to a live installation.
     if: >-
       vars.LOOM_SERVER_DELIVERY == 'true' &&
+      (github.event_name != 'push' || !contains(github.event.head_commit.message, '[artifacts-only]')) &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04

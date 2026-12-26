@@ -12,15 +12,20 @@ pub(super) const NAMES: [&str; 3] = [
 pub(super) struct Policy {
     personal_workspace: Option<String>,
     discover: Vec<Value>,
+    discover_connections: BTreeSet<String>,
+    require_approval: bool,
 }
 
 pub(super) fn policies() -> R<BTreeMap<String, Policy>> {
     let Some(raw) = std::env::var_os("LOOM_AGENT_DEFAULTS_JSON") else {
         return Ok(BTreeMap::new());
     };
+    parse_policies(raw.to_str().ok_or("invalid Agent defaults encoding")?)
+}
+
+fn parse_policies(raw: &str) -> R<BTreeMap<String, Policy>> {
     let owners: BTreeMap<String, Policy> =
-        serde_json::from_str(raw.to_str().ok_or("invalid Agent defaults encoding")?)
-            .map_err(|_| "invalid LOOM_AGENT_DEFAULTS_JSON")?;
+        serde_json::from_str(raw).map_err(|_| "invalid LOOM_AGENT_DEFAULTS_JSON")?;
     for (owner, policy) in &owners {
         if owner.trim().is_empty()
             || policy
@@ -31,6 +36,12 @@ pub(super) fn policies() -> R<BTreeMap<String, Policy>> {
             return Err("invalid: empty Agent defaults key".into());
         }
         oi_workspace::validate_choices(&json!(policy.discover))?;
+        for connection in &policy.discover_connections {
+            id(connection)?;
+            if !policy.require_approval {
+                return Err("invalid: discover_connections requires require_approval=true".into());
+            }
+        }
     }
     Ok(owners)
 }
@@ -40,8 +51,11 @@ pub(super) fn descriptor(name: &str) -> Value {
         "properties":{"ref":{"type":"string","minLength":1},"actions":{"type":"array","uniqueItems":true,"minItems":1,"maxItems":16,"items":{"type":"string","minLength":1}}}});
     let description = match name {
         "discover_capabilities" => {
-            schema = json!({"type":"object","additionalProperties":false,"properties":{"query":{"type":"string","maxLength":160}}});
-            "Find hosts, apps and workspaces by name or action when a task needs another device. active = usable now, available = select_capabilities, requestable = request_access. Never infer a missing device from currently loaded tools."
+            schema = json!({"type":"object","additionalProperties":false,"properties":{
+                "query":{"type":"string","maxLength":160},
+                "connection":{"type":"string","minLength":1,"maxLength":160,"description":"Exact connection ID from discovery."},
+                "host":{"type":"string","minLength":1,"maxLength":160,"description":"Copy the exact host ID from the host field. Never use host_name or a display label. Omit when the ID is unknown."}}});
+            "Discover visible capabilities, actions, targets and approval boundaries. Search by app or action, optionally limited to one connection and host. active = selected, available = select_capabilities, requestable = request_access. A search miss does not mean the target has no other capabilities."
         }
         "select_capabilities" => {
             "Activate already allowed actions for this Run only. Copy ref and action IDs from discover_capabilities. Call alone. Next turn can use the returned target."
@@ -53,7 +67,7 @@ pub(super) fn descriptor(name: &str) -> Value {
             "Request the minimum missing actions for this Run. Use the discovered ref and action IDs. Explain the intended operation and destination to the user. Call alone, wait for approval. After approval use the returned target. Respect denial."
         }
     };
-    json!({"id":name,"description":description,"input_schema":schema,"direct":true,"source":"builtin","requires_approval":false,"revision":"1"})
+    json!({"id":name,"description":description,"input_schema":schema,"direct":true,"source":"builtin","requires_approval":false,"revision":if name == "discover_capabilities" { "4" } else { "1" }})
 }
 
 fn contains(choices: &Value, key: &Value, id: &Value) -> bool {
@@ -86,23 +100,101 @@ fn standard(a: &Value) -> bool {
         && array(&a["tools"]).any(|t| t["toolset"] == "loom.daily")
 }
 
+fn ordinary_app(binding: &Value) -> bool {
+    binding["transport"] == "http"
+        && binding["app_instance"].is_string()
+        && binding["instance_peer"].is_null()
+        && binding["manager"] != true
+        && binding["host_manager"] != true
+        && ["managed", "workspace", "execution", "device_app"]
+            .iter()
+            .all(|field| binding[*field].is_null())
+        && [&binding["source"]["app"], &binding["package"]]
+            .into_iter()
+            .all(|v| {
+                !matches!(
+                    v.as_str(),
+                    Some("oic" | "workspace" | "code-mode" | "ra-home" | "remote-agent")
+                )
+            })
+}
+
 struct Inventory {
     rows: Vec<Value>,
     // Server-only identity. Descriptions, credentials and tool bindings are never returned.
     identities: BTreeMap<(String, String), Value>,
 }
 
+// Match IDs only. A display name may explain a miss but can never select a
+// target. Restrict by connection before looking up hints, and de-duplicate
+// multiple applications published by the same host.
+fn filter_target(rows: &mut Vec<Value>, args: &Value) -> Option<Value> {
+    if let Some(conn) = args.get("connection") {
+        rows.retain(|r| r["connection"] == *conn);
+    }
+    if let Some(host) = args.get("host") {
+        if !rows.iter().any(|r| r["host"] == *host) {
+            let labels: BTreeSet<_> = rows
+                .iter()
+                .filter(|r| r["host_name"] == *host)
+                .filter_map(|r| Some((r["connection"].as_str()?, r["host"].as_str()?)))
+                .collect();
+            if labels.len() == 1 {
+                let (conn, id) = labels.first().unwrap();
+                return Some(
+                    json!({"items":[],"status":"no_visible_target","reason":"host_display_name",
+                    "retry_with":{"connection":conn,"host":id},
+                    "next":"That is a display name. Retry discovery with the exact connection and host IDs in retry_with. No target was selected."}),
+                );
+            }
+            if labels.len() > 1 {
+                return Some(
+                    json!({"items":[],"status":"no_visible_target","reason":"ambiguous_host_display_name",
+                    "next":"Several visible targets share that display name. Distinguish their connection and host IDs before retrying. Do not guess."}),
+                );
+            }
+        }
+        rows.retain(|r| r["host"] == *host);
+    }
+    if rows.is_empty() && (args.get("connection").is_some() || args.get("host").is_some()) {
+        return Some(json!({"items":[],"status":"no_visible_target",
+            "next":"No actions visible at that target. Verify the exact connection, host and authorization. Do not substitute another target."}));
+    }
+    None
+}
+
+// Summarize only the visibility-filtered inventory. A search miss must
+// never enumerate administrative candidates or imply a new grant.
+fn visible_scopes(rows: &[Value]) -> Value {
+    let items = rows.iter().take(24).map(|row| {
+        let actions = array(&row["actions"]).take(16).map(|a|
+            json!({"id":a["id"],"status":a["status"],"requires_approval":a["requires_approval"]==true})
+        ).collect::<Vec<_>>();
+        json!({"connection":row["connection"],"host":row["host"],"target":row["target"],
+            "app":row["app"],"ref":row["ref"],"actions":actions,
+            "truncated":array(&row["actions"]).count()>16})
+    }).collect::<Vec<_>>();
+    json!({"items":items,"truncated":rows.len()>24})
+}
+
 impl Catalog {
+    // Operator policy is external to the Agent. It can only add a review
+    // requirement, including on restored Runs and delegated child calls.
+    pub(crate) fn review_oi(&self, owner: &str) -> bool {
+        self.first_use
+            .get(owner)
+            .is_some_and(|p| p.require_approval)
+    }
+
     pub(super) fn access_enabled(&self, a: &Value) -> bool {
         standard(a)
             && (self
                 .first_use
                 .contains_key(a["owner"].as_str().unwrap_or(""))
-                || (self.workspace_enabled()
-                    && self.all("plugin").is_ok_and(|v| {
-                        v.iter()
-                            .any(|p| p["enabled"] == true && p["package"] == "internal-tools")
-                    })))
+                || self.all("plugin").is_ok_and(|v| {
+                    v.iter()
+                        .any(|p| p["enabled"] == true && p["package"] == "internal-tools")
+                }))
     }
 
     pub(super) fn apply_first_use(&self, a: &mut Value) -> R<()> {
@@ -175,6 +267,7 @@ impl Catalog {
         let members = self.capability_members(&a, OiScope::AllInstances)?;
         let mut identities = BTreeMap::new();
         let mut visible = Vec::new();
+        let mut authenticated = BTreeMap::new();
         for t in members.iter().filter(|t| t["source"] == "oi") {
             let b = &t["binding"];
             let key = &t["capability_ref"];
@@ -191,11 +284,27 @@ impl Catalog {
                 || b["managed"].get("enrollment_subject").is_some()
                 || b["device_app"]["subject"].is_string();
             let listed = array(&policy).any(|p| p["ref"] == *key);
-            if !contains(&available, key, member)
-                && !contains(&policy, key, member)
-                && (!enrolled || listed)
-            {
-                continue;
+            if !contains(&available, key, member) && !contains(&policy, key, member) {
+                // An explicit per-ref rule always wins over broad discovery.
+                // Never inherit another connection or another delivery scope.
+                if listed {
+                    continue;
+                }
+                if !enrolled {
+                    let conn = string(t, "instance")?;
+                    if !self.first_use.get(owner).is_some_and(|p| {
+                        p.require_approval && p.discover_connections.contains(conn)
+                    }) || !ordinary_app(b)
+                    {
+                        continue;
+                    }
+                    let paired = authenticated
+                        .entry(conn)
+                        .or_insert_with(|| self.paired_discovery(t).unwrap_or(false));
+                    if !*paired {
+                        continue;
+                    }
+                }
             }
             let identity = json!([
                 t["id"],
@@ -215,7 +324,7 @@ impl Catalog {
         }
         let mut rows = Vec::new();
         for row in array(&Self::rows_from_members(&a, true, &visible)?) {
-            let mut item = json!({"ref":row["ref"],"kind":row["kind"],"name":row["name"],"host":row["host"],"host_name":row["host_name"],
+            let mut item = json!({"ref":row["ref"],"connection":row["instance"],"kind":row["kind"],"name":row["name"],"host":row["host"],"host_name":row["host_name"],
                 "os":row["host_os"],"target":row["target"],"app":row["app"],"personal":private_workspace(row)});
             let mut actions = vec![];
             for act in array(&row["actions"]) {
@@ -246,17 +355,44 @@ impl Catalog {
         Ok(Inventory { rows, identities })
     }
 
-    pub(crate) fn discover_capabilities(&self, run: &Value, query: &str) -> R<Value> {
-        let query = query.trim().to_lowercase();
-        let rows: Vec<_> = self
-            .inventory(run)?
+    pub(crate) fn visible_on_host(&self, run: &Value, connection: &str, host: &str) -> R<Value> {
+        let mut inventory = self.inventory(run)?;
+        inventory
             .rows
-            .into_iter()
+            .retain(|r| r["connection"] == connection && r["host"] == host);
+        Ok(visible_scopes(&inventory.rows))
+    }
+
+    pub(crate) fn discover_capabilities(&self, run: &Value, args: &Value) -> R<Value> {
+        let query = args["query"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        let mut inventory = self.inventory(run)?;
+        if let Some(miss) = filter_target(&mut inventory.rows, args) {
+            return Ok(miss);
+        }
+        if inventory.rows.is_empty() {
+            return Ok(json!({
+                "items":[],
+                "status":"no_visible_capabilities",
+                "next":"No external action is visible to this Agent. Ask the administrator to verify OIS pairing, publication and usage grants, then refresh the directory. This does not mean no apps are installed. Never ask for a token in chat."
+            }));
+        }
+        let rows: Vec<_> = inventory
+            .rows
+            .iter()
             .filter(|r| {
                 let text = r.to_string().to_lowercase();
                 query.split_whitespace().all(|term| text.contains(term))
             })
             .collect();
+        if rows.is_empty() {
+            return Ok(json!({"items":[],"status":"no_matching_capability",
+                "visible":visible_scopes(&inventory.rows),
+                "next":"No exact match. Review the existing capabilities for the intended target. Use discover_capabilities with its app name for the exact actions. Only active actions can run. Available actions need select_capabilities and requestable actions need request_access. Respect per-call approvals and target boundaries."}));
+        }
         Ok(json!({"items":rows}))
     }
 
@@ -293,7 +429,7 @@ impl Catalog {
             let count = hosts.len();
             let labels = hosts.into_iter().take(12).collect::<Vec<_>>();
             tool["description"] = json!(format!(
-                "{} Discoverable hosts ({count}, labels/OS only, not grants): {}",
+                "{} Discoverable hosts ({count}, display labels/OS only, not host IDs or grants): {}",
                 string(tool, "description").unwrap_or(""),
                 json!(labels)
             ));
@@ -332,7 +468,13 @@ impl Catalog {
         sha(&self
             .first_use
             .get(owner)
-            .map(|p| json!(p.discover))
+            .map(|p| {
+                if p.discover_connections.is_empty() {
+                    json!(p.discover)
+                } else {
+                    json!([p.discover, p.discover_connections, p.require_approval])
+                }
+            })
             .unwrap_or(Value::Null))
     }
 
@@ -504,5 +646,85 @@ impl Catalog {
         }
         receipt["status"] = json!("active");
         Ok((review, selection, receipt))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovery_is_opt_in_per_connection_and_requires_review() {
+        let plain = parse_policies(r#"{"qa":{}}"#).unwrap();
+        assert!(plain["qa"].discover_connections.is_empty());
+        assert!(!plain["qa"].require_approval);
+        for bad in [
+            json!({"discover_connections":["office"]}),
+            json!({"discover_connections":["office"],"require_approval":false}),
+            json!({"discover_connections":["*"],"require_approval":true}),
+            json!({"discover_connections":[""],"require_approval":true}),
+            json!({"discover_connections":["a","b/c"],"require_approval":true}),
+        ] {
+            assert!(parse_policies(&json!({"qa":bad}).to_string()).is_err());
+        }
+        let valid =
+            parse_policies(r#"{"qa":{"discover_connections":["office"],"require_approval":true}}"#)
+                .unwrap();
+        assert!(valid["qa"].discover_connections.contains("office"));
+    }
+
+    #[test]
+    fn host_label_only_yields_a_hint_inside_the_exact_connection() {
+        let rows = vec![
+            json!({"connection":"first","host":"ops","host_name":"Office","app":"one"}),
+            json!({"connection":"first","host":"ops","host_name":"Office","app":"two"}),
+            json!({"connection":"second","host":"other","host_name":"Office"}),
+        ];
+        let miss = |args| filter_target(&mut rows.clone(), &args).unwrap();
+        let unique = miss(json!({"host":"Office","connection":"first"}));
+        assert_eq!(unique["status"], "no_visible_target");
+        assert_eq!(unique["items"], json!([]));
+        assert_eq!(
+            unique["retry_with"],
+            json!({"host":"ops","connection":"first"})
+        );
+        assert!(!unique.to_string().contains("other"));
+        let many = miss(json!({"host":"Office"}));
+        assert_eq!(many["reason"], "ambiguous_host_display_name");
+        assert!(many.get("retry_with").is_none());
+        for args in [
+            json!({"host":"Office","connection":"third"}),
+            json!({"host":"office","connection":"first"}),
+            json!({"host":"Off"}),
+        ] {
+            assert!(miss(args).get("reason").is_none());
+        }
+        let mut exact = rows;
+        exact.push(json!({"connection":"third","host":"Office","host_name":"other"}));
+        assert!(filter_target(&mut exact, &json!({"host":"Office"})).is_none());
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact[0]["connection"], "third");
+    }
+
+    #[test]
+    fn ordinary_discovery_excludes_managers_workspaces_and_scoped_peers() {
+        let ordinary = json!({"transport":"http","app_instance":"docs","source":{"app":"docs"}});
+        assert!(ordinary_app(&ordinary));
+        for change in [
+            json!({"workspace":{}}),
+            json!({"managed":{}}),
+            json!({"host_manager":true}),
+            json!({"manager":true}),
+            json!({"instance_peer":"another"}),
+            json!({"execution":{}}),
+            json!({"source":{"app":"oic"}}),
+            json!({"package":"code-mode"}),
+            json!({"package":"workspace"}),
+            json!({"device_app":{}}),
+        ] {
+            let mut candidate = ordinary.clone();
+            merge(&mut candidate, &change);
+            assert!(!ordinary_app(&candidate));
+        }
     }
 }

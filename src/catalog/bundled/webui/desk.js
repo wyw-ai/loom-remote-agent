@@ -1705,15 +1705,18 @@ window.createLoomDesk = function createLoomDesk(client) {
         field('actions', '发布的操作', [proposed, review.tool_names?.join('、')].filter(Boolean).join('\n') || '仅安装包', 'textarea', {disabled:true, hint:impact}),
       );
       fields.push(field('arguments', '本次调用参数', c.arguments || {}, 'json', {disabled:true}));
+      if (!allow) fields.push(field('reason', '给 Agent 的拒绝理由（可选）', '', 'text', {
+        maxLength:240, hint:'理由会随工具结果返回并保存在审批记录中。请勿填写凭据。',
+      }));
       edit(
         access ? (allow ? '确认授权' : '拒绝授权') :
           review ? (allow ? '确认安装与授权' : '拒绝安装') : (allow ? '批准工具调用' : '拒绝工具调用'),
         fields,
-        async () => {
+        async ({reason}) => {
           await call(
             'tool-calls/' + eid(id) + '/approval',
             'POST',
-            { allow, arguments: c.arguments },
+            { allow, arguments: c.arguments, ...(!allow && reason?.trim() ? {reason:reason.trim()} : {}) },
             'approval-' + op,
           );
           await open('toolcall', id, { replace: true });
@@ -1746,6 +1749,7 @@ window.createLoomDesk = function createLoomDesk(client) {
         ['发起会话', review?.session_id],
         ['接入结果', c.install_access?.state === 'selected' ? '已选入发起会话' : c.install_access?.reason],
         ['审批人', access || review?.needs_admin ? '管理员' : undefined],
+        ['拒绝理由', c.approval_decision?.reason],
         ['作业', c.job_id],
       ]),
       controls(

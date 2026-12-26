@@ -110,7 +110,7 @@ fn pending_requests_are_bound_to_the_owning_run_and_chat_receipt() -> Result<()>
         assert_eq!(row["agent_id"], "reader");
         assert_eq!(row["arguments"], call["arguments"]);
         assert!(row.get("directory").is_none());
-        db.decide_approval("u", field(row, "id")?, "u", false, &row["arguments"], scope)?;
+        db.decide_approval("u", field(row, "id")?, "u", false, None, &row["arguments"], scope)?;
         assert_eq!(db.access_requests("u", None, Some(scope))?, json!([]));
     }
     db.finish(&work, "completed", json!({}))?;

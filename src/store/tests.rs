@@ -561,7 +561,7 @@ fn approval_arriving_before_wait_is_not_lost() {
         .unwrap();
     let cid = call["id"].as_str().unwrap();
     store
-        .decide_approval("u", cid, "approver", true, &args, "once")
+        .decide_approval("u", cid, "approver", true, None, &args, "once")
         .unwrap();
     let saved = store
         .finish(&work, "waiting", json!({"waiting_for":[cid]}))

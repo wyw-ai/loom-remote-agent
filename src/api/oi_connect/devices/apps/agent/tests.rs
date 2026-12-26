@@ -13,11 +13,14 @@ fn signed_plan() -> Value {
 fn agent_requests_are_limited_to_the_enrolled_registry_and_signed_install() {
     let preview = json!({"source":"app/lab/editor", "version":"1.0.0", "sha256":"a".repeat(64),
         "instance":{"name":"notes"}});
+    let mut bundle = preview.clone();
+    bundle["source"] = json!("bundle/lab/pack");
     let install = json!({"plan_id":signed_plan()});
     let search = json!({"keyword":"", "limit":100, "cursor":"next"});
     for (action, args) in [
         ("search_packages", &search),
         ("plan_install", &preview),
+        ("plan_install", &bundle),
         ("install_app", &install),
     ] {
         assert!(agent_route("desk", action, args).is_ok());
@@ -43,7 +46,7 @@ fn agent_requests_are_limited_to_the_enrolled_registry_and_signed_install() {
         "app/lab/..",
         "app/lab/x/y",
         "app/lab/c:\\tmp",
-        "bundle/lab/x",
+        "bundle/lab/x/extra",
         "https://other.test/x",
     ] {
         let mut bad = preview.clone();

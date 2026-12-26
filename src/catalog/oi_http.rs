@@ -276,6 +276,52 @@ pub(crate) fn receipt(status: StatusCode, mut data: Value) -> R<Value> {
 }
 
 impl Catalog {
+    /// A public (unauthenticated) OIS directory cannot opt into Run access.
+    /// Do not query the network or expose the connection's token.
+    pub(super) fn paired_discovery(&self, tool: &Value) -> R<bool> {
+        let settings = self.oi_settings(tool)?;
+        let id = string(&settings, "ois_instance_id")?;
+        let base = origin(string(&settings, "base_url")?).map_err(err)?;
+        let authority = base.origin().ascii_serialization();
+        Ok(secure_token_transport(&base)
+            && (crate::store::native::static_token(id, &authority)?.is_some()
+                || paired_token(&self.home, &authority, id)
+                    .map_err(err)?
+                    .is_some()
+                || local_workspace_token(&base, id).is_some()))
+    }
+
+    // Only after native_target returned Ok(None). A stale or failed native
+    // mapping must not change identities by silently using the HTTP path.
+    pub(crate) fn paired_https_result(
+        &self,
+        tool: &Value,
+        executor: &crate::store::native::Endpoint,
+    ) -> R<bool> {
+        let b = &tool["binding"];
+        if b["transport"] != "http"
+            || !b["instance_peer"].is_null()
+            || b["manager"] == true
+            || b["host_manager"] == true
+            || !b["managed"].is_null()
+            || !b["execution"].is_null()
+            || matches!(
+                b["source"]["app"].as_str(),
+                Some("oic" | "workspace" | "code-mode" | "ra-home" | "remote-agent")
+            )
+        {
+            return Ok(false);
+        }
+        let settings = self.oi_settings(tool)?;
+        let id = string(&settings, "ois_instance_id")?;
+        let base = origin(string(&settings, "base_url")?).map_err(err)?;
+        let authority = base.origin().ascii_serialization();
+        Ok(executor.permits_https(id, &authority)
+            && paired_token(&self.home, &authority, id)
+                .map_err(err)?
+                .or_else(|| local_workspace_token(&base, id))
+                .is_some())
+    }
     pub(crate) fn native_config(&self, tool: &Value) -> R<Option<crate::store::native::Endpoint>> {
         Ok(self.native_target(tool)?.map(|(_, endpoint)| endpoint))
     }

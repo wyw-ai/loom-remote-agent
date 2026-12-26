@@ -306,6 +306,100 @@ fn agent_and_session_choose_members_without_ambient_access() {
 }
 
 #[test]
+fn owner_review_is_live_for_authorization_restored_runs_and_code_delegation() {
+    let (_home, mut c) = oi_fixture();
+    c.create_agent("qa", true, json!({"id":"operator"}))
+        .unwrap();
+    let rows = c.capabilities_for("qa", true, "operator", true).unwrap();
+    let docs = array(&rows).find(|r| r["app"] == "docs").unwrap()["ref"].clone();
+    let selected = json!([{"ref":docs,"actions":["read"]}]);
+    let agent = c
+        .patch_agent(
+            "qa",
+            true,
+            "operator",
+            json!({"allowed_selection":selected,"default_selection":selected}),
+        )
+        .unwrap();
+    let frozen = c
+        .freeze_selection(
+            &agent,
+            &c.prepare_selection(&agent, None, &json!({})).unwrap(),
+        )
+        .unwrap();
+    let (before, _) = c.run_tools("qa", false, "operator", &frozen).unwrap();
+    let id = "office.docs.read";
+    let original = c.authorize("qa", false, "operator", id, &before).unwrap();
+    let ep: crate::store::native::Endpoint =
+        serde_json::from_value(json!({"realm":"lab","endpoint":"loopback","peer":"code",
+        "executor":{"local_instances":["docs"]}}))
+        .unwrap();
+    assert!(ep.local_dispatch(&original));
+    c.first_use =
+        Arc::new(serde_json::from_value(json!({"qa":{"require_approval":true}})).unwrap());
+    assert!(!c.review_oi("another"));
+    let (restored, _) = c.run_tools("qa", false, "operator", &frozen).unwrap();
+    let restored_tool = array(&restored).find(|t| t["id"] == id).unwrap();
+    assert_eq!(restored_tool["requires_approval"], true);
+    assert_eq!(
+        c.authorize("qa", false, "operator", id, &before).unwrap()["requires_approval"],
+        true
+    );
+    let live = c
+        .delegation_directory("qa", "operator", &before, &frozen)
+        .unwrap();
+    let child = live.iter().find(|t| t["id"] == id).unwrap();
+    assert_eq!(child["requires_approval"], true);
+    assert!(!ep.local_dispatch(child));
+    assert!(!live.iter().any(|t| t["id"] == "office.docs.write"));
+    assert!(live.iter().filter(|t| t["source"] != "oi").all(|t| {
+        array(&before)
+            .any(|p| p["id"] == t["id"] && p["requires_approval"] == t["requires_approval"])
+    }));
+}
+
+#[test]
+fn empty_connection_discovery_is_available_without_pairing_or_a_workspace() {
+    let home = tempfile::tempdir().unwrap();
+    let c = Catalog::open(home.path()).unwrap();
+    c.save(
+        "plugin",
+        "remote",
+        json!({"id":"remote","enabled":true,
+        "package":"internal-tools","version":crate::catalog::OI_VERSION}),
+        None,
+        None,
+    )
+    .unwrap();
+    c.save(
+        "settings",
+        "remote",
+        json!({"transport":"oi-http","base_url":"https://example.invalid",
+        "ois_instance_id":"remote"}),
+        None,
+        None,
+    )
+    .unwrap();
+    let agent = c
+        .create_agent(
+            "qa",
+            true,
+            json!({"id":"blank","allowed_selection":[],"default_selection":[]}),
+        )
+        .unwrap();
+    let tools = c.selected_tools(&agent).unwrap();
+    assert!(array(&tools).any(|t| t["id"] == "discover_capabilities"));
+    assert!(!array(&tools).any(|t| t["id"] == "device_apps" || t["source"] == "oi"));
+    let run = json!({"id":"r","session_id":"s","agent_id":"blank","owner":"qa","selection":[],"oi_bindings":[]});
+    let state = c
+        .discover_capabilities(&run, &json!({"query":"deployment"}))
+        .unwrap();
+    assert_eq!(state["status"], "no_visible_capabilities");
+    assert_eq!(state["items"], json!([]));
+    assert!(!state.to_string().contains("example.invalid"));
+}
+
+#[test]
 fn access_discovery_and_temporary_routes_follow_the_run_only() {
     let (_home, mut c) = oi_fixture();
     let actor = c.create_agent("qa", true, json!({"id":"first"})).unwrap();
@@ -320,7 +414,7 @@ fn access_discovery_and_temporary_routes_follow_the_run_only() {
     );
     let session = json!({"id":"s","agent_id":"first","selection":[]});
     let run = json!({"id":"r","session_id":"s","agent_id":"first","owner":"qa","selection":[],"oi_bindings":[]});
-    let v = c.discover_capabilities(&run, "").unwrap();
+    let v = c.discover_capabilities(&run, &json!({})).unwrap();
     assert_eq!(array(&v["items"]).count(), 1);
     assert_eq!(v["items"][0]["ref"], docs);
     let acts = &v["items"][0]["actions"];

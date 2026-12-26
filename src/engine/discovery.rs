@@ -12,13 +12,61 @@ pub(super) fn enabled(directory: &[Value]) -> bool {
 }
 
 pub(super) fn refreshable(directory: &[Value]) -> bool {
-    directory
-        .iter()
-        .any(|tool| tool["source"] == "oi" || tool["id"] == "self.get")
+    directory.iter().any(|tool| {
+        tool["source"] == "oi"
+            || matches!(
+                tool["id"].as_str(),
+                Some("self.get" | "discover_capabilities")
+            )
+    })
+}
+
+// This bit is host-generated on each request, including after a directory
+// refresh. It changes presentation only, never the selected App or its grants.
+pub(super) fn present_apps(directory: &mut [Value], native: bool) {
+    for t in directory.iter_mut().filter(|t| t["source"] == "oi") {
+        if let Some(tool) = t.as_object_mut() {
+            tool.remove("native_app");
+        }
+        let b = &t["binding"];
+        if native
+            && t["direct"] != true
+            && b["manager"] != true
+            && b["host_manager"] != true
+            && b["workspace"].is_null()
+            && b["managed"].is_null()
+            && b["execution"].is_null()
+            && b["source"]["app"].as_str().is_some_and(|name| {
+                !matches!(
+                    name,
+                    "" | "oic" | "workspace" | "code-mode" | "ra-home" | "remote-agent"
+                )
+            })
+            && t["target"].is_string()
+            && t["model_name"]
+                .as_str()
+                .is_some_and(|name| !name.is_empty() && name.len() <= 64)
+        {
+            t["native_app"] = true.into();
+        }
+    }
+}
+
+pub(super) fn native_app(t: &Value) -> bool {
+    t["source"] == "oi" && t["native_app"] == true
+}
+
+fn display_id(t: &Value) -> &Value {
+    // Reveal a whole callable name together, preserving all selected targets.
+    if native_app(t) {
+        &t["model_name"]
+    } else {
+        &t["id"]
+    }
 }
 
 pub(super) fn deferred(t: &Value) -> bool {
-    matches!(t["source"].as_str(), Some("host" | "chat")) && t["deferred"] == true
+    native_app(t) || matches!(t["source"].as_str(), Some("host" | "chat")) && t["deferred"] == true
 }
 
 // An Agent with just a few delegated operations should not have to search.
@@ -31,7 +79,7 @@ pub(super) fn shown(tool: &Value, visible: &Value, progressive: bool) -> bool {
         || !deferred(tool)
         || visible
             .as_array()
-            .is_some_and(|ids| ids.contains(&tool["id"]))
+            .is_some_and(|ids| ids.contains(display_id(tool)))
 }
 
 // A host can nominate one signature for the first request. Never scan
@@ -176,8 +224,42 @@ pub(super) fn close(messages: &mut Vec<Value>) {
     });
 }
 
-// Only the trusted discovery handler can extend this presentation list.
-// It belongs to a single Run. A lookup never mutates the permission scope.
+// Only the validated installation receipt can nominate newly selected App
+// operations before their first search. The next request still intersects
+// these names with the pinned Run directory and ordinary App restrictions.
+pub(super) fn disclose_installed(previous: &mut Value, result: &Value) {
+    if result["installed"] != true
+        || result["selected"] == false
+        || !result["refresh"]["revision"].is_number()
+    {
+        return;
+    }
+    let names = result["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["target"].is_string())
+        .filter_map(|t| t["name"].as_str())
+        .filter(|name| !name.is_empty() && name.len() <= 64);
+    let mut ids = Vec::new();
+    for id in names.chain(
+        previous
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    ) {
+        if !ids.contains(&id) {
+            ids.push(id);
+            if ids.len() == MAX_HOST_RESULTS {
+                break;
+            }
+        }
+    }
+    *previous = json!(ids);
+}
+
+// This list belongs to a single Run. A lookup never mutates the permission scope.
 pub(super) fn disclose(directory: &[Value], previous: &Value, result: &Value) -> Value {
     let mut ids = vec![];
     let added = result["items"]
@@ -193,9 +275,9 @@ pub(super) fn disclose(directory: &[Value], previous: &Value, result: &Value) ->
                         .is_some_and(|id| item["name"] == model_name(t, id))
             })
         })
-        .map(|t| &t["id"]);
+        .map(display_id);
     for id in added.chain(previous.as_array().into_iter().flatten()) {
-        if !ids.contains(&id) && directory.iter().any(|t| deferred(t) && t["id"] == *id) {
+        if !ids.contains(&id) && directory.iter().any(|t| deferred(t) && display_id(t) == id) {
             ids.push(id);
             if ids.len() >= MAX_HOST_RESULTS {
                 break;
@@ -207,7 +289,7 @@ pub(super) fn disclose(directory: &[Value], previous: &Value, result: &Value) ->
 
 pub(super) fn host_schema(directory: &[Value]) -> Value {
     let mut groups = std::collections::BTreeMap::new();
-    for t in directory.iter().filter(|t| deferred(t)) {
+    for t in directory.iter().filter(|t| deferred(t) && !native_app(t)) {
         if let Some(k) = t["toolset"].as_str() {
             groups.insert(k, t["toolset_description"].as_str().unwrap_or_default());
         }
@@ -219,7 +301,12 @@ pub(super) fn host_schema(directory: &[Value]) -> Value {
         json!(groups)
     );
     if directory.iter().any(|t| t["source"] == "oi") {
-        description.push_str(" 查询 environment 获取环境目录，也可按 Host 或 target 搜索。非直连操作可通过已显示的 code_exec 调用。");
+        description.push_str(" 查询 environment 获取环境目录，也可按 Host 或 target 搜索。");
+        if directory.iter().any(native_app) {
+            description.push_str(" 普通应用操作在搜索后直接调用同名函数。");
+        } else {
+            description.push_str(" 非直连操作可通过已显示的 code_exec 调用。");
+        }
     }
     // A single required field is unambiguous to tool decoders which compile
     // anyOf branches as independent grammars and discard sibling properties.
@@ -516,13 +603,15 @@ pub(super) fn search_page(
         related = partial;
         for (family, tool) in ranked {
             let name = &family.name;
-            let item = if progressive && deferred(tool) {
+            let item = if progressive && native_app(tool) {
+                json!({"name":name,"direct":true,"description":tool["description"],"available":"next_request"})
+            } else if progressive && deferred(tool) {
                 json!({"name":name,"toolset":tool["toolset"],"direct":true,
                     "description":tool["description"],"available":"next_request"})
             } else {
                 let multiple = counts.get(&tool["model_name"]).copied().unwrap_or(0) > 1;
                 let params = family.project_parameters(multiple);
-                let mut item = json!({"name":name,"direct":tool["direct"]==true,"description":tool["description"],
+                let mut item = json!({"name":name,"direct":tool["direct"]==true || native_app(tool),"description":tool["description"],
                     "parameters":params});
                 if tool["source"] != "oi" {
                     item["toolset"] = tool["toolset"].clone();
@@ -815,6 +904,109 @@ mod tests {
         json!({"id":id,"source":"oi","model_name":name,"direct":direct,"toolset":"office.docs",
             "description":"Search engineering notes","revision":"1",
             "input_schema":{"type":"object","properties":{"pattern":{"type":"string"}}}})
+    }
+
+    #[test]
+    fn installed_apps_without_executor_use_search_and_full_target_resolution() {
+        let app = |host: &str, action: &str| {
+            let mut t = tool(
+                &format!("{host}.reports.{action}"),
+                &format!("reports_{action}"),
+                false,
+            );
+            t["target"] = json!(format!("{host}/reports"));
+            t["binding"] = json!({"source":{"app":"reports","action":action}});
+            t
+        };
+        let mut directory = vec![
+            app("desk", "inspect"),
+            app("lab", "inspect"),
+            app("desk", "list"),
+            app("desk", "update"),
+        ];
+        let live = directory.clone();
+        present_apps(&mut directory, true);
+        let names = |schemas: &[Value]| {
+            schemas
+                .iter()
+                .map(|s| s["function"]["name"].clone())
+                .collect::<Vec<_>>()
+        };
+        let initial = executable_schemas(false, &directory, false, &Value::Null);
+        assert!(!names(&initial).contains(&json!("code_exec")));
+        assert!(!names(&initial).contains(&json!("reports_inspect")));
+        let mut installed = Value::Null;
+        let receipt = json!({"installed":true,"refresh":{"revision":3},"tools":[
+            {"name":"reports_inspect","target":"desk/reports"},
+            {"name":"reports_update","target":"desk/reports"},
+            {"name":"not_in_session","target":"desk/reports"}]});
+        disclose_installed(&mut installed, &receipt);
+        let refreshed = executable_schemas(false, &directory, false, &installed);
+        assert!(names(&refreshed).contains(&json!("reports_inspect")));
+        assert!(names(&refreshed).contains(&json!("reports_update")));
+        assert!(!names(&refreshed).contains(&json!("not_in_session")));
+        let mut failed = Value::Null;
+        let mut unconfirmed = receipt.clone();
+        unconfirmed["selected"] = json!(false);
+        disclose_installed(&mut failed, &unconfirmed);
+        assert_eq!(failed, Value::Null);
+        let found = search(&directory, &live, &json!({"query":"reports_inspect"})).unwrap();
+        assert_eq!(found["items"][0]["available"], "next_request");
+        assert!(found["items"][0].get("toolset").is_none());
+        let ids = disclose(&directory, &Value::Null, &found);
+        let next = executable_schemas(false, &directory, false, &ids);
+        let schema = next
+            .iter()
+            .find(|v| v["function"]["name"] == "reports_inspect")
+            .unwrap();
+        assert_eq!(
+            schema["function"]["parameters"]["properties"]["target"]["enum"],
+            json!(["desk/reports", "lab/reports"])
+        );
+        assert_eq!(
+            schema["function"]["parameters"]["required"],
+            json!(["target"])
+        );
+        let mut args = json!({"target":"lab/reports","pattern":"doc"});
+        assert_eq!(
+            routing::resolve(&directory, "reports_inspect", &mut args, native_app).unwrap(),
+            "lab.reports.inspect"
+        );
+        assert_eq!(args, json!({"pattern":"doc"}));
+        let mut no_target = json!({});
+        assert!(
+            routing::resolve(&directory, "reports_inspect", &mut no_target, native_app).is_err()
+        );
+        present_apps(&mut directory, false);
+        assert_eq!(directory, live);
+        let with_code = executable_schemas(true, &directory, false, &ids);
+        assert!(names(&with_code).contains(&json!("code_exec")));
+        assert!(!names(&with_code).contains(&json!("reports_inspect")));
+    }
+
+    #[test]
+    fn plain_app_presentation_excludes_control_execution_and_workspaces() {
+        let mut t = tool("office.notes.read", "notes_read", false);
+        t["target"] = json!("desk/notes");
+        t["binding"] = json!({"source":{"app":"notes"}});
+        for (field, val) in [
+            ("manager", json!(true)),
+            ("host_manager", json!(true)),
+            ("workspace", json!({})),
+            ("managed", json!({})),
+            ("execution", json!({})),
+            ("source", json!({"app":"oic"})),
+            ("source", json!({"app":"code-mode"})),
+        ] {
+            let mut restricted = t.clone();
+            restricted["binding"][field] = val;
+            restricted["native_app"] = json!(true);
+            present_apps(std::slice::from_mut(&mut restricted), true);
+            assert!(!native_app(&restricted), "{field}");
+        }
+        present_apps(std::slice::from_mut(&mut t), true);
+        let small = executable_schemas(false, std::slice::from_ref(&t), false, &Value::Null);
+        assert!(small.iter().any(|s| s["function"]["name"] == "notes_read"));
     }
 
     #[test]

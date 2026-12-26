@@ -222,6 +222,20 @@ impl Endpoint {
                 Some("oic" | "workspace" | "code-mode" | "ra-home" | "remote-agent")
             )
     }
+    // HTTPS-only paired instances have no native Endpoint to compare.
+    // Bind consent to both the exact OIS identity and its canonical origin.
+    pub(crate) fn permits_https(&self, from: &str, origin: &str) -> bool {
+        let local = crate::api::oi_connect::origin(&self.origin)
+            .is_ok_and(|url| matches!(url.host_str(), Some("127.0.0.1" | "[::1]")));
+        local
+            && !from.is_empty()
+            && origin.starts_with("https://")
+            && self.share_with_executor.iter().any(|id| id == from)
+            && self.executor["https_sources"]
+                .get(from)
+                .and_then(Value::as_str)
+                == Some(origin)
+    }
     pub(crate) fn allows_result(&self, from: &str, other: &Endpoint) -> bool {
         (self.realm == other.realm && self.endpoint == other.endpoint && self.peer == other.peer)
             || self.share_with_executor.iter().any(|id| id == from)
@@ -335,6 +349,25 @@ impl Store {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn https_result_requires_a_local_executor_and_matching_source() {
+    let mut ep: Endpoint = serde_json::from_value(json!({"realm":"local","peer":"code","endpoint":"loopback",
+        "origin":"http://127.0.0.1:3210","share_with_executor":["foo","bar"],
+        "executor":{"https_sources":{"foo":"https://paired.test","no-share":"https://paired.test"}}})).unwrap();
+    assert!(ep.permits_https("foo", "https://paired.test"));
+    for (id, origin) in [
+        ("bar", "https://paired.test"),
+        ("no-share", "https://paired.test"),
+        ("foo", "http://paired.test"),
+        ("foo", "https://paired.test:8000"),
+    ] {
+        assert!(!ep.permits_https(id, origin));
+    }
+    ep.origin = "https://other.test".into();
+    assert!(!ep.permits_https("foo", "https://paired.test"));
 }
 
 #[cfg(test)]

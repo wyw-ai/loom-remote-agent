@@ -20,15 +20,47 @@ fn stable(version: &str) -> Option<[u64; 3]> {
 }
 
 fn eligible(row: &Value, publisher: &str) -> bool {
-    row["kind"] == "app"
+    let valid = |field: &str| {
+        row[field].as_str().is_some_and(|s| {
+            !s.is_empty()
+                && s.len() <= 128
+                && s.as_bytes()[0].is_ascii_alphanumeric()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                && !s.eq_ignore_ascii_case("oic")
+        })
+    };
+    (row["kind"] == "app" || row["kind"] == "bundle" && valid("entry_app"))
+        && valid("name")
         && row["publisher_allowed"] == true
         && row["publisher"] == publisher
         && row["deprecated"] != true
-        && row["name"].is_string()
-        && row["version"].is_string()
+        && row["version"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty() && v.len() <= 96 && v != "latest")
         && row["sha256"]
             .as_str()
             .is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
+fn selector(row: &Value) -> String {
+    let name = row["name"].as_str().unwrap_or_default();
+    if row["kind"] == "bundle" {
+        format!("bundle:{name}")
+    } else {
+        name.to_owned()
+    }
+}
+
+fn entry(artifact: &Value) -> Result<&str> {
+    s(
+        artifact,
+        if artifact["kind"] == "bundle" {
+            "entry_app"
+        } else {
+            "name"
+        },
+    )
 }
 
 fn release<'a>(rows: &'a [Value], name: &str, version: Option<&str>) -> Result<&'a Value> {
@@ -36,9 +68,7 @@ fn release<'a>(rows: &'a [Value], name: &str, version: Option<&str>) -> Result<&
     let mut matched: Vec<_> = rows
         .iter()
         .filter(|p| {
-            p["name"]
-                .as_str()
-                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            selector(p).eq_ignore_ascii_case(name)
                 && match version {
                     Some(v) => p["version"] == v,
                     None => p["version"].as_str().and_then(stable).is_some(),
@@ -51,7 +81,8 @@ fn release<'a>(rows: &'a [Value], name: &str, version: Option<&str>) -> Result<&
         .context("No matching trusted release. Search for exact package and version.")?;
     ensure!(
         !matched.iter().any(|x| x["name"] != r["name"]
-            || (x["version"] == r["version"] && x["sha256"] != r["sha256"])),
+            || (x["version"] == r["version"]
+                && (x["sha256"] != r["sha256"] || x["entry_app"] != r["entry_app"]))),
         "ambiguous Registry release"
     );
     Ok(r)
@@ -106,17 +137,24 @@ fn check_release(receipt: &Value, artifact: &Value) -> Result<Value> {
     else {
         bail!("expected one new instance")
     };
-    let name = s(artifact, "name")?;
+    let name = entry(artifact)?;
+    let package = s(artifact, "name")?;
     let registry = &p["registry"];
+    let bundle = artifact["kind"] == "bundle";
     ensure!(
         p["name"] == name
-            && registry["kind"] == "app"
-            && registry["package"] == name
+            && registry["kind"] == if bundle { "bundle" } else { "app" }
+            && (!bundle || (receipt["bundle"] == package && i["instance_id"] == name))
+            && registry["package"] == package
             && registry["publisher"] == artifact["publisher"]
             && registry["version"] == artifact["version"]
-            && ["version", "sha256"]
-                .iter()
-                .all(|k| p[*k] == artifact[*k] && receipt[*k] == artifact[*k])
+            && receipt["version"] == artifact["version"]
+            && receipt["sha256"] == artifact["sha256"]
+            && p["sha256"] == artifact["sha256"]
+            && (bundle || p["version"] == artifact["version"])
+            && p["version"]
+                .as_str()
+                .is_some_and(|v| !v.is_empty() && v.len() <= 96)
             && i["package"] == name
             && i["name"] == name
             && i["exports"]["instance_ref"].is_string(),
@@ -134,7 +172,9 @@ fn check_release(receipt: &Value, artifact: &Value) -> Result<Value> {
             ),
         "invalid publication scope"
     );
-    Ok(json!({"name":name,"package":name,"exports":i["exports"]}))
+    // A Bundle pins its own version and digest. The entry App can have a
+    // different version, which must remain identical across plan and commit.
+    Ok(json!({"name":name,"package":name,"version":p["version"],"exports":i["exports"]}))
 }
 
 fn automatic(rule: &Value, name: &str) -> bool {
@@ -143,19 +183,78 @@ fn automatic(rule: &Value, name: &str) -> bool {
         .is_some_and(|l| l.iter().any(|x| x == name))
 }
 
-async fn prepare(app: &App, work: &Work, call: &Value, conn: &str, agent: &Value) -> Result<Value> {
-    let args = &call["arguments"];
+// Discovery never creates plans. Do not turn directory access into software-management access.
+fn unavailable(operator: bool, delegated: bool) -> Value {
+    let (status, next) = if !operator {
+        (
+            "device_management_unavailable",
+            "No device installation channel on this connection. This only limits installation. Check the intended target's visible capabilities and actions before concluding what is possible. Do not infer absence or request secrets.",
+        )
+    } else if !delegated {
+        (
+            "delegation_required",
+            "This Agent has no installation delegation for this channel. Existing action grants are independent. If installation is necessary, the administrator can delegate the host and publisher under My Devices.",
+        )
+    } else {
+        (
+            "connection_unavailable",
+            "Check the enrolled OIS connection, host availability, management authorization and trusted package source. Do not guess another host or repeat an installation.",
+        )
+    };
+    json!({"status":status, "next":next})
+}
+
+pub(super) async fn discovery(app: &App, work: &Work, call: &Value, query: &str) -> Value {
+    let run = &work.run;
+    let operator = [
+        "LOOM_OI_DEVICE_ISSUER",
+        "LOOM_OI_LOCAL_URL",
+        "LOOM_OI_LOCAL_INSTANCE_ID",
+    ]
+    .iter()
+    .all(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
+    let delegated = run["context_branch"].is_null()
+        && call["parent_id"].is_null()
+        && app
+            .catalog
+            .authorize(
+                run["owner"].as_str().unwrap_or_default(),
+                false,
+                run["agent_id"].as_str().unwrap_or_default(),
+                "device_apps",
+                &call["directory"],
+            )
+            .is_ok();
+    if !operator || !delegated {
+        return unavailable(operator, delegated);
+    }
+    let Ok((conn, agent)) = app.catalog.device_install_scope(run) else {
+        return unavailable(true, true);
+    };
+    // Bound response time independently from the device transport. Discovery
+    // is read only, so a late result cannot mutate the Session or the device.
+    if call["arguments"]["connection"]
+        .as_str()
+        .is_some_and(|c| c != conn)
+    {
+        return json!({"status":"no_eligible_device","next":"No installation channel on the requested connection. Keep this target."});
+    }
+    let args =
+        json!({"action":"search","app":query,"host":call["arguments"]["host"],"exact_host":true});
+    let inventory = prepare(app, work, &args, &conn, &agent);
+    match tokio::time::timeout(std::time::Duration::from_secs(8), inventory).await {
+        Ok(Ok(value)) => value,
+        _ => unavailable(true, true),
+    }
+}
+
+async fn prepare(app: &App, work: &Work, args: &Value, conn: &str, agent: &Value) -> Result<Value> {
     let search = args["action"] == "search";
     ensure!(
         search || args["action"] == "install",
         "unknown device action"
     );
-    if !search {
-        ensure!(
-            call["batch_size"].as_u64().unwrap_or(1) == 1,
-            "call install alone, then use the published tools"
-        )
-    }
+    let review_required = app.catalog.review_oi(s(&work.run, "owner")?);
     let rules = &agent["grants"]["device_apps"];
     let devices = agent_devices(app, &work.run, conn).await?;
     let mut candidates = vec![];
@@ -176,15 +275,20 @@ async fn prepare(app: &App, work: &Work, call: &Value, conn: &str, agent: &Value
         .filter(|d| {
             target.map_or(only_grant, |h| {
                 d["host"] == h
-                    || d["name"]
-                        .as_str()
-                        .is_some_and(|n| n.eq_ignore_ascii_case(h))
+                    || (args["exact_host"] != true
+                        && d["name"]
+                            .as_str()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(h)))
             })
         })
         .collect();
     let [d] = matched.as_slice() else {
         return Ok(
-            json!({"installed":false,"devices":candidates,"next":"Choose the exact online authorized host. Do not guess a device."}),
+            if candidates.is_empty() || (target.is_some() && args["exact_host"] == true) {
+                json!({"status":"no_eligible_device","installed":false,"next":"No online delegated host. Check device enrollment and local management settings."})
+            } else {
+                json!({"status":"host_required","installed":false,"devices":candidates,"next":"Use device_apps.search with the exact delegated host. Do not guess a device."})
+            },
         );
     };
     let host = s(d, "host")?;
@@ -197,7 +301,10 @@ async fn prepare(app: &App, work: &Work, call: &Value, conn: &str, agent: &Value
         conn,
         host,
         publisher,
-        &query.to_ascii_lowercase(),
+        &query
+            .strip_prefix("bundle:")
+            .unwrap_or(query)
+            .to_ascii_lowercase(),
     )
     .await?;
     if search {
@@ -205,15 +312,36 @@ async fn prepare(app: &App, work: &Work, call: &Value, conn: &str, agent: &Value
             .iter()
             .take(30)
             .map(|r| {
-                json!({"app":r["name"],"version":r["version"],
-            "requires_admin":!automatic(rule,r["name"].as_str().unwrap_or_default())})
+                let name = selector(r);
+                let capabilities: Vec<_> = r["capabilities"].as_array().into_iter().flatten()
+                    .filter_map(Value::as_str).filter(|v| v.len() <= 128).take(12).collect();
+                json!({"app":name,"kind":r["kind"],"entry_app":r["entry_app"],"version":r["version"],
+                    "capabilities":capabilities,"requires_admin":review_required || !automatic(rule,&name)})
             })
             .collect();
-        return Ok(json!({"device":d,"releases":items,"truncated":rows.len()>30}));
+        let (status, next) = if items.is_empty() {
+            (
+                "no_matching_release",
+                "No matching release from this trusted source. Use discover_capabilities to review the intended target's existing actions and approval boundaries. Only ask for missing permissions actually needed.",
+            )
+        } else {
+            (
+                "installable",
+                "Trusted source already searched. For an authorized installation call device_apps alone with action=install, the returned app selector and host. No second search is needed. Use the refreshed tools in this Run.",
+            )
+        };
+        let mut response = json!({"status":status,"device":d,"releases":items,"truncated":rows.len()>30,"next":next});
+        if items.is_empty()
+            && let Ok(visible) = app.catalog.visible_on_host(&work.run, conn, host)
+        {
+            response["visible"] = visible;
+        }
+        return Ok(response);
     }
     let r = release(&rows, query, args["version"].as_str())?;
     let name = s(r, "name")?;
-    let source = format!("app/{publisher}/{name}");
+    let source = format!("{}/{publisher}/{name}", s(r, "kind")?);
+    let entry_name = entry(r)?;
     let plan = agent_device_action(
         app,
         &work.run,
@@ -222,16 +350,16 @@ async fn prepare(app: &App, work: &Work, call: &Value, conn: &str, agent: &Value
         "plan_install",
         &json!({
         "source":source,"version":r["version"],"sha256":r["sha256"],
-        "instance":{"name":name}}),
+        "instance":{"name":entry_name}}),
     )
     .await?;
     let instance = check_release(&plan, r)?;
     let instance_ref = s(&instance["exports"], "instance_ref")?;
     Ok(
         json!({"host":host,"channel":host,"instance":conn,"instance_ref":instance_ref,
-        "plan_id":plan["plan_id"],"packages":[{"name":name,"version":r["version"],"source":source,"sha256":r["sha256"],"publisher":publisher}],
+        "plan_id":plan["plan_id"],"packages":[{"kind":r["kind"],"name":name,"entry_app":r["entry_app"],"version":r["version"],"source":source,"sha256":r["sha256"],"publisher":publisher}],
         "instances":[instance],"agent_id":agent["id"],"agent_revision":agent["revision"],
-        "session_id":work.run["session_id"],"needs_admin":!automatic(rule,name)}),
+        "session_id":work.run["session_id"],"needs_admin":review_required || !automatic(rule,&selector(r))}),
     )
 }
 
@@ -282,7 +410,7 @@ fn validated_selection(
                 && b["source"]["channel"] == review["channel"]
                 && b["source"]["app"] == instance["name"]
                 && b["device_app"]["publisher"] == artifact["publisher"]
-                && b["device_app"]["package"] == artifact["name"]
+                && b["device_app"]["package"] == instance["package"]
                 && actions.iter().any(|a| a == action)
                 && actual.insert(action),
             "live instance binding differs from the approved device"
@@ -298,9 +426,9 @@ fn validated_selection(
         actual.len() == actions.len(),
         "not all approved actions are available in this Run"
     );
-    let receipt = json!({"installed":true,"host":review["host"],"app":artifact["name"],"version":artifact["version"],
+    let receipt = json!({"installed":true,"host":review["host"],"app":selector(artifact),"entry_app":instance["name"],"version":artifact["version"],
         "instance_ref":review["instance_ref"],"instance_revision":revision,"refresh":refresh,"tools":names,
-        "next":"Ready in this Run. Continue the user's task using each returned name and target. Inspect parameters with top-level search_tools if offered or tools.describe(name) inside code_exec. Use tools.call(name, args) in Lua."});
+        "next":"Selected in this Run. Continue with the displayed functions and target. For missing signatures search_tools once by App or exact operation. Use tools.call inside code_exec only for non-direct results when code_exec is offered."});
     Ok((selection, receipt))
 }
 
@@ -324,7 +452,13 @@ pub(super) async fn execute(app: &App, work: &Work, call: &Value) -> Result<Valu
     let review = if call["install_review"].is_object() {
         call["install_review"].clone()
     } else {
-        let planned = prepare(app, work, call, &conn, &agent).await?;
+        if call["arguments"]["action"] == "install" {
+            ensure!(
+                call["batch_size"].as_u64().unwrap_or(1) == 1,
+                "call install alone, then use the published tools"
+            );
+        }
+        let planned = prepare(app, work, &call["arguments"], &conn, &agent).await?;
         if !planned["plan_id"].is_string() {
             return Ok(planned);
         }
@@ -363,7 +497,7 @@ pub(super) async fn execute(app: &App, work: &Work, call: &Value) -> Result<Valu
         if review["needs_admin"] == true {
             call["status"] == "approved" && call["approval_decision"]["allow"] == true
         } else {
-            automatic(rule, s(artifact, "name")?)
+            !app.catalog.review_oi(owner) && automatic(rule, &selector(artifact))
         },
         "installation requires admin approval"
     );
@@ -393,7 +527,7 @@ pub(super) async fn execute(app: &App, work: &Work, call: &Value) -> Result<Valu
     match admission {
         Ok(receipt) => Ok(receipt),
         Err(err) => Ok(
-            json!({"installed":installed["installed"],"app":artifact["name"],"selected":false,
+            json!({"installed":installed["installed"],"app":selector(artifact),"selected":false,
             "reason":err.to_string(),"next":"Do not repeat installation. Check publication and permission before using this app."}),
         ),
     }
@@ -421,6 +555,72 @@ mod tests {
         next["sha256"] = json!("b".repeat(64));
         rows.push(next);
         assert!(release(&rows, "viewer", None).is_err());
+    }
+
+    #[test]
+    fn installation_diagnostics_never_invent_candidates() {
+        for (operator, delegated, expected) in [
+            (false, false, "device_management_unavailable"),
+            (false, true, "device_management_unavailable"),
+            (true, false, "delegation_required"),
+            (true, true, "connection_unavailable"),
+        ] {
+            let state = unavailable(operator, delegated);
+            assert_eq!(state["status"], expected);
+            assert!(!state["next"].as_str().unwrap().is_empty());
+            assert!(state.get("releases").is_none());
+        }
+    }
+
+    #[test]
+    fn delegated_bundle_pins_one_entry_and_requires_separate_authorization() {
+        let bundle = json!({"name":"base","kind":"bundle","publisher":"lab","publisher_allowed":true,
+            "entry_app":"viewer","version":"1.0.2","sha256":"a".repeat(64)});
+        assert!(eligible(&bundle, "lab"));
+        assert!(!automatic(
+            &json!({"packages":["base","viewer"]}),
+            &selector(&bundle)
+        ));
+        assert!(automatic(
+            &json!({"packages":["bundle:base"]}),
+            &selector(&bundle)
+        ));
+        for (field, bad) in [
+            ("entry_app", Value::Null),
+            ("entry_app", json!("oic")),
+            ("publisher_allowed", json!(false)),
+            ("deprecated", json!(true)),
+        ] {
+            let mut row = bundle.clone();
+            row[field] = bad;
+            assert!(!eligible(&row, "lab"), "{field}");
+        }
+        let mut app = bundle.clone();
+        app["kind"] = json!("app");
+        let rows = [app, bundle.clone()];
+        assert_eq!(release(&rows, "base", None).unwrap()["kind"], "app");
+        assert_eq!(release(&rows, "bundle:base", None).unwrap(), &bundle);
+        let receipt = json!({"bundle":"base","version":"1.0.2","sha256":bundle["sha256"],
+            "packages":[{"name":"viewer","version":"2.1.7","sha256":bundle["sha256"],"actions":["read"],
+                "registry":{"package":"base","kind":"bundle","version":"1.0.2","publisher":"lab"}}],
+            "instances":[{"instance_id":"viewer","name":"viewer","package":"viewer",
+                "exports":{"instance_ref":"device-viewer","actions":["read"]}}]});
+        assert_eq!(check_release(&receipt, &bundle).unwrap()["name"], "viewer");
+        for (path, bad) in [
+            ("/packages/0/version", json!("")),
+            ("/packages/0/registry/kind", json!("app")),
+            ("/packages/0/registry/package", json!("viewer")),
+            ("/packages/0/sha256", json!("b".repeat(64))),
+            ("/bundle", json!("other")),
+            ("/instances/0/instance_id", json!("other")),
+            ("/instances/0/exports/actions", json!(["write"])),
+            ("/instances", json!([receipt["instances"][0], {}])),
+            ("/packages", json!([receipt["packages"][0], {}])),
+        ] {
+            let mut damaged = receipt.clone();
+            *damaged.pointer_mut(path).unwrap() = bad;
+            assert!(check_release(&damaged, &bundle).is_err(), "{path}");
+        }
     }
 
     #[test]

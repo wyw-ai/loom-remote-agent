@@ -227,6 +227,10 @@
 .lc-request-title :is(.agent-avatar,.lc-person) { width:24px; height:24px; }
 .lc-write-limit { font-weight:550; unicode-bidi:plaintext; }
 .lc-request-controls { margin-left:auto; flex-wrap:wrap; }
+.lc-denial { min-width:0; }
+.lc-denial summary { color:var(--muted); cursor:pointer; font-size:var(--text-sm); }
+.lc-denial input { box-sizing:border-box; width:100%; min-width:0; margin-top:6px; padding:7px 10px;
+  background:var(--canvas); border:1px solid var(--accent-line); border-radius:8px; color:inherit; font:inherit; }
 .lc-request-scope { font-size:var(--text-sm); color:var(--accent-ink); }
 .lc-receipt {
   display:flex; justify-content:center; align-items:center; gap:6px; color:var(--muted);

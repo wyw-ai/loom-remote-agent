@@ -23,8 +23,9 @@ pub(super) fn validate(grants: &Value) -> R<()> {
             .as_array()
             .ok_or("invalid: expected an explicit package list")?
         {
-            let package = id(p.as_str().ok_or("invalid: package name required")?)?;
-            if !seen.insert(package) || package.eq_ignore_ascii_case("oic") {
+            let selector = p.as_str().ok_or("invalid: package name required")?;
+            let name = id(selector.strip_prefix("bundle:").unwrap_or(selector))?;
+            if !seen.insert(selector) || name.eq_ignore_ascii_case("oic") {
                 return Err("invalid: duplicate or reserved device package".into());
             }
         }
@@ -39,13 +40,13 @@ pub(super) fn descriptor(grants: &Value) -> Option<Value> {
     }
     Some(json!({
         "id":NAME,"source":"builtin","direct":true,"requires_approval":false,
-        "revision":sha(&json!([1,rules])),
-        "description":"Call directly outside Lua to find or install a Registry app on an authorized device. search lists devices and matching packages. install by exact app name starts it, publishes approved actions and refreshes this Session in the same Run. Call install alone, only when requested. Continue with the returned tools after success.",
+        "revision":sha(&json!([2,rules])),
+        "description":"Find trusted software by package name or capability. Search before installing. To install, use the exact returned app selector (bundle:name for a single-entry Bundle) and host. This starts the instance, publishes granted actions and refreshes this Run. Call install alone and only when requested. Continue with the returned tools.",
         "input_schema":{"type":"object","additionalProperties":false,"required":["action"],
           "properties":{
             "action":{"type":"string","enum":["search","install"]},
             "host":{"type":"string","description":"Device ID or exact device name. Optional when only one device is delegated.","minLength":1,"maxLength":160},
-            "app":{"type":"string","description":"Search keyword, or exact package name to install.","maxLength":128},
+            "app":{"type":"string","description":"Search keyword, or exact app selector from search.","maxLength":135},
             "version":{"type":"string","description":"Optional specific release. Otherwise the newest stable release.","minLength":1,"maxLength":96}
           }}
     }))
@@ -96,10 +97,15 @@ mod tests {
         let review = descriptor(&g).unwrap();
         g["device_apps"]["pc"]["packages"] = json!(["editor"]);
         assert_ne!(review["revision"], descriptor(&g).unwrap()["revision"]);
+        g["device_apps"]["pc"]["packages"] = json!(["editor","bundle:editor"]);
+        assert!(validate(&g).is_ok());
         for entries in [
             json!(["*"]),
             json!(["a/b"]),
-            json!(["bundle:x"]),
+            json!(["bundle:"]),
+            json!(["bundle:bundle:x"]),
+            json!(["bundle:oic"]),
+            json!(["bundle:x","bundle:x"]),
             json!(["editor", "editor"]),
             json!(["oic"]),
             Value::Null,

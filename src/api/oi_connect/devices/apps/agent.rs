@@ -72,7 +72,7 @@ fn registry_app(source: &Value) -> bool {
         return false;
     };
     let mut parts = s.split('/');
-    parts.next() == Some("app")
+    matches!(parts.next(), Some("app" | "bundle"))
         && (0..2).all(|_| {
             parts
                 .next()
@@ -116,7 +116,7 @@ fn agent_route(host: &str, action: &str, body: &Value) -> Result<String, ApiErro
     };
     if !ok {
         return Err(bad(
-            "仅支持搜索设备应用、预览和安装已固定版本的 Registry 单个应用。",
+            "仅支持在受托设备上搜索、预览和安装已固定版本的应用或单入口 Bundle。",
         ));
     }
     Ok(path)

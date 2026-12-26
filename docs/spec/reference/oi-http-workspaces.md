@@ -21,11 +21,19 @@
 {"qa":{"personal_workspace":"<个人工作区 ref>","discover":[{"ref":"<已发布的 Windows 项目 ref>","actions":["write_file"]}]}}
 ```
 
+**从一条已配对连接开始。** 如果希望初始允许和默认选择都为空的标准 Agent 也能发现普通应用，管理员可为指定账户启用连接范围的只读发现。`GET /api/agents/{id}/capabilities?all=true` 中目标行的 `instance` 就是 RA 连接名，对应 `GET /api/plugins` 中官方 `internal-tools` 的实例 ID。不要使用主机名、`instance_ref` 或 OIS 自身的实例 ID。以下 `LOOM_AGENT_DEFAULTS_JSON` 示例须换用实际 owner 和连接名。
+
+```json
+{"qa":{"discover_connections":["oi-0123456789abcdef"],"require_approval":true}}
+```
+
+`discover_connections` 默认为空，非空时必须同时启用 [`require_approval`](#oi-call-review)。只将指定连接上已通过认证、可供该账户使用的普通应用列为 `requestable`。其他连接、设备管理、工作区、Code Mode 及单独凭据的转发目标不因此可见。已明确指定 `discover` 的 ref 只新增其列出的 action。原本允许访问的能力保留原有范围。发现只返回应用、目标与权限元信息，不把工具直接加入 Run。管理员通过 `request_access` 批准后，只有当前 Run 的指定操作可用，每次派发均另行审批。更改连接范围后，旧的临时授权不能继续使用。
+
 **一次推理。** 首轮在 `discover_capabilities` 的描述中给出至多 12 个可见设备的名称和系统。只读本地已同步目录，不在用户发言时轮询设备，不把所有操作签名装入模型。基础工具继续由宿主、模板、插件和账户工具上限共同决定。默认不包含管理员、发布和设备安装权限。
 
 | 阶段 | 约束 |
 | --- | --- |
-| `discover_capabilities({query?})` | 已允许项目、同账户已接入设备和站点指定可申请的项目。允许列表中未加载为 `available`，已经装入为 `active`，其余可请求项为 `requestable`。返回 ref、target、动作名称与 ID，不返回本地路径、令牌或执行绑定。管理实例排除在外。 |
+| `discover_capabilities({query?,connection?,host?})` | 已允许项目、同账户已接入设备、管理员指定的可申请项目和已配对普通应用。允许列表中未加载为 `available`，已经装入为 `active`，其余可请求项为 `requestable`。返回 ref、target、动作名称与 ID，不返回本地路径、令牌或执行绑定。管理实例排除在外。 |
 | `select_capabilities({ref,actions})` | 已允许时单独调用，装配到当前 Run，不更改默认选择。未获准时不得代替人同意。 |
 | `request_access({ref,actions,reason,new_file?})` | 挂起当前 Run，管理者看到 Agent、设备、项目、动作、原因与期限。未确认前不执行。已获准动作不再弹窗。拒绝会作为工具结果回到原任务。 |
 | 继续 | 审批只覆盖本次 Run 中所示实例的指定操作。复核 Agent、会话、目标、目录版本和动作绑定，原子提交工具快照和回执。下一轮直接使用 `target`。同名工具必须明确目标。显式会话范围不由模型扩大。Code Mode 也要遵守该范围。刷新不增加授权。 |
@@ -197,11 +205,41 @@ One 可以从经历、当前认知和 Matter 提出待确认的问题。RA 不�
 
 **查看、归档和交付。** 项目绑定的可选成员沿用[扩展工具的按需发现](#tool-exposure)，不增加默认 11 个标准工具。用 `directory_info` 查看当前目录。关闭会话、移除选择与清理 Run 都不触发归档。只有获准的 `archive_directory` 能在预览影响范围并明确确认后归档，保留内容，回执不明先查原操作。归档后写入不能隐式复活目录，需要继续时显式使用获准的 `start_directory` 开启空目录。旧句柄和批准不能继承到新绑定。WebDAV 可选，仅向获授权者提供当前绑定的访问入口。未配置时仍能用文件工具完成任务，访问入口异常时分别报告文件结果与链接状态，禁止返回凭据或把链接当作授权。
 
+<a id="bootstrap-capability"></a>
+### 空白 Agent 的只读发现
+
+标准 Agent 保留日常工具集。连接插件启用或配置了账号发现策略时，可通过 `discover_capabilities({query?,connection?,host?})` 查询。`connection` 和 `host` 按发现结果中的标识精确匹配。`host_name` 是显示名，不能用于路由。主机 ID 未命中时，若当前连接和授权范围中恰有一个主机显示名完全匹配，则 `no_visible_target` 回执会附 `retry_with`，列出可用于重新查询的 `connection` 与 `host`。重名时只提示歧义。均不执行安装查询、不自动替换目标。插件已加载但尚未配对时也能获得缺项说明。内置工具上限仍生效。只读发现无须安装 Code Mode 或启用设备管理。独立发布的普通应用可以通过原生工具或 `search_tools` 按需装入，授权规则不变。
+
+优先按原有可见范围返回 `items`。已有操作按 `active`、`available`、`requestable` 分别调用、选择或按需申请。整个可见目录为空时返回 `status=no_visible_capabilities`，请管理员核对配对、发布及消费授权。若有可安装候选或需要选择设备，优先按实际候选引导，不再提示重新配对。查询没有匹配项时还给出 `installation.status` 和 `next`。只有满足直接会话调用、已配置管理通道且有当前 Agent 的有效安装委托时，才向设备查询可安装包。该查询最多等待 8 秒，不创建安装计划。
+
+`status=no_matching_capability` 时查看 `visible.items` 中的同范围授权摘要。摘要最多列出 24 个目标，每组最多 16 个动作。`truncated` 表示仍可通过更精确的查询查看，返回内容仅来自本就可见的目录。`status=no_visible_target` 表示指定目标没有可见操作，不能换到其他设备。已固定选择的 Session 和 Branch 保持原范围。其他会话可在当前 Run 重新发现、选入已获准的操作，或提出临时授权申请。管理员更新上游授权后，先同步对应连接的目录，再用 [`refresh_context`](#refresh-tools) 复核已选操作。刷新本身不授予新权限。
+
+| 安装状态 | 下一步 |
+| --- | --- |
+| `device_management_unavailable` | 该连接没有设备安装通道。已授权操作仍然有效。需要设备安装时再由管理员启用软件管理和受托连接。 |
+| `delegation_required` | 为当前 Agent 明确委托设备与发布者，或改用已获使用授权的应用。 |
+| `connection_unavailable` | 核对已登记的 OIS、设备在线状态及可信来源。响应超时不代表没有应用。 |
+| `no_eligible_device`、`host_required` | 核对设备授权和在线状态，多个委托时指定准确设备。 |
+| `no_matching_release` | 查询可信目录没有可用结果。`visible` 仅列该连接、该主机已可见的操作。 |
+| `installable` | `releases[]` 只列设备确认过的候选及审批要求。按实际选项调用 `device_apps`，再核对预览。 |
+
+<a id="oi-call-review"></a>
+### 逐次审查已授权的 OI 调用
+
+在所有 RA 副本启动时为指定账户配置 `LOOM_AGENT_DEFAULTS_JSON='{"qa":{"require_approval":true}}'`，把 `qa` 换为实际 owner，并保留该账户原有配置。默认关闭，只能增加审批，不改变 OIS 授权、Agent 允许范围或会话选择。通过 `GET /api/agents/{id}/capabilities` 核对 `actions[].requires_approval`。该策略也要求受托安装经过审查。查询本地目录、只读查包不会创建安装计划。
+
+当 `GET /api/runs/{id}/tool-calls` 返回 `awaiting_approval` 时，核对目标、操作和完整参数。普通调用由具有 `approve` 权限的同账户审批者处理。临时授权和需要管理员批准的安装仍由管理员决定。向 `POST /api/tool-calls/{id}/approval` 传入 `Idempotency-Key`，请求体包含布尔值 `allow` 和原样的 `arguments`。审批不跨调用复用，批准前不向目标派发操作。
+
+拒绝时可另填 `reason`，单行最多 240 个字符。仅填写可交给 Agent 的内容，不含凭据。填写后写入 `approval_decision.reason`，工具结果形如 `{"error":"approval denied","reason":"只允许查询当前应用","retryable":false}`。没有理由时保留 `{"error":"approval denied"}`。审查文本不作为系统指令，不向 Chat 发送审批消息。相同幂等键重放相同决定不会重复执行，修改参数或理由会产生冲突。批准时不能附带拒绝理由。
+
 ### 在已有会话委托安装设备应用
+
+**服务端准备。** `LOOM_OI_LOCAL_URL` 和 `LOOM_OI_LOCAL_INSTANCE_ID` 固定设备管理连接的来源与身份，`LOOM_OI_DEVICE_ISSUER` 由管理员独立配置。启用账号所属的官方 `internal-tools` 连接、自动同步和 `workspace` 插件，保持唯一匹配。允许软件管理仍需目标设备的本机许可。管理员在设备上选定可信发布者，按需提供固定摘要的基础清单。不同的 OIS 账号、连接、设备和 Agent 不能合并授权。多条连接符合管理条件时停止并要求管理员明确连接。普通应用的使用和只读发现不要求配置这条管理通道。
 
 「我的设备」中的管理员授权只影响当前 Agent。通过带预期修订的 Agent PATCH 保存 `grants.device_apps`，键为已接入的设备通道 ID，值为 `{"publisher":"lab","packages":["viewer"]}`。删除键撤销该设备的安装委托。未配置时隐藏工具，也不能通过自行修改工具、获取工作区或连接 OIS 获得此权限。设备本地许可和现有 Agent 授权仍是独立的上限。更换发布者、其他设备、新的管理操作都不能继承已有权限。
 
-- `device_apps` 是按上述委托装配的直接工具。参数为 `action`（`search` 或 `install`）、可选的 `host`、`app` 与 `version`。只授权一台设备时可以省略目标。若有多个委托，即使其中仅一台在线也需要准确指定。仅在调用时按实际受托身份查设备与 Registry，不在启动时扫描设备。只支持本机允许的单个 Registry 应用，不接受任意下载地址、凭据、配置、实例来源、Bundle、升级或卸载。
+- `device_apps` 是按上述委托装配的直接工具。参数为 `action`（`search` 或 `install`）、可选的 `host`、`app` 与 `version`。只授权一台设备时可以省略目标。若有多个委托，即使其中仅一台在线也需要准确指定。仅在调用时按实际受托身份查设备和可信来源，不在启动时扫描设备。设备可提供 Registry，未配 Registry 时可使用本机管理员预置并固定摘要的基础源。仅支持本机允许的单个应用或仅含一个普通入口实例、一个成员包的 Bundle。不接受任意下载地址、凭据、配置、实例来源、升级或卸载。
+- 单个应用选择器为包名，Bundle 选择器为 `bundle:包名`，二者分别授权。搜索按真实目录中的名称、入口和能力提示匹配，缺失 `entry_app` 的 Bundle 不进入受托候选。预览由服务端填入入口名称并取得 OIS 发布计划。安装前后核对发布者、外包版本及摘要、唯一成员及其独立版本、实例标识、预期导出与实际操作。只使用同一份签名计划继续。
 - 查找过滤已弃用和未委托的发布者。安装单独发起，核对精确包名、版本及摘要。未指定版本时选数值最大的稳定三段版本，冲突时停止。设备计划固定目标实例和预期自动发布的操作。在同一 ToolCall 保存原计划和授权范围，不接受模型提供的计划或授权数据。包名逐项匹配，空清单表示每次审批。清单外同一发布者的安装使用原 Run 的管理员审批和接续机制。提交前复查 Agent 修订、有效委托与设备归属。恢复只沿用原计划。
 - OIC 完成安装、OIS 自动发布后，通过刚同步的授权目录复核设备、实例、发布者、包、完整操作集合及修订。只在这次授权下加入发起 Session，复用工具刷新，在同一事务中保存 Session 的新增选择、该 Run 的绑定、修订与回执。若 Agent 或选择并发变化则不提交。设备端成功、目录未就绪或本地事务失败时分开报告，不因未选中而另做一次安装。
 - 安装回执的 `tools[]` 按[同一目录](#tool-exposure)给出 `action`、模型工具名 `name` 和 `target`。从同一个 Run 的下一次推理开始，按该名称和目标查找、调用。新装的 Browser 与已有 Browser 共享操作名时，须明确选择目标。既有的模型请求、其他 Session 的选择和 Agent 默认值不变。普通 `refresh_context` 的权限不变。管理员撤销安装委托只关闭后续的安装入口，已发布应用仍按设备实例的授权和停用流程管理。
@@ -236,10 +274,13 @@ RA 在同一份授权目录上生成模型工具名和可选目标。原生函�
 | --- | --- |
 | RA 内置工具 | `ask_user`、`self_get`、`device_apps` 等按各自权限和入口装配。设备安装管理仍用 `device_apps` 的 `host` 指定设备。 |
 | 所选工作区的标准操作 | 用 `read_file`、`exec_command` 等标准名。获授且可用时默认进入原生 `tools[]`，也可在 Lua 调用。可配置为仅 Code Mode。 |
-| 工作区扩展、普通 App 和另授的管理成员 | 按稳定的 App 标识（优先采用包名）和实际发布的 Action 名组成 `{app}_{action}`，如 `browser_navigate`。默认通过 `search_tools` 发现，经 `code_exec` 调用。 |
+| 普通 App | 按稳定的 App 标识（优先采用包名）和实际发布的 Action 名组成 `{app}_{action}`，如 `browser_navigate`。默认通过 `search_tools` 发现，经 `code_exec` 调用。明确没有执行器时，对已选普通应用提供同名原生函数。 |
+| 工作区扩展、执行入口和另授的管理成员 | 仍按各自的调用限制执行。缺少执行器不会把这些成员改成可直接调用。 |
 | 发现与编排 | `search_tools`、`refresh_context` 在 RA 处理。`code_exec` 绑定获准的 Code Mode 执行入口。 |
 
 标准成员包括文件操作 `list_directory`、`find_files`、`search_content`、`read_file`、`write_file`、`edit_file`、`view_image`，终端操作 `exec_command`、`write_stdin` 和 `list_skills`、`read_skill`。配齐时每个工作区有 11 个标准成员。只读项目或只装其他兼容 App 的项目同样可以选用。按实际授权和调用模式装配，不能为缺失成员生成占位工具。
+
+没有 Code Mode 执行器时，普通应用可直接调用的名称最多 64 字符。与其他按需展示的工具合计超过三个成员时，通过 `search_tools` 搜索。返回 `available=next_request` 的操作在下一次模型请求中以真实签名出现，保留最近八个名称。同名目标一起展示，选择和审批仍按具体绑定核验。受托安装完成且工具刷新已提交时，下一轮优先展示刚装好的普通应用操作，仍受八个名称的预算限制。其余操作按需搜索。只有预览、安装尚未确认或未能选入本轮时，不能凭安装意图获得任何新签名。执行器冲突或配置读取异常时不得切换到原生调用。应用的调用入口和实际派发路径相互独立，直接调用不会在 RA 本机执行应用逻辑。
 
 ### 选择具体目标
 

@@ -101,9 +101,13 @@ async function test(page) {
   await page.setViewportSize({width:390,height:800});
   await assertFitsHorizontally(page,'.lc-requests','.lc-request','.lc-request-body','.lc-composer');
   await snap('first-ui-group');
+  await cards.locator('.lc-denial summary').click();
+  await cards.getByLabel('拒绝理由').fill(' 仅可查看，不得写入 ');
+  assert.equal(await button(cards,'允许本次运行').isDisabled(),true);
+  await assertFitsHorizontally(page,'.lc-request','.lc-denial input');
   await button(cards,'拒绝').click();
   await cards.waitFor({state:'hidden'});
-  assert.deepEqual(decisions[1].body,{allow:false,arguments:queue[1].arguments});
+  assert.deepEqual(decisions[1].body,{allow:false,arguments:queue[1].arguments,reason:'仅可查看，不得写入'});
   assert.equal(decisions[1].dest,'tool-calls/for-group/approval');
   await page.setViewportSize({width:1280,height:800});
   await page.goto(base+'#view=toolcall&id=for-work');
@@ -123,6 +127,13 @@ async function test(page) {
   await dialog.waitFor({state:'hidden'});
   assert.equal(decisions.length,3);
   assert.deepEqual(decisions[2].body,{allow:true,arguments:queue[2].arguments});
+  queue[2].status='awaiting_approval';
+  await page.reload();
+  await button(page,'拒绝').click();
+  await dialog.locator('input[name=reason]').fill('只读');
+  await button(dialog,'确认拒绝').click();
+  await dialog.waitFor({state:'hidden'});
+  assert.deepEqual(decisions[3].body,{allow:false,arguments:queue[2].arguments,reason:'只读'});
   await page.goto(base+'#view=inbox');
   await page.locator('#chat-work').click();
   await page.locator('#new-agent').click();

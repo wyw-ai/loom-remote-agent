@@ -211,6 +211,16 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                 op["requestBody"] =
                     json!({"content":{"application/json":{"schema":{"type":"object"}}}});
             }
+            if path == "tool-calls/{id}/approval" {
+                op["summary"] = json!("Decide the pending tool call without changing its arguments");
+                op["parameters"] = json!([{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string"}}]);
+                op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{
+                    "type":"object","required":["allow","arguments"],"properties":{
+                        "allow":{"type":"boolean"},"arguments":{"description":"Exact original arguments"},
+                        "reason":{"type":"string","maxLength":240,"description":"Optional single-line denial reason. Visible to the Agent. Do not include secrets."}
+                    }
+                }}}});
+            }
             if path == "agents/{id}/interpret" {
                 op["summary"] = json!(
                     "One stateless JSON interpretation using the owned Agent's default model"

@@ -828,8 +828,11 @@ impl Catalog {
             if array(&row["actions"]).any(|op| op["id"] == id) {
                 return Err(format!("conflict: ambiguous action {key}/{id}"));
             }
-            row["actions"].as_array_mut().unwrap().push(json!({"id":id,
-                "name":b["source"]["action"], "model_name":t["model_name"]}));
+            let mut action = json!({"id":id,"name":b["source"]["action"],"model_name":t["model_name"]});
+            if t["requires_approval"] == true || t["approval"] == "required" {
+                action["requires_approval"] = true.into();
+            }
+            row["actions"].as_array_mut().unwrap().push(action);
         }
         Ok(Value::Array(rows.into_values().collect()))
     }

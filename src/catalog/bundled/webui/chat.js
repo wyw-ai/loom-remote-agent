@@ -562,22 +562,29 @@ window.createLoomChat = function createLoomChat(client, node, open, configure, a
       const error=errorBox();
       const approve=button('允许本次运行',()=>decide(true),'desk-button primary');
       const reject=button('拒绝',()=>decide(false));
+      const reason=node('input','');
+      reason.maxLength=240;
+      reason.placeholder='只写操作边界，请勿填写凭据';
+      reason.setAttribute('aria-label','拒绝理由');
+      reason.oninput=()=>{ approve.disabled=!!reason.value.trim(); };
+      const note=panel('details','lc-denial',node('summary','','给 Agent 的拒绝理由（可选）'),reason);
       const row=panel('article','lc-request',
         panel('div','lc-request-body',
           panel('div','lc-request-title',avatar(agent.actor),node('strong','',label(agent.actor)+' 申请使用 '+info.resource)),
           node('div','',info.host+' · '+info.actions),
           info.writeLimit && node('div','lc-write-limit',info.writeLimit),
           call.access_review.reason && muted('申请原因 · '+call.access_review.reason),
-          node('small','lc-request-scope',info.scope),error),
+          node('small','lc-request-scope',info.scope),note,error),
         panel('div','lc-request-controls',reject,approve));
       async function decide(allow) {
-        if (signal.aborted || !row.isConnected || approve.disabled || !access.available() ||
+        if (signal.aborted || !row.isConnected || reject.disabled || (allow && approve.disabled) || !access.available() ||
             !candidates().some(a=>a.agent_id===call.agent_id)) return;
-        approve.disabled=reject.disabled=true;
+        approve.disabled=reject.disabled=reason.disabled=true;
         error.replaceChildren();
         try {
           await client.request('tool-calls/'+encodeURIComponent(call.id)+'/approval',{
-            method:'POST',signal,body:{allow,arguments:call.arguments},key:'approval-'+client.uid(),
+            method:'POST',signal,body:{allow,arguments:call.arguments,
+              ...(!allow && reason.value.trim() ? {reason:reason.value.trim()} : {})},key:'approval-'+client.uid(),
           });
           if (signal.aborted || !row.isConnected) return;
           revision++; // Discard any older list still in flight.
@@ -587,7 +594,8 @@ window.createLoomChat = function createLoomChat(client, node, open, configure, a
           refresh();
         } catch (err) {
           if (!signal.aborted) error.textContent='审批未确认。'+err.message;
-          approve.disabled=reject.disabled=false;
+          reject.disabled=reason.disabled=false;
+          reason.oninput();
         }
       }
       return row;

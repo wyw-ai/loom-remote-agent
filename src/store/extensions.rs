@@ -109,12 +109,16 @@ impl Store {
         cid: &str,
         approver: &str,
         allow: bool,
+        reason: Option<&str>,
         expected_args: &Value,
         key: &str,
     ) -> Result<Value> {
         self.tx(|c| {
             let op = format!("approval:{cid}");
-            let input = json!({"approver":approver,"allow":allow,"arguments":expected_args});
+            let mut input = json!({"approver":approver,"allow":allow,"arguments":expected_args});
+            if let Some(reason) = reason {
+                input["reason"] = reason.into();
+            }
             let mut call = load(c, owner, "tool_call", cid)?;
             if replay(c, owner, &op, Some(key), &input)?.is_some() {
                 return Ok(call);

@@ -55,6 +55,12 @@ impl Offer<'_> {
 
 fn result_of(call: &Value) -> Value {
     if call["status"] == "failed" {
+        // Only include text explicitly supplied by the authenticated reviewer.
+        // A remote error cannot impersonate a local approval decision.
+        let decision = &call["approval_decision"];
+        if decision["allow"] == false && let Some(reason) = decision["reason"].as_str() {
+            return json!({"error":"approval denied","reason":reason,"retryable":false});
+        }
         errors::model_result(&call["error"])
     } else {
         call["result"].clone()
@@ -145,7 +151,7 @@ pub(super) async fn top(
         _ if offer.contains(name) => {
             let native_builtins = !offer.contains("code_exec");
             match routing::resolve(dir, name, &mut args, |t| {
-                t["direct"] == true || (native_builtins && t["source"] == "builtin")
+                t["direct"] == true || (native_builtins && (t["source"] == "builtin" || discovery::native_app(t)))
             }) {
                 Ok(id) => (id, "direct"),
                 Err(error) => {
@@ -466,11 +472,16 @@ async fn invoke(app: &App, w: &Work, dir: &[Value], call: &Value) -> Result<Valu
         }
         if !app.db.renew(w,app.cfg.lease_seconds)?{bail!("run is no longer active")}
         if tool["source"]=="builtin" && matches!(id,"discover_capabilities"|"select_capabilities"|"request_access"){
-            return access::execute(app,w,call);
+            return access::execute(app,w,call).await;
         }
         crate::catalog::Catalog::check_access_args(&w.run,&tool,args).map_err(anyhow::Error::msg)?;
         if install::prepare(app,w,&tool,call)?{return Ok(pending(s(call,"id")?))}
-        let host_review=tool["source"]=="oi" && app.catalog.native_config(&tool).map_err(anyhow::Error::msg)?.is_some_and(|ep|ep.requires_approval(&tool));
+        let host_review=tool["source"]=="oi" && match app.catalog.native_config(&tool).map_err(anyhow::Error::msg)? {
+            Some(endpoint) => endpoint.requires_approval(&tool),
+            None if call["entry"]=="program" && call["parent_id"].is_string() =>
+                app.db.executor(owner,agent)?.context("executor revoked")?.1.requires_approval(&tool),
+            None => false,
+        };
         if (host_review||tool["requires_approval"]==true||tool["approval"]=="required") && call["status"]!="approved"{
             app.db.update_call(w,"tool_call",s(call,"id")?,json!({"status":"awaiting_approval"}))?;
             return Ok(pending(s(call,"id")?))

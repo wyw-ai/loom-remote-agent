@@ -220,10 +220,10 @@ async function test(page) {
   await assertFitsHorizontally(page,'#desk-panel','.da-panel','.da-install','.da-install-fields');
   await screenshot('agent-install-mobile');
   await page.setViewportSize({width:1350,height:890});
-  for (const bad of ['*','bundle:workspace','polaris-b/browser','shell，browser']) {
+  for (const bad of ['*','bundle:','bundle:bundle:base','polaris-b/browser','shell，browser']) {
     await names.fill(bad);
     await click(access,'保存授权');
-    await access.getByText(/不支持发布者前缀/).waitFor();
+    await access.getByText(/不支持通配符/).waitFor();
   }
   assert.deepEqual(patches,[]);
   const saveGrant = async (text,expected) => {
@@ -235,7 +235,7 @@ async function test(page) {
       device_apps:{...originalGrants.device_apps,windows:{publisher:'polaris-b',packages:expected}}}});
   };
   await saveGrant('',[]);
-  await saveGrant(' browser, Test-App, browser ',['browser','Test-App']);
+  await saveGrant(' browser, Test-App, browser, bundle:Test-App ',['browser','Test-App','bundle:Test-App']);
   await target.selectOption('offline');
   await access.locator('summary').click();
   assert.equal(await names.inputValue(),'Clock');
@@ -244,7 +244,7 @@ async function test(page) {
   await access.getByRole('button',{name:'撤销授权'}).waitFor();
   await target.selectOption('windows');
   await access.locator('summary').click();
-  assert.equal(await names.inputValue(),'browser, Test-App');
+  assert.equal(await names.inputValue(),'browser, Test-App, bundle:Test-App');
   await screenshot('agent-install');
   // Another administrator edited the Agent. A stale form must not overwrite it.
   agent = {...agent,revision:'r-other'};

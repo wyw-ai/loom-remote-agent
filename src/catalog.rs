@@ -667,6 +667,9 @@ impl Catalog {
                 continue;
             }
             let mut d = src.clone();
+            if src["source"] == "oi" && self.review_oi(string(a, "owner")?) {
+                d["requires_approval"] = json!(true);
+            }
             if let Some(instance) = src["instance"].as_str() {
                 d["agent_revision"] = a["revision"].clone();
                 d["agent_config_revision"] = json!(sha(&a["extensions"][instance]));

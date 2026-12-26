@@ -170,6 +170,8 @@ fn project_result(value: &Value) -> ApiResult {
                                 "kind",
                                 "publisher",
                                 "publisher_allowed",
+                                "entry_app",
+                                "capabilities",
                                 "name",
                                 "version",
                                 "platform",
@@ -303,7 +305,7 @@ async fn reconcile_device(
             let granted = visible_to_agent(&capabilities, connection, channel, row);
             let available = visible_to_agent(&candidates, connection, channel, row);
             row["agent_available"] = json!(granted);
-            if row["ready"] == true && row["bundle"].as_str().is_none_or(str::is_empty) {
+            if row["ready"] == true && row["exports"]["instance_ref"].is_string() {
                 published |= available;
                 pending |= !available;
                 unassigned |= available && !granted;

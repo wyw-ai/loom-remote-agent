@@ -74,12 +74,18 @@ async fn child(app: &App, w: &Work, call: &Value, e: &Envelope) -> Result<Value>
             {
                 bail!("recursive executor")
             }
-            let (from, endpoint) = app
+            let allowed = match app
                 .catalog
                 .native_target(&tool)
                 .map_err(anyhow::Error::msg)?
-                .context("untrusted result route")?;
-            if !executor.allows_result(&from, &endpoint) {
+            {
+                Some((from, endpoint)) => executor.allows_result(&from, &endpoint),
+                None => app
+                    .catalog
+                    .paired_https_result(&tool, &executor)
+                    .map_err(anyhow::Error::msg)?,
+            };
+            if !allowed {
                 bail!("result sharing not granted")
             }
         }
@@ -219,11 +225,20 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
                             binding["instance_peer"].as_str(),
                             binding["instance_ref"].as_str(),
                         );
-                        let Some((from, dest)) = routes
+                        let route = routes
                             .entry(scope)
-                            .or_insert_with(|| app.catalog.native_target(t).ok().flatten())
-                        else {
-                            continue;
+                            .or_insert_with(|| app.catalog.native_target(t));
+                        let (from, dest) = match route.as_ref() {
+                            Ok(Some(target)) => target,
+                            Ok(None) => {
+                                // The local executor receives a descriptor and
+                                // callbacks only. Never expose credential material.
+                                if app.catalog.paired_https_result(t, &config).unwrap_or(false) {
+                                    available.push(t.clone());
+                                }
+                                continue;
+                            }
+                            Err(_) => continue,
                         };
                         if !config.allows_result(from, dest) {
                             continue;

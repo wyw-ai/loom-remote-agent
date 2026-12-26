@@ -431,7 +431,7 @@ fn projected_schemas(catalog: &[Value], goal: bool, visible: &Value) -> Vec<Valu
             .filter(|t| discovery::shown(t, visible, progressive)),
     ) {
         let tool = group.first();
-        if tool["direct"] == true {
+        if tool["direct"] == true || discovery::native_app(tool) {
             tools.push(function(
                 &group.name,
                 tool["description"].as_str().unwrap_or(""),
@@ -502,19 +502,22 @@ fn lua_guidance_matches_the_advertised_call_boundary() {
     }
 }
 
-// If an executor is unavailable the model can still call host-native tools.
-// Do not broaden the OI directory or silently change an OI member's mode.
+// Only a confirmed absence permits native App presentation. Configuration
+// errors and conflicting executors must not silently choose another path.
+fn prepare_execution(app: &App, owner: &str, agent: &str, dir: &mut [Value]) -> bool {
+    let executor = app.db.executor(owner, agent);
+    let code = matches!(executor, Ok(Some(_)))
+        || cfg!(all(debug_assertions, feature = "legacy-fixtures"));
+    discovery::present_apps(dir, !code && matches!(executor, Ok(None)));
+    code
+}
 fn executable_schemas(
-    app: &App,
-    owner: &str,
-    agent: &str,
+    code: bool,
     dir: &[Value],
     goal: bool,
     visible: &Value,
 ) -> Vec<Value> {
-    if matches!(app.db.executor(owner, agent), Ok(Some(_)))
-        || cfg!(all(debug_assertions, feature = "legacy-fixtures"))
-    {
+    if code {
         return projected_schemas(dir, goal, visible);
     }
     let mut local = dir.to_vec();
@@ -668,7 +671,8 @@ fn preview_change(
             .run_tools(owner, false, agent_id, &session)
             .map_err(anyhow::Error::msg)?
     };
-    let directory = objects(&directory);
+    let mut directory = objects(&directory);
+    let code = prepare_execution(app, owner, agent_id, &mut directory);
     let mut history = chat_history(&app.db.history(owner, sid)?);
     context::bound_tool_results(
         &mut history,
@@ -679,7 +683,7 @@ fn preview_change(
     )?;
     let conversation = select_context(app, owner, agent_id, &history, None)?.unwrap_or(history);
     let sections = sections_for(app, owner, agent_id, &directory, &session["workspace"])?;
-    let mut preview = json!({"messages":context::build_messages(agent["system_prompt"].as_str().unwrap_or(crate::store::DEFAULT_SYSTEM_PROMPT),&sections,&conversation,None,false),"tools":executable_schemas(app,owner,agent_id,&directory,false,&Value::Null)});
+    let mut preview = json!({"messages":context::build_messages(agent["system_prompt"].as_str().unwrap_or(crate::store::DEFAULT_SYSTEM_PROMPT),&sections,&conversation,None,false),"tools":executable_schemas(code,&directory,false,&Value::Null)});
     if let Some(patch) = patch {
         preview["change"] = crate::catalog::change_receipt(&agent, patch);
         preview["diff"] = json!(diff);
@@ -725,6 +729,7 @@ async fn step(app: &App, w: &Work) -> Result<()> {
     let progress = run["progress_requested"] == true;
     let mut received = Vec::new();
     let mut resumed_refresh = false;
+    let mut resumed_install = None;
     // Finish an explicitly parked asynchronous tool batch before requesting another model turn.
     if !progress && let Some(pending) = run["pending_batch"].as_array() {
         for pair in pending {
@@ -738,6 +743,9 @@ async fn step(app: &App, w: &Work) -> Result<()> {
             if let Some(wait) = result.get("waiting_for") {
                 app.db.finish(w, "waiting", json!({"waiting_for":wait}))?;
                 return Ok(());
+            }
+            if call["tool_id"] == "device_apps" {
+                resumed_install = Some(result.clone());
             }
             let receipt = json!({"role":"tool","tool_call_id":pair["provider_id"],"content":result.to_string()});
             received.push(receipt.clone());
@@ -833,6 +841,7 @@ async fn step(app: &App, w: &Work) -> Result<()> {
         app.catalog.describe_hosts(run, &mut directory);
     }
     // The current selection, schemas and target directory must advance together.
+    let code = !branch && prepare_execution(app, owner, agent_id, &mut directory);
     let prompt_directory = &directory;
     let boundary;
     let w = if !progress
@@ -862,6 +871,10 @@ async fn step(app: &App, w: &Work) -> Result<()> {
         w
     };
     let run = &w.run;
+    let mut disclosed = run["disclosed_host_tools"].clone();
+    if !code && let Some(receipt) = resumed_install {
+        discovery::disclose_installed(&mut disclosed, &receipt);
+    }
     let mut schema = if progress || final_round {
         vec![]
     } else if branch {
@@ -870,8 +883,8 @@ async fn step(app: &App, w: &Work) -> Result<()> {
             .filter(|t| t["function"]["name"] == "sessions_history")
             .collect()
     } else {
-        // A nominated tool is visible for this request only. Only an actual
-        // search below updates the Run's persistent presentation list.
+        // Nominations last for one request. Search and confirmed installation
+        // update the Run's presentation list, never the authorization policy.
         let visible = discovery::nomination(run, prompt_directory).and_then(|tool| {
             let id = tool["id"].as_str()?;
             app.catalog
@@ -880,12 +893,10 @@ async fn step(app: &App, w: &Work) -> Result<()> {
             Some(json!([id]))
         });
         executable_schemas(
-            app,
-            owner,
-            agent_id,
+            code,
             prompt_directory,
             goal.is_some() && run["goal_completed"] != true,
-            visible.as_ref().unwrap_or(&run["disclosed_host_tools"]),
+            visible.as_ref().unwrap_or(&disclosed),
         )
     };
     // A deferred signature discovered now would first be usable after the
@@ -1388,7 +1399,6 @@ async fn step(app: &App, w: &Work) -> Result<()> {
     let mut pending = vec![];
     let mut waits = vec![];
     let mut marked = run["goal_completed"] == true;
-    let mut disclosed = run["disclosed_host_tools"].clone();
     let mut stalled = true;
     for (i, req) in requests.iter().enumerate() {
         let name = s(&req["function"], "name")?;
@@ -1419,6 +1429,9 @@ async fn step(app: &App, w: &Work) -> Result<()> {
             requests.len(),
         )
         .await?;
+        if !code && name == "device_apps" {
+            discovery::disclose_installed(&mut disclosed, &out);
+        }
         if name == "search_tools" {
             let receipt = discovery::receipt(run, &transcript, &disclosed, req, &out);
             let repeated = receipt["discovery_repeated"] == true;

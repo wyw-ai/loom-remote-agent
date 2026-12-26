@@ -172,7 +172,7 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
     // OIC marks approved publishers in this device's catalog. Never infer a
     // publisher from the device label, current connection or installed apps.
     const publishers = new Set(catalog.map(group => group[0])
-      .filter(row => row.kind === 'app' && row.publisher_allowed === true).map(row => row.publisher));
+      .filter(row => (row.kind === 'app' || (row.kind === 'bundle' && row.entry_app)) && row.publisher_allowed === true).map(row => row.publisher));
     function report(message, error = false) {
       status.textContent = message;
       status.classList.toggle('error',error);
@@ -208,16 +208,16 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
       body.append(toggle,node('p','', '仅允许「' + (agent.name || agent.id) + '」在「' + labelOf(device) +
         '」查找和安装所选发布者的应用。不能升级或卸载，也不会扩大本机授权。'));
       if (!publishers.size) body.append(node('p','','请检查设备连接和本机授权。当前仅可撤销已有授权。'));
-      const help = node('p','','用英文逗号分隔包名，不填发布者前缀。该发布者的其他应用需管理员批准，留空则每次都要批准。');
+      const help = node('p','','用英文逗号分隔。应用填包名，单入口 Bundle 填 bundle:包名。清单外的安装需管理员批准，留空则每次都要批准。');
       const save = button('保存授权',async () => {
         if (!currentView()) return;
         const next = {__proto__:null,...devices};
         if (enabled.checked) {
           if (!publishers.has(publisher.value)) return report('请选择已获本机授权的发布者。',true);
           const names = packages.value.trim() ? packages.value.split(',').map(s => s.trim()) : [];
-          if (names.some(name => !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(name)))
-            return report('请用英文逗号分隔单个应用包名，不支持发布者前缀、Bundle 或通配符。',true);
-          if (names.some(name => /^oic$/i.test(name))) return report('不能授权安装设备管理程序。',true);
+          if (names.some(name => !/^(?:bundle:)?[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(name)))
+            return report('请填应用包名或 bundle:包名，用英文逗号分隔，不支持通配符。',true);
+          if (names.some(name => /^(?:bundle:)?oic$/i.test(name))) return report('不能授权安装设备管理程序。',true);
           next[device.channel] = {publisher:publisher.value,packages:[...new Set(names)]};
         } else delete next[device.channel];
         form.disabled = true;
