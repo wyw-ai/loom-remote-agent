@@ -14,6 +14,7 @@ window.createLoomDesk = function createLoomDesk(client) {
     plugins: '插件',
     oi: 'OI 连接',
     routes: '模型路由',
+    accounts: '已连接账号',
     discover: '发现应用',
     devices: '我的设备',
     workspaces: '设备与工作区',
@@ -217,6 +218,7 @@ window.createLoomDesk = function createLoomDesk(client) {
       ['', ['overview', 'chat']],
       ['运行观察', ['runs', 'events', 'dispatches']],
       ['资源管理', ['agents', 'routes', 'tools', 'plugins', 'host']],
+      ...(permitted('connected-accounts/github') ? [['个人设置', ['accounts']]] : []),
       ...(id?.admin ? [['Loom OI', ['discover', 'devices', 'workspaces', 'oi']]] : []),
     ];
     for (const [name, sections] of groups) {
@@ -1268,6 +1270,94 @@ window.createLoomDesk = function createLoomDesk(client) {
       () => identity?.admin,
     );
   }
+  async function accountsView(_, refreshing, {signal}) {
+    const actor = identity;
+    const path = 'connected-accounts/github';
+    if (!permitted(path)) throw Error('当前身份无法管理个人账号。');
+    const card = node('section', 'oi-instance github-account');
+    card.setAttribute('aria-label', 'GitHub');
+    const title = node('div', 'oi-connection');
+    const status = node('span', 'oi-state');
+    status.setAttribute('role', 'status');
+    title.append(node('h3', '', 'GitHub'), status);
+    const detail = node('div', 'oi-pairing');
+    const actions = controls();
+    card.append(title, detail, actions);
+    const alive = () => !signal.aborted && identity === actor;
+    let timer, version = 0;
+    signal.addEventListener('abort', () => clearTimeout(timer), {once:true});
+    async function send(action, body = {}) {
+      if (!alive()) return;
+      clearTimeout(timer);
+      const turn = ++version;
+      notice('');
+      if (action !== 'poll') actions.inert = true;
+      try {
+        const next = await client.request(path + '/' + action, {method:'POST', body, signal});
+        if (!alive() || version !== turn) return;
+        if (action === 'poll' && next.pending) schedule(next.interval);
+        else render(next);
+      } catch (error) {
+        if (!alive() || version !== turn) return;
+        if (error.status === 410) {
+          await open('accounts', undefined, {replace:true, message:error.message});
+        } else {
+          notice(error.message + ' 可刷新页面查看当前状态。', true);
+        }
+      } finally {
+        if (turn === version) actions.inert = false;
+      }
+    }
+    function schedule(interval) {
+      timer = setTimeout(() => send('poll'), interval * 1000);
+    }
+    function render(state) {
+      if (!alive()) return;
+      detail.replaceChildren();
+      actions.replaceChildren();
+      status.classList.toggle('ready', !!state.authenticated);
+      if (state.pending) {
+        status.textContent = '等待 GitHub 授权';
+        const link = node('a', 'desk-link', '打开 GitHub 授权页 ↗');
+        link.href = state.verification_uri;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        const expiry = new Date(Date.now() + state.expires_in * 1000).toLocaleTimeString('zh-CN', {hour12:false});
+        detail.append(node('p', '', '在 GitHub 授权页输入下方验证码。确认账号和仓库范围后，这里会自动更新。'),
+          node('code', 'oi-user-code', state.user_code),
+          node('small', '', expiry + ' 前有效。只在 github.com 输入，请勿发到对话中。'));
+        actions.append(link, button('取消登录', () => send('logout')));
+        schedule(state.interval);
+      } else if (state.authenticated) {
+        status.textContent = '已连接 · @' + state.login;
+        detail.append(node('p', '', '已通过 ' + (state.mode === 'gh_cli' ? '本机 GitHub CLI' : 'GitHub App') +
+          ' 登录。可接入公开仓库和此账号已授权的私有仓库。'));
+        actions.append(button('断开连接', () => {
+          if (window.confirm('断开 @' + state.login + ' 的个人连接？已单独授权的自动化任务不受影响。'))
+            return send('logout');
+        }));
+      } else {
+        status.textContent = '未连接';
+        detail.append(node('p', '', '公开仓库无需登录。要接入私有仓库，请连接有访问权限的 GitHub 账号。'));
+        if (state.methods.includes('device')) {
+          actions.append(button('登录 GitHub', () => send('login', {method:'device'}), 'desk-button primary'));
+        }
+        if (state.methods.includes('gh_cli')) {
+          actions.append(button('使用本机 GitHub CLI · @' + state.gh_login, () => {
+            if (window.confirm('允许当前 RA 账户通过 GitHub 服务所在电脑上的 GitHub CLI 使用 @' +
+              state.gh_login + ' 访问其获准的私有仓库？'))
+              return send('login', {method:'gh_cli', confirm:true});
+          }, actions.childElementCount ? 'desk-button' : 'desk-button primary'));
+        }
+        if (!actions.childElementCount)
+          detail.append(node('small', '', '此账户尚未启用 GitHub 登录，请联系管理员。'));
+      }
+      actions.hidden = !actions.childElementCount;
+    }
+    render(await activeRead(path));
+    return [card, node('p', 'ws-explain',
+      '只有已获授权的 Agent 才能使用对应的 GitHub 能力。断开个人连接不影响独立授权的自动化任务。')];
+  }
   async function routesView(id) {
     if (!identity.admin) throw Error('模型路由仅管理员可配置');
     const rows = await activeRead('model-routes');
@@ -2156,6 +2246,7 @@ window.createLoomDesk = function createLoomDesk(client) {
     agents: agentView,
     plugins: pluginsView,
     routes: routesView,
+    accounts: accountsView,
     tools: toolsView,
     sets: setsView,
     connections: connectionsView,

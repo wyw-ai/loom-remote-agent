@@ -22,6 +22,14 @@
 
 浏览器通过 `/api/webui/session` 建立、恢复或撤销登录。宿主只保存随机凭据及其身份绑定的摘要和到期时间。业务请求必须同时携带 HttpOnly、Secure、SameSite=Strict Cookie 和匹配当前登录的 `X-Loom-WebUI` 请求头。显式 Bearer 认证优先，现有 API 客户端保持原用法。
 
+<a id="github-account"></a>
+
+### 可选的 GitHub 个人连接
+
+公开仓库无需 GitHub 登录。要接入私有仓库，用户从齿轮进入「个人设置 → 已连接账号」，也可搜索 GitHub 或直达 `/webui/#view=accounts`。按服务端可用方式在 GitHub 授权页输入短码，或明确确认页面列出的本机 GitHub CLI 账号。页面显示连接状态与账号名，支持取消登录和断开个人连接。切换 RA 账户不沿用上一人的授权页面。退出 RA 浏览器登录与断开 GitHub 连接是两个操作。
+
+验收时先用空白 Agent 对照工具目录。登录不授予新的 OI 权限，也不增加固定工具。对已获准使用个人实例的 Agent，分别检查匿名访问公开仓库、以本人权限访问私有仓库、断开后恢复匿名。独立授权的自动化任务应可继续使用其自身权限。[接口和部署](../reference/contracts.md#github-account) · [隔离浏览器测试](../../../tests/github_account_e2e.py)使用模拟服务检查登录、轮询、取消、身份隔离和工具目录，真实仓库访问需与 OI 实例联验。
+
 ## 已确认的产品范围
 
 ### 从聊天进入管理，再回到原会话

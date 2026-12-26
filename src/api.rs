@@ -8,6 +8,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
+mod github_account;
 mod interpret;
 #[cfg(test)]
 mod model_routes_tests;
@@ -251,6 +252,7 @@ async fn handle(
     if matches!(
         parts.as_slice(),
         ["chat"]
+            | ["connected-accounts", ..]
             | ["access-requests"]
             | ["oi", "device-invitations", ..]
             | ["agents", _, "device-apps", ..]
@@ -274,6 +276,15 @@ async fn route(
     // Another process sharing this HOME may have changed the routes since
     // the last request; agent and Run validation read the refreshed catalog.
     app.refresh_model_routes()?;
+    if let ["connected-accounts", "github", rest @ ..] = p {
+        if who.source {
+            return Err(deny());
+        }
+        if !q.is_empty() {
+            return Err(bad("GitHub account operations take no query parameters"));
+        }
+        return github_account::handle(&app.http, who, method, rest, &body).await;
+    }
     if p == ["chat"] {
         if who.source {
             return Err(deny());

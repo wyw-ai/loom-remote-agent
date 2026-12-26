@@ -12,6 +12,11 @@
 }
 .oi-pairing p { margin: 0; }
 .oi-user-code { font-size: var(--text-lg); letter-spacing: .12em; user-select: all; }
+.github-account { line-height: 1.6; overflow-wrap: anywhere; }
+.github-account .oi-state { min-width: 0; }
+.github-account .oi-state::before { flex-shrink: 0; }
+.github-account .desk-button { white-space: normal; }
+.github-account .oi-pairing small { font-family: inherit; }
 .oi-workspace, .oi-instances, .ws-host {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

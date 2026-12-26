@@ -8,6 +8,7 @@ RA 的主干构建、DevOps 签收与滚动更新见[更新目标](goals/project
 
 | 读者要解决的问题 | 从哪里开始 |
 | --- | --- |
+| 如何匿名接入 GitHub 公开仓库，按个人权限访问私有仓库？ | [网页登录和验收](goals/webui.md#github-account) · [个人映射与接口](reference/contracts.md#github-account) |
 | 在 RA 网页拉两个 Agent 进群，谁收件、谁决定是否参与？ | [目标和验收](goals/project.md#agent-chat) · [官方 Chat 插件](reference/chat.md) |
 | 多群和私聊交叉时，如何接待、续办和修订判断规则？ | [Matter 路由与自我管理](reference/matter-routing.md) · [无引用验收](reference/chat.md#交流延续与归属) |
 | 新建 Agent 如何在自己的目录工作，交付到另一台电脑？ | [默认能力和 Word 验收](goals/oi-http-workspaces.md#first-use) · [感知、授权、装配](reference/oi-http-workspaces.md#first-use) |

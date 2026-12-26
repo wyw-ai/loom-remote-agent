@@ -224,21 +224,43 @@ pub(super) fn close(messages: &mut Vec<Value>) {
     });
 }
 
-// Only the validated installation receipt can nominate newly selected App
-// operations before their first search. The next request still intersects
-// these names with the pinned Run directory and ordinary App restrictions.
-pub(super) fn disclose_installed(previous: &mut Value, result: &Value) {
-    if result["installed"] != true
-        || result["selected"] == false
-        || !result["refresh"]["revision"].is_number()
-    {
-        return;
-    }
-    let names = result["tools"]
+// An external tool cannot nominate names by returning a lookalike receipt.
+pub(super) fn activates(directory: &[Value], id: &str) -> bool {
+    matches!(id, "device_apps" | "request_access" | "select_capabilities")
+        && directory
+            .iter()
+            .any(|t| t["source"] == "builtin" && t["id"] == id)
+}
+
+// Record names even before the fourth deferred operation switches the Run
+// to progressive disclosure. Only a committed host receipt can nominate an
+// App without search. The next request still intersects these names with
+// its pinned directory, native App eligibility and current target set.
+pub(super) fn disclose_activation(previous: &mut Value, id: &str, result: &Value) {
+    let (routes, target) = match id {
+        "device_apps"
+            if result["installed"] == true
+                && result["selected"] != false
+                && result["refresh"]["revision"].is_number() =>
+        {
+            (&result["tools"], None)
+        }
+        "request_access" | "select_capabilities"
+            if result["status"] == "active"
+                && result["kind"] == "app"
+                && result["scope"] == "run"
+                && result["revision"].is_number()
+                && result["target"].is_string() =>
+        {
+            (&result["added_routes"], Some(&result["target"]))
+        }
+        _ => return,
+    };
+    let names = routes
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|t| t["target"].is_string())
+        .filter(|t| t["target"].is_string() && target.is_none_or(|wanted| t["target"] == *wanted))
         .filter_map(|t| t["name"].as_str())
         .filter(|name| !name.is_empty() && name.len() <= 64);
     let mut ids = Vec::new();
@@ -907,6 +929,42 @@ mod tests {
     }
 
     #[test]
+    fn run_access_nominates_only_confirmed_app_routes_within_the_shared_limit() {
+        let id = "request_access";
+        let mut receipt = json!({"kind":"app","status":"active","scope":"run","target":"desk/docs",
+            "revision":2,"added_routes":[{"name":"other","target":"lab/docs"}]});
+        for n in 0..9 {
+            receipt["added_routes"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"name":format!("docs_{n}"),"target":"desk/docs"}));
+        }
+        assert!(!activates(&[json!({"id":id,"source":"host"})], id));
+        assert!(activates(&[json!({"id":id,"source":"builtin"})], id));
+        let mut visible = json!(["prior"]);
+        for (field, value) in [
+            ("status", json!("denied")),
+            ("revision", Value::Null),
+            ("scope", json!("other")),
+            ("kind", json!("workspace")),
+        ] {
+            let mut invalid = receipt.clone();
+            invalid[field] = value;
+            disclose_activation(&mut visible, id, &invalid);
+            assert_eq!(visible, json!(["prior"]));
+        }
+        disclose_activation(&mut visible, "refresh_context", &receipt);
+        assert_eq!(visible, json!(["prior"]));
+        for action in [id, "select_capabilities"] {
+            disclose_activation(&mut visible, action, &receipt);
+            assert_eq!(
+                visible,
+                json!((0..8).map(|n| format!("docs_{n}")).collect::<Vec<_>>())
+            );
+        }
+    }
+
+    #[test]
     fn installed_apps_without_executor_use_search_and_full_target_resolution() {
         let app = |host: &str, action: &str| {
             let mut t = tool(
@@ -940,7 +998,7 @@ mod tests {
             {"name":"reports_inspect","target":"desk/reports"},
             {"name":"reports_update","target":"desk/reports"},
             {"name":"not_in_session","target":"desk/reports"}]});
-        disclose_installed(&mut installed, &receipt);
+        disclose_activation(&mut installed, "device_apps", &receipt);
         let refreshed = executable_schemas(false, &directory, false, &installed);
         assert!(names(&refreshed).contains(&json!("reports_inspect")));
         assert!(names(&refreshed).contains(&json!("reports_update")));
@@ -948,7 +1006,7 @@ mod tests {
         let mut failed = Value::Null;
         let mut unconfirmed = receipt.clone();
         unconfirmed["selected"] = json!(false);
-        disclose_installed(&mut failed, &unconfirmed);
+        disclose_activation(&mut failed, "device_apps", &unconfirmed);
         assert_eq!(failed, Value::Null);
         let found = search(&directory, &live, &json!({"query":"reports_inspect"})).unwrap();
         assert_eq!(found["items"][0]["available"], "next_request");

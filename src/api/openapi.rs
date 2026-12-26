@@ -101,6 +101,12 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
     if !who.source {
         routes.push(("agents/{id}/interpret", "post"));
         routes.push(("chat", "get post"));
+        routes.extend([
+            ("connected-accounts/github", "get"),
+            ("connected-accounts/github/login", "post"),
+            ("connected-accounts/github/poll", "post"),
+            ("connected-accounts/github/logout", "post"),
+        ]);
     }
     if !who.source || who.admin {
         routes.push(("sessions/{id}/wakeups", "get post"));
@@ -291,6 +297,24 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                         "type":"object","required":["action","arguments"],"additionalProperties":false,
                         "properties":{"action":{"type":"string"},"arguments":{"type":"object"}}
                     }}}});
+                }
+            }
+            if path.starts_with("connected-accounts/github") {
+                op["summary"] = json!(match path.rsplit('/').next() {
+                    Some("login") =>
+                        "Request a device code or confirm the configured local GitHub CLI account",
+                    Some("poll") => "Check the signed-in user's pending GitHub device login",
+                    Some("logout") =>
+                        "Disconnect the user's GitHub account or cancel a pending login",
+                    _ => "Show personal GitHub connection status for this RA owner and subject",
+                });
+                if path.ends_with("/login") {
+                    op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{
+                        "oneOf":[{"const":{"method":"device"}},{"const":{"method":"gh_cli","confirm":true}}]
+                    }}}});
+                } else if method == "post" {
+                    op["requestBody"]["content"]["application/json"]["schema"] =
+                        json!({"type":"object","additionalProperties":false});
                 }
             }
             if path == "oi/connect" {

@@ -16,6 +16,30 @@
 
 投递规则允许使用 Lua 根据本次触发决定是否投、投给谁以及携带什么。用于评审的路径包括 `POST /api/events/{id}/deliveries` 和 `/api/dispatches`。实现时应明确资源所在作用域、可重试操作和已受理工作的查询方式。具体方法和路径见[REST 候选目录](../../goal-shaping/archive/loom-agent/2026-11-23-initial/overview.md#rest-api)。
 
+<a id="github-account"></a>
+
+### GitHub 个人连接
+
+RA 在[已连接账号](../goals/webui.md#github-account)中管理当前用户的 GitHub 登录。匿名使用公开仓库时，RA 无需配置个人连接。要启用登录，在受信主机启动 `github-use` 的 broker，给每位用户配置独立主体和管理密钥，允许 `status`、`login`、`poll`、`logout`。每个 RA API 副本用环境变量 `LOOM_GITHUB_ACCOUNTS` 声明映射，例如
+
+```json
+[{"owner":"team","subject":"alice","base_url":"http://127.0.0.1:8765","token_env":"RA_GITHUB_ALICE"}]
+```
+
+`RA_GITHUB_ALICE` 由部署者注入对应主体的 broker Bearer。密钥只供受信服务使用，不能放在 Agent 工作区、会话或浏览器。地址只含协议、主机和端口，非回环地址必须用 HTTPS。多个 API 副本应指向保存同一登录状态的服务。每个 `(owner, subject)` 和密钥均须唯一。省略 `subject` 时取 `owner`。服务端从已认证身份确定两项，管理员也只能操作自己的连接。来源身份 `source` 无此接口。仅限单人使用的开发机可启用本机 CLI，页面会展示 broker 上配置的账号名。
+
+所有路径以 `/api/connected-accounts/github` 开头，均不接受查询参数。请求沿用 RA 的身份验证。响应只显示登录状态、可用方式和本人的验证信息。
+
+| 请求 | 请求体 | 结果 |
+| --- | --- | --- |
+| `GET` 根路径 | 无 | 未映射时 `configured:false`。状态包含 `mode`、`authenticated`、`login`、`methods`、`pending`。已发起设备登录时可恢复短码与轮询。 |
+| `POST /login` | `{"method":"device"}` | 返回短码 `user_code`、`verification_uri`、剩余秒数 `expires_in` 和轮询间隔秒数 `interval`。只在 `https://github.com/login/device` 使用短码。 |
+| `POST /login` | `{"method":"gh_cli","confirm":true}` | 本人明确确认后使用 broker 主机已登录的 GitHub CLI 账号。 |
+| `POST /poll` | `{}` | 等待时返回 `pending:true` 和新间隔，成功后返回连接状态。拒绝或过期返回 410。 |
+| `POST /logout` | `{}` | 取消待确认的登录或断开个人连接，恢复匿名。 |
+
+RA 只向配置的 broker 发送相应控制请求。GitHub 凭证、内部设备码和 broker 原始错误不进入浏览器或模型。Agent 通过[既有 OI 选择和授权](oi-http-workspaces.md#app-selection)使用对应实例。部署者在受信的 OI 侧将实例与调用身份映射到同一主体的只读密钥 `reader_key_file`，DevOps 下载使用 `fetch_key_file`，RA 登录使用 `key_file`。三种密钥各自独立。私有仓库范围受个人权限、应用授权和 broker 策略共同限制。独立的 GitHub App 安装授权使用不同主体，个人断开操作不修改它。
+
 ### Session 继续与停止
 
 `POST /api/sessions/{id}/control` 使用账户 Bearer 和 `Idempotency-Key`。同一 Session、同一键和相同请求返回首次结果。响应包含 `applied`、`run_id` 和 `event_id`，实际生效时还返回 `delivery_id`。

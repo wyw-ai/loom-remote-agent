@@ -729,23 +729,24 @@ async fn step(app: &App, w: &Work) -> Result<()> {
     let progress = run["progress_requested"] == true;
     let mut received = Vec::new();
     let mut resumed_refresh = false;
-    let mut resumed_install = None;
+    let mut resumed_activation = None;
     // Finish an explicitly parked asynchronous tool batch before requesting another model turn.
     if !progress && let Some(pending) = run["pending_batch"].as_array() {
         for pair in pending {
             let call = app.db.get(owner, "tool_call", s(pair, "id")?)?;
-            resumed_refresh |= call["entry"] == "refresh"
-                || matches!(
-                    call["tool_id"].as_str(),
-                    Some("device_apps" | "request_access" | "select_capabilities")
-                );
+            let activation = call["tool_id"].as_str().filter(|id| {
+                call["directory"]
+                    .as_array()
+                    .is_some_and(|dir| discovery::activates(dir, id))
+            });
+            resumed_refresh |= call["entry"] == "refresh" || activation.is_some();
             let result = tools::resume(app, w, &call).await?;
             if let Some(wait) = result.get("waiting_for") {
                 app.db.finish(w, "waiting", json!({"waiting_for":wait}))?;
                 return Ok(());
             }
-            if call["tool_id"] == "device_apps" {
-                resumed_install = Some(result.clone());
+            if let Some(id) = activation {
+                resumed_activation = Some((id.to_owned(), result.clone()));
             }
             let receipt = json!({"role":"tool","tool_call_id":pair["provider_id"],"content":result.to_string()});
             received.push(receipt.clone());
@@ -872,8 +873,8 @@ async fn step(app: &App, w: &Work) -> Result<()> {
     };
     let run = &w.run;
     let mut disclosed = run["disclosed_host_tools"].clone();
-    if !code && let Some(receipt) = resumed_install {
-        discovery::disclose_installed(&mut disclosed, &receipt);
+    if !code && let Some((id, receipt)) = resumed_activation {
+        discovery::disclose_activation(&mut disclosed, &id, &receipt);
     }
     let mut schema = if progress || final_round {
         vec![]
@@ -883,7 +884,7 @@ async fn step(app: &App, w: &Work) -> Result<()> {
             .filter(|t| t["function"]["name"] == "sessions_history")
             .collect()
     } else {
-        // Nominations last for one request. Search and confirmed installation
+        // Nominations last for one request. Search and confirmed activation
         // update the Run's presentation list, never the authorization policy.
         let visible = discovery::nomination(run, prompt_directory).and_then(|tool| {
             let id = tool["id"].as_str()?;
@@ -1429,8 +1430,8 @@ async fn step(app: &App, w: &Work) -> Result<()> {
             requests.len(),
         )
         .await?;
-        if !code && name == "device_apps" {
-            discovery::disclose_installed(&mut disclosed, &out);
+        if !code && discovery::activates(&directory, name) {
+            discovery::disclose_activation(&mut disclosed, name, &out);
         }
         if name == "search_tools" {
             let receipt = discovery::receipt(run, &transcript, &disclosed, req, &out);

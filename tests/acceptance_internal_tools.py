@@ -315,6 +315,58 @@ class InternalTools(unittest.TestCase):
             self.assertEqual(app.wait(rid)["status"],"completed")
             self.assertEqual(len(peer.calls),1)
 
+    def test_run_activation_keeps_new_app_signatures_when_the_fourth_action_is_selected(self):
+        peer, _, env = self.start_peer()
+        peer.instances = {"docs": ["lookup", "publish", "review", "update", "delete"]}
+        conn = "oi-" + hashlib.sha256(b"ois-native").hexdigest()[:16]
+        env["LOOM_AGENT_DEFAULTS_JSON"] = json.dumps({
+            "qa": {"discover_connections": [conn], "require_approval": True}
+        })
+        with Instance(env) as app:
+            _, admin = self.connection(app)
+            for review in (True, False):
+                peer.models.clear()
+                peer.calls.clear()
+                agent = "reviewed" if review else "selected"
+                choice = self.choices(admin, agent)["docs"]
+                first, added = ["lookup", "publish"], ["review", "update"]
+                allowed = first if review else first + added
+                admin("PATCH", f"agents/{agent}", {
+                    "allowed_selection": [{**choice, "actions": allowed}], "default_selection": [],
+                })
+                sid = app.api("POST", "sessions", {"agent_id":agent})["id"]
+                activate = ("request_access", {**choice, "actions": added, "reason": "edit document"}) if review else (
+                    "select_capabilities", {**choice, "actions": added})
+                arguments = {"ref": "draft", "changes": {"title": "published"}}
+                peer.steps = [activate, ("docs_update", arguments)]
+                start = json.dumps(["select_capabilities", {**choice, "actions": first}])
+                rid = app.send(sid, "use " + start)["run_id"]
+
+                def pending():
+                    self.assertEqual(app.wait(rid, ("waiting", "completed", "failed"))["status"], "waiting")
+                    calls = app.api("GET", f"runs/{rid}/tool-calls")
+                    self.assertEqual(calls[-1]["status"], "awaiting_approval")
+                    return calls[-1]
+
+                if review:
+                    grant = pending()
+                    self.assertEqual(grant["tool_id"], "request_access")
+                    app.api("POST", f"tool-calls/{grant['id']}/approval",
+                            {"allow":True, "arguments":grant["arguments"]}, token="admin-token", key="grant")
+                action = pending()
+                self.assertEqual(action["arguments"], arguments)
+                self.assertTrue(action["tool_id"].endswith(".update"))
+                self.assertFalse(peer.calls)
+                signatures = [{t["function"]["name"] for t in row["tools"]
+                               if t["function"]["name"].startswith("docs_")} for row in peer.models]
+                self.assertEqual(signatures, [set(), {"docs_lookup", "docs_publish"},
+                                               {"docs_lookup", "docs_publish", "docs_review", "docs_update"}])
+                app.api("POST", f"tool-calls/{action['id']}/approval",
+                        {"allow":True, "arguments":arguments}, token="approve-token", key="execute-" + agent)
+                self.assertEqual(app.wait(rid)["status"], "completed")
+                self.assertEqual([call[1]["arguments"] for call in peer.calls], [arguments])
+                self.assertEqual(app.api("GET", f"sessions/{sid}")["selection"], [])
+
     def test_discovery_requires_configured_connection_and_honors_narrower_rule(self):
         peer, _, env = self.start_peer()
         peer.instances = {"docs":["lookup","publish"], "hidden":["read_file"]}

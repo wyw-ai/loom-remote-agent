@@ -638,6 +638,7 @@ impl Catalog {
         }
         selection["capability_access"] = access;
         receipt["target"] = row["target"].clone();
+        receipt["kind"] = row["kind"].clone();
         receipt["actions"] = json!(names);
         receipt["scope"] = json!("run");
         if create_only {

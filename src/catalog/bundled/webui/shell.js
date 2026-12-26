@@ -42,7 +42,7 @@ window.createLoomShell = function createLoomShell(client) {
     if(isAdmin) add('操作','添加设备','Windows · 设备与工作区',()=>client.openDesk('workspaces'));
     if(isAdmin) add('操作','接入 OI','连接主机 · 查看已发布的应用和工作区',()=>client.openDesk('oi'));
     for(const b of nav.querySelectorAll('[data-section]:not([data-section="oi"])'))
-      add('管控台',b.lastElementChild.textContent,b.dataset.section,()=>b.click());
+      add('管控台',b.lastElementChild.textContent,b.dataset.section==='accounts' ? 'GitHub' : b.dataset.section,()=>b.click());
     for(const s of sessions)
       add('当前 Agent 的会话',s.title,'',()=>client.openSession(s.agent,s.id));
     for(const a of client.listAgents())

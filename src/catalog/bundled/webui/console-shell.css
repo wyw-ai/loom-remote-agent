@@ -92,6 +92,9 @@
 [data-section="dispatches"] .desk-glyph::after { top: 4px; left: 7px; width: 5px; height: 5px; border: solid; border-width: 0 0 1.5px 1.5px; }
 [data-section="agents"] .desk-glyph::before { inset: 0 5px auto; height: 7px; border: 1.5px solid; border-radius: 50%; }
 [data-section="agents"] .desk-glyph::after { inset: 9px 1px 0; border: 1.5px solid; border-radius: 6px 6px 2px 2px; }
+[data-section="accounts"] .desk-glyph::before, [data-section="accounts"] .desk-glyph::after { top: 4px; width: 10px; height: 8px; border: 1.5px solid; border-radius: 5px; }
+[data-section="accounts"] .desk-glyph::before { left: 0; }
+[data-section="accounts"] .desk-glyph::after { right: 0; }
 [data-section="workspaces"] .desk-glyph::before { inset: 4px 0 1px; border: 1.5px solid; border-radius: 2px; }
 [data-section="workspaces"] .desk-glyph::after { inset: 1px 8px auto 0; height: 4px; border: 1.5px solid; border-bottom: 0; border-radius: 2px 3px 0 0; }
 [data-section="tools"] .desk-glyph::before { inset: 2px 1px 10px; border-block: 1.5px solid; }

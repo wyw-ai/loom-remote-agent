@@ -2062,6 +2062,6 @@
   drawer(false);
   updateControls();
   restoreLogin().then(() => {
-    if (!account && !login && !dialog.open && new URLSearchParams(location.hash.slice(1)).get('view') === 'oi') showCredentials();
+    if (!account && !login && !dialog.open && ['oi', 'accounts'].includes(new URLSearchParams(location.hash.slice(1)).get('view'))) showCredentials();
   });
 })();
