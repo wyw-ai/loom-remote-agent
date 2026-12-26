@@ -18,6 +18,6 @@ sha256sum -c SHA256SUMS
 
 ## 自动交付
 
-main 和 codex/** 推送、手动触发产生 Actions 制品 `server-linux-amd64-<完整提交>`。仅 main 额外发布 `loom-ci-<完整提交>` GitHub Release。开发分支不会成为正式的默认更新渠道。
+仅 `main` 推送或对 `main` 手动触发工作流时，生成 Actions 制品 `server-linux-amd64-<完整提交>`。通过构建校验后，发布 `loom-ci-<完整提交>` GitHub Release 与向站点交付候选各自独立。
 
-仓库变量 LOOM_SERVER_DELIVERY 为 true 且 LOOM_SERVER_HOST 已配置时，main 与获准的 codex/gateway-management 分支可通过独立作业向 DevOps 交付候选。该作业使用仅本次有效的 GitHub OIDC 身份，站点独立核对工作流身份、分支、提交与制品。生产部署凭据不进入构建流程。摘要只能验证内容，来源也需核准。登记候选后仍需 DevOps 预览和获准的发布操作。站点保留实际运行版本的来源，不能以分支当前指向代替历史记录。
+仓库变量 LOOM_SERVER_DELIVERY 为 true 且 LOOM_SERVER_HOST 已配置时，仅 `refs/heads/main` 可通过独立作业向 DevOps 交付候选。该作业使用仅本次有效的 GitHub OIDC 身份，站点独立核对工作流身份、分支、提交与制品。生产部署凭据不进入构建流程。摘要只能验证内容，来源也需核准。DevOps 仅接收本仓主干工作流的 `loom-harness`，检查更新只比较已签收的候选和当前运行版。首次换源要明确选择主干候选并保留原 Release。获准后走预览、发布和逐副本健康检查，断线后按原操作号查进度。失败时可选先前可用的 Release 回滚，无需重新构建或升级客户端。站点保留实际运行版本的来源，不能以分支当前指向代替历史记录。

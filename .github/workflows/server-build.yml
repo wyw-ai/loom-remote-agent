@@ -2,7 +2,7 @@ name: Build Linux server
 
 on:
   push:
-    branches: [main, 'codex/**']
+    branches: [main]
   workflow_dispatch:
 
 permissions: {}
@@ -11,6 +11,7 @@ jobs:
   build:
     if: >-
       github.repository == 'wyw-ai/loom-remote-agent' &&
+      github.ref == 'refs/heads/main' &&
       ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     permissions:
@@ -50,7 +51,7 @@ jobs:
     needs: build
     if: >-
       vars.LOOM_SERVER_DELIVERY == 'true' &&
-      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/gateway-management') &&
+      github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     permissions:
