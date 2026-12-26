@@ -114,6 +114,15 @@ impl App {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    if std::env::args_os().skip(1).eq(["--version"]) {
+        println!(
+            "loom-harness {} commit={} loom-core={}",
+            env!("CARGO_PKG_VERSION"),
+            option_env!("LOOM_BUILD_COMMIT").unwrap_or("unknown"),
+            option_env!("LOOM_CORE_COMMIT").unwrap_or("unknown")
+        );
+        return Ok(());
+    }
     database::configure()?;
     let cfg = Arc::new(Config::load()?);
     let state = cfg.home.join("state");

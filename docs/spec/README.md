@@ -1,5 +1,7 @@
 # Loom Remote Agent 规范
 
+RA 服务端独立交付见[更新目标](goals/project.md#server-update)和[构建、版本追溯及交付](reference/server-build.md)。
+
 从[项目目标与职责边界](goals/project.md)开始。Remote Agent 管理 Agent、对话、推理和上下文，保留管理自身状态和上下文的内置工具，外部执行统一经 OI 接入。开发时按[运行架构](architecture/runtime.md)、[双向接入](architecture/oi-integration.md)和各项现行契约核对。
 
 运行实例用 `GET /api/openapi.json` 列出当前身份可用的入口。[部署手册](../../deploy/README.md)说明怎样启动，[跨仓验收](../acceptance/core-oi.md)说明怎样验证，[联验记录](../acceptance/core-oi-results.md)只证明当次所列范围。统一调用身份仍是目标设计，已接入的宿主工具见[当前契约](reference/contracts.md#host-tools)。
