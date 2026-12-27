@@ -183,6 +183,7 @@ async function consoleWorkflow(p) {
   assert.match(elapsed, /秒/);
   assert.doesNotMatch(elapsed, /token/i);
   assert.doesNotMatch(await liveUsage.getAttribute('title'), /—\s*token/i);
+  await slowUsagePoll(p, live.session_id);
   const desktop = p.viewportSize();
   for (const size of [desktop, {width:768,height:900}, {width:390,height:844}, {width:320,height:640}]) {
     await p.setViewportSize(size);
@@ -288,6 +289,34 @@ async function consoleWorkflow(p) {
   await p.waitForURL(url => new URLSearchParams(url.hash.slice(1)).get('session') === pending.session_id);
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await p.setViewportSize({width:1440, height:900});
+}
+
+async function slowUsagePoll(page, sid) {
+  const session = base + '/api/sessions/' + sid;
+  const usage = session + '/usage', runs = session + '/runs';
+  // Hold one real sample through a complete timer tick and into the next.
+  // Releasing it must not drain a queued sample from either of these ticks.
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route(usage, async route => { await held; await route.continue(); }, {times:1});
+  try {
+    await page.waitForRequest(usage);
+    await page.waitForRequest(runs);
+    await page.waitForRequest(runs);
+    const next = page.waitForRequest(r => r.url() === runs || r.url() === usage);
+    const settled = page.waitForResponse(usage);
+    release();
+    await settled;
+    assert.equal((await next).url(), runs, 'No catch-up usage request after a slow sample');
+    await page.waitForResponse(usage);
+  } finally {
+    release();
+  }
+  await page.locator('#session-usage summary').click();
+  const manual = page.waitForResponse(usage);
+  await page.locator('#usage-refresh').click();
+  assert.ok((await manual).ok());
+  await page.keyboard.press('Escape');
 }
 
 async function usageFigures(page) {

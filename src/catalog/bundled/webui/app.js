@@ -1607,7 +1607,7 @@
     }
   }
 
-  async function refresh(t) {
+  async function refresh(t, poll = false) {
     if (t !== thread) return;
     if (t.refreshing) { t.again = true; return; }
     t.refreshing = true;
@@ -1616,6 +1616,7 @@
     const path = 'sessions/' + pathId(t.session.id);
     const options = {signal: t.controller.signal};
     const writes = t.writes;
+    const usageWasLoading = t.usageLoading;
     try {
       // Read committed history after the run snapshot, including its final answer.
       const runs = await request(identity, path + '/runs', options);
@@ -1624,6 +1625,7 @@
       const active = runs.filter(r => !terminal.has(r.status)).at(-1);
       const calls = active ? await request(identity, 'runs/' + pathId(active.id) + '/tool-calls', options) : [];
       if (thread !== t || writes !== t.writes) return;
+      const sameRunPoll = poll && active && t.active?.id === active.id;
       const activityChanged = t.active?.id !== active?.id || t.active?.tool_directory_revision !== active?.tool_directory_revision;
       t.active = active;
       if (activityChanged) renderProjectPicker(workspace);
@@ -1632,7 +1634,9 @@
       updateActivity(t, calls);
       updateConversationPreview(items, t.historyLength);
       showHistory(t, items);
-      refreshUsage(t);
+      // A slow sample may even block the history reads above. Skip overlapping
+      // timer ticks only. Initial, final and user-requested samples still queue.
+      if (!sameRunPoll || (!usageWasLoading && !t.usageLoading)) refreshUsage(t);
       const final = items.at(-1);
       const reply = final?.role==='assistant' ? final.run_id : null;
       if (active || reply !== t.reply) clearSuggestion(t);
@@ -1660,7 +1664,7 @@
       else if (last?.status === 'failed') setStatus('运行失败。' + (last.error || last.stop_reason || ''), 'error');
       else if (last?.status === 'cancelled') setStatus('运行已取消。');
       else setStatus();
-      if (active) t.timer = setTimeout(() => refresh(t), active.status === 'waiting' ? 4000 : 2200);
+      if (active) t.timer = setTimeout(() => refresh(t, true), active.status === 'waiting' ? 4000 : 2200);
     } catch (e) {
       if (thread !== t) return;
       t.failures++;

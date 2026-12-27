@@ -94,10 +94,6 @@ fn postgres(sql: &str) -> String {
             "WHERE suggestion_usage.minute<>excluded.minute OR suggestion_usage.samples<?",
         )
         .replace(
-            "max(coalesce(doc->>'provider_attempts',0),",
-            "greatest(coalesce((doc::jsonb->>'provider_attempts')::bigint,0),",
-        )
-        .replace(
             "json_group_object(status, n)",
             "coalesce(json_object_agg(status,n),'{}'::json)",
         )
@@ -126,10 +122,6 @@ fn postgres(sql: &str) -> String {
         .replace(
             "json_each(r.doc,'$.transcript') e",
             "jsonb_array_elements(r.doc::jsonb->'transcript') e",
-        )
-        .replace(
-            "doc->>'$.agent_snapshot.context_bytes'",
-            "doc::jsonb#>'{agent_snapshot,context_bytes}'",
         )
         .replace("doc->>'$.", "doc->>'")
         .replace("doc->", "doc::jsonb->")

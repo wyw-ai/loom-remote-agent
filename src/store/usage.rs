@@ -174,11 +174,28 @@ struct Report {
 
 fn report(c: &Connection, owner: &str, id: &str, session_scope: bool) -> Result<Report> {
     let scope = if session_scope { "parent" } else { "id" };
-    let runs = fetch_many(c,&format!("SELECT json_object('id',id,'agent_id',doc->>'agent_id','status',doc->>'status',
+    // PostgreSQL stores doc as text. Project each row once instead of parsing the
+    // entire snapshot or conversation for every field. Keep JSON numbers and
+    // booleans intact: metering uses their types to distinguish unknown values.
+    let run_projection = if c.is_postgres() {
+        "SELECT json_build_object('id',id,'agent_id',r.agent_id,'status',r.status,
+                'agent_snapshot',json_build_object('context_bytes',r.agent_snapshot->'context_bytes'),
+                'admitted_us',r.admitted_us,'created_at',r.created_at,'finished_us',r.finished_us,
+                'reply_id',r.reply_id)::text
+         FROM objects CROSS JOIN LATERAL jsonb_to_record(doc::jsonb) AS r(
+              agent_id text,status text,agent_snapshot jsonb,admitted_us jsonb,
+              created_at jsonb,finished_us jsonb,reply_id text)"
+    } else {
+        "SELECT json_object('id',id,'agent_id',doc->>'agent_id','status',doc->>'status',
                 'agent_snapshot',json_object('context_bytes',doc->>'$.agent_snapshot.context_bytes'),
                 'admitted_us',doc->>'admitted_us','created_at',doc->>'created_at','finished_us',doc->>'finished_us',
-                'reply_id',doc->>'reply_id') FROM objects WHERE kind='run' AND owner=?1 AND {scope}=?2 ORDER BY seq"),
-                params![owner,id])?;
+                'reply_id',doc->>'reply_id') FROM objects"
+    };
+    let runs = fetch_many(
+        c,
+        &format!("{run_projection} WHERE kind='run' AND owner=?1 AND {scope}=?2 ORDER BY seq"),
+        params![owner, id],
+    )?;
     let mut report = Report {
         runs: Vec::with_capacity(runs.len()),
         totals: Totals::default(),
@@ -188,14 +205,26 @@ fn report(c: &Connection, owner: &str, id: &str, session_scope: bool) -> Result<
     };
     let as_of = chrono::Utc::now().timestamp_micros();
     // Never copy stored message lists or tool payloads into a statistics response.
-    let calls = c.prepare_cached(
+    let call_projection = if c.is_postgres() {
+        "SELECT seq, (to_jsonb(m) - 'provider_attempts' || jsonb_build_object('id',id,'run_id',parent))::text,
+          greatest(coalesce(m.provider_attempts,0),
+              (SELECT count(*) FROM run_stream WHERE model_call_id=objects.id AND event='attempt_started'))
+         FROM objects CROSS JOIN LATERAL jsonb_to_record(doc::jsonb) AS m(
+              model text,reason text,status text,usage jsonb,rejected_usage jsonb,timing jsonb,
+              ctx_snapshot jsonb,compressed_ranges jsonb,compaction_revision text,
+              preflight_only jsonb,mode text,provider_attempts bigint)"
+    } else {
         "SELECT seq,json_object('id',id,'run_id',parent,'model',doc->>'model','reason',doc->>'reason',
           'status',doc->>'status','usage',doc->'usage','rejected_usage',doc->'rejected_usage','timing',doc->'timing','ctx_snapshot',doc->'ctx_snapshot',
           'compressed_ranges',doc->'compressed_ranges','compaction_revision',doc->>'compaction_revision',
           'preflight_only',doc->'preflight_only','mode',doc->>'mode'),
           max(coalesce(doc->>'provider_attempts',0),
               (SELECT count(*) FROM run_stream WHERE model_call_id=objects.id AND event='attempt_started'))
-          FROM objects WHERE owner=?1 AND kind IN ('model_call','compaction_call') AND parent=?2 ORDER BY seq")?;
+          FROM objects"
+    };
+    let calls = c.prepare_cached(&format!(
+        "{call_projection} WHERE owner=?1 AND kind IN ('model_call','compaction_call') AND parent=?2 ORDER BY seq"
+    ))?;
     let mut latest_seq = 0;
     for run in runs {
         let run_id = field(&run, "id")?;

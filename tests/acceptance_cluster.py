@@ -54,6 +54,37 @@ class Cluster(unittest.TestCase):
                 self.assertEqual(response.status, 200)
         return pods
 
+    def test_usage_preserves_receipts_after_retry_without_projecting_messages(self):
+        model = Provider()
+        self.addCleanup(model.stop)
+        a, b, c = self.launch(f"http://127.0.0.1:{model.http.server_port}")
+        receipt = answer("ready")
+        receipt["usage"] = {
+            "prompt_tokens": 100, "completion_tokens": 20,
+            "prompt_tokens_details": {"cached_tokens": 75},
+        }
+        replies = iter([503, receipt, receipt])
+        model.respond = lambda payload: next(replies)
+        a.api("POST", "agents", {"id": "reader", "context_bytes": 160000, "tools": []})
+        sid = a.api("POST", "sessions", {"agent_id": "reader"})["id"]
+        rows = []
+        for prompt in ("PRIVATE-LONG-INPUT " * 3000, "next question"):
+            rid = a.send(sid, prompt)["run_id"]
+            self.assertEqual(b.wait(rid, timeout=10)["status"], "completed")
+            rows.append(c.api("GET", f"runs/{rid}/usage"))
+        usage = a.api("GET", f"sessions/{sid}/usage")
+        self.assertEqual(usage["runs"], rows)
+        self.assertEqual(usage["calls"], {"total": 3, "reported": 2})
+        self.assertEqual(usage["tokens"], {"input": 200, "output": 40, "total": 240})
+        self.assertEqual(usage["cache"]["hit_rate"], 0.75)
+        self.assertEqual(usage["speed"]["sampled_calls"], 2)
+        self.assertEqual(usage["context"]["run_id"], rid)
+        self.assertEqual(usage["context"]["limit_bytes"], 160000)
+        self.assertGreater(usage["context"]["used_bytes"], 50000)
+        self.assertTrue(all(r["elapsed_precision_ms"] == 1 for r in rows))
+        self.assertNotIn("PRIVATE-LONG-INPUT", json.dumps(usage))
+        self.assertEqual(model.errors, [])
+
     def test_background_compaction_shared_between_workers(self):
         model = Provider()
         self.addCleanup(model.stop)
