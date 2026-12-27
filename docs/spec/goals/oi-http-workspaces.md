@@ -1,5 +1,9 @@
 # 多 OIS 接入、工作区管理与会话多选
 
+## Agent 操作应用商店
+
+用户只需描述用途，例如把一台 Windows 设备配成构建机。Agent 能从当前会话可见的 DevOps 操作中发现应用商店，明确目标，区分复用、安装和缺项。缺条件时应能解释下一步。每个安装结论都可回查，禁止借其他会话或默认连接补足授权。
+
 **实例选择。** 设备上的 App 实例通过登记自动发布能力，Agent 和 Session 从同一份授权目录选用。移除独立 Service 及其选择、绑定和回退路径。下文描述终态验收，已有基于 Service 的脚本和实测记录只能证明原版本的覆盖范围。
 
 对照[部署脚本与 Compose](../../../deploy/README.md)、[管理调用](../../../src/catalog/workspace_manager.rs)、[Run 多选](../../../src/catalog/run_selection.rs)和[主动刷新](../../../src/engine/tools/refresh.rs)核对实现。Windows 安装和多副本等已有[实测记录](../../acceptance/core-oi-results.md)。真实 Mac 和其他环境按下文分别验收。[职责边界](project.md) · [接入规范](../reference/oi-http-workspaces.md)

@@ -1,5 +1,13 @@
 # 接入 OIS、管理工作区与装配会话工具
 
+## Agent 操作应用商店
+
+应用商店由 DevOps OIApp 经现有工具发现与目标路由提供。先用当前会话选定的实例查询 `inspect(view="store")`，按 `cursor` 翻页。根据用户用途和环境选择条目，使用完整的源和条目标识。出现同名设备、不同来源或多个可能改变的环境时先明确范围。
+
+通过 `options(intent="install")` 取得候选，在同一实例预览并核对步骤。只有套件且用户同意跳过缺项时才提交 `changes.allow_partial=true`。提交后保留操作号，继续查询到终态。遇到 `no_change` 直接说明复用，遇到 `partial` 列出跳过项。终态不明先回查，避免重复安装。详见 DevOps 的 `docs(doc="store")`。
+
+验收时区分模型发现工具、实际执行和设备回读。若 Code Mode 无法解析所选实例，报告连接受阻。不得改用其他生产连接，也不能把外部代转的结果计作原生直连成功。
+
 > **实例目录协议。** 按 [OI 实例发布](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/service.md#instance-publication)发现能力。RA 用[同一选择](#app-selection)生成本轮 Env，去掉 Service。下文按此目标说明装配流程。现有部署仍依赖 Service，差异及存量字段见[上线版核对](#service-baseline)。
 
 对 `per_subject` 目录，Workspace 插件将用户和 Agent 映射到通用的 `actor1.<owner>.<actor>`，双方使用同一版本的身份契约。RA 从已绑定的 Run 取得用户、Agent 和会话，生成 Core 的 `invocation.caller` 与并列的 `session_id`。会话作用域与 Agent 身份分开。模型输入、Code Mode 子调用均不能指定调用者。提交重试仍逐项比较原始命令。跨版本要排空受影响的请求、同时更新 RA 和 OIS，再恢复工作区流量。签发域和编码见 [OI 目录身份契约](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/workspace-directories.md)。该约定适用于工作区，管理 SDK 和其他应用的调用身份需分开核验。

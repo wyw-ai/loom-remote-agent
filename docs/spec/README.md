@@ -1,5 +1,7 @@
 # Loom Remote Agent 规范
 
+[Agent 操作应用商店](goals/oi-http-workspaces.md) · [接口与验收](reference/oi-http-workspaces.md)
+
 [应用部署与共享依赖](reference/application-deployment.md)
 
 RA 的主干构建、DevOps 签收与滚动更新见[更新目标](goals/project.md#server-update)和[构建、版本追溯及交付](reference/server-build.md)。
