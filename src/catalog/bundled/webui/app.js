@@ -808,10 +808,11 @@
     updateAgentForm();
     updateControls();
     try {
+      const max_rounds = window.LoomRoundLimit.read(agentForm.elements.max_rounds.value);
       let agent;
       try {
         agent = await request(identity, 'agents', {body: {
-          id, name, webui: {avatar}, template: {id: 'standard', source: 'loom'},
+          id, name, max_rounds, webui: {avatar}, template: {id: 'standard', source: 'loom'},
         }});
       } catch (e) {
         if (e.status !== 409) throw e;

@@ -1,6 +1,19 @@
 // All panels edit the same Agent revision. Panels that need a catalog load
 // it on first visit and retain their controls until the dialog closes.
 'use strict';
+// Quick creation, management and settings must send the same numeric value.
+window.LoomRoundLimit = {
+  label: '每次运行的推理轮数上限',
+  hint: '默认 -1 表示不限轮数。填写正整数可设置上限，留空恢复默认。宿主或目标另设的上限仍生效。',
+  read(raw) {
+    const text = raw.trim();
+    if (!text || text === '-1') return -1;
+    if (!/^[1-9]\d*$/.test(text) || !Number.isSafeInteger(Number(text)))
+      throw Error('运行轮数上限请填写正整数，或填 -1 表示不限轮数。');
+    return Number(text);
+  },
+};
+
 window.LoomAgentSettings = function({agent, actor, client, node, read, initial = 'profile', time, access}) {
   const element = node('div', 'agent-settings');
   const navigation = node('div', 'as-nav');
@@ -221,23 +234,19 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
     const fallbackIds = agent.model?.fallbacks?.join(', ') || '';
     const fallbacks = input('fallbacks', fallbackIds);
     fallbacks.placeholder = '可选，多个模型 ID 用逗号分隔';
-    const limit = String(agent.max_rounds ?? '');
+    const limit = agent.max_rounds ?? -1;
     const rounds = input('max_rounds', limit);
     rounds.inputMode = 'numeric';
-    rounds.placeholder = '不额外限制';
+    rounds.placeholder = '-1';
     box.append(field('默认模型', route), field('备用模型', fallbacks, '主模型不可用时，按填写顺序尝试。'),
-      field('每次运行的轮数上限', rounds, '留空不额外限制，仍受宿主和目标设置约束。'));
+      field(window.LoomRoundLimit.label, rounds, window.LoomRoundLimit.hint));
     return {element:box, apply(patch) {
       if (route.value !== current || fallbacks.value !== fallbackIds) {
         patch.model = {...(typeof agent.model === 'object' ? agent.model : {}),
           default:route.value || null, fallbacks:fallbacks.value.split(/[,，]/).map(v => v.trim()).filter(Boolean)};
       }
-      const value = rounds.value.trim();
-      if (value !== limit) {
-        if (value && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))))
-          throw Error('运行轮数上限请填写正整数，或留空。');
-        patch.max_rounds = value ? Number(value) : null;
-      }
+      const value = window.LoomRoundLimit.read(rounds.value);
+      if (value !== limit) patch.max_rounds = value;
     }};
   }
 

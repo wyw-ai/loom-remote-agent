@@ -13,6 +13,16 @@
   grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
   max-height: calc(100dvh - 40px);
 }
+.new-agent-rounds {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(76px, 24%);
+  gap: 4px 12px;
+  align-items: center;
+  font-size: var(--text-sm);
+}
+.new-agent-rounds label { font-weight: 550; }
+.new-agent-rounds small { color: var(--secondary); line-height: 1.5; }
+#new-agent-rounds { grid-area: 1 / 2 / 3 / 3; width: 100%; text-align: center; }
 .new-agent-capabilities {
   padding: 12px 14px;
   border-radius: var(--radius-md);

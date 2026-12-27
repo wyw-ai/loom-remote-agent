@@ -124,10 +124,22 @@ fn number(key: &str, default: usize) -> Result<usize> {
 }
 
 pub(crate) fn validate_max_rounds(value: &serde_json::Value) -> Result<(), &'static str> {
-    if value.is_null() || value.as_u64().is_some_and(|n| n > 0) {
+    if value.is_null() || value.as_i64() == Some(-1) || value.as_u64().is_some_and(|n| n > 0) {
         Ok(())
     } else {
-        Err("max_rounds must be a positive integer or null")
+        Err("max_rounds must be -1 (unlimited), a positive integer or null")
+    }
+}
+
+fn server_max_rounds(value: Option<&std::ffi::OsStr>) -> Result<Option<u64>> {
+    match value {
+        None => Ok(None),
+        Some(v) if v == "-1" => Ok(None),
+        Some(v) => v
+            .to_str()
+            .and_then(|s| s.parse::<NonZeroU64>().ok())
+            .map(|n| Some(n.get()))
+            .context("LOOM_MAX_ROUNDS must be -1 (unlimited) or a positive integer"),
     }
 }
 
@@ -204,19 +216,29 @@ impl Config {
             )?,
             workers: number("LOOM_WORKERS", 1)?,
             lease_seconds: i64::try_from(number("LOOM_WORK_LEASE_SECONDS", 45)?)?.clamp(2, 3600),
-            max_rounds: env::var_os("LOOM_MAX_ROUNDS")
-                .map(|value| {
-                    value
-                        .to_str()
-                        .and_then(|s| s.parse::<NonZeroU64>().ok())
-                        .map(NonZeroU64::get)
-                        .context("LOOM_MAX_ROUNDS must be a positive integer")
-                })
-                .transpose()?,
+            max_rounds: server_max_rounds(env::var_os("LOOM_MAX_ROUNDS").as_deref())?,
             note_threshold: number("LOOM_NOTE_THRESHOLD", 8192)?,
             note_budget: number("LOOM_NOTE_READ_BUDGET", 65536)?,
             notification_targets: serde_json::from_str(&value("LOOM_NOTIFICATION_TARGETS", "[]"))?,
         })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn round_limits_distinguish_unlimited_from_invalid_values() {
+    use serde_json::json;
+    assert_eq!(server_max_rounds(None).unwrap(), None);
+    assert_eq!(server_max_rounds(Some("-1".as_ref())).unwrap(), None);
+    assert_eq!(server_max_rounds(Some("50".as_ref())).unwrap(), Some(50));
+    for v in ["0", "-2", "2.5", "", "null"] {
+        assert!(server_max_rounds(Some(v.as_ref())).is_err());
+    }
+    for v in [json!(null), json!(-1), json!(1), json!(50)] {
+        assert!(validate_max_rounds(&v).is_ok());
+    }
+    for v in [json!(0), json!(-2), json!(1.5), json!("-1"), json!(false)] {
+        assert!(validate_max_rounds(&v).is_err());
     }
 }
 

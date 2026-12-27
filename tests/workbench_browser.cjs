@@ -1068,11 +1068,15 @@ async function managementAppearance(p) {
   const dialog = p.locator('#desk-dialog');
   await field(p,'id').fill('thread-preview');
   await field(p,'name').fill('线条系列');
+  assert.equal(await field(p,'max_rounds').inputValue(), '-1');
+  await field(p,'max_rounds').fill('71');
   await dialog.getByRole('radio', {name:/线条狮子 · 豆豆眼/}).check();
   assert.ok(await dialog.locator('.appearance-layout').evaluate(el => el.scrollWidth <= el.clientWidth));
   await dialog.locator('.appearance-card img[src="thread-lion-full.webp"]').evaluate(img => img.decode());
   await submit(p);
-  assert.deepEqual((await read('agents/thread-preview')).webui.avatar, {preset:'thread-lion-bean'});
+  const created = await read('agents/thread-preview');
+  assert.deepEqual(created.webui.avatar, {preset:'thread-lion-bean'});
+  assert.equal(created.max_rounds, 71);
 }
 
 async function sidebarCreation(p) {
@@ -1082,8 +1086,14 @@ async function sidebarCreation(p) {
   await prompt.fill(draft);
   const before = await read('agents');
   const name = p.locator('#new-agent-name');
+  const rounds = p.locator('#new-agent-rounds');
   await p.locator('#new-agent').click();
   await name.fill('取消创建');
+  assert.equal(await rounds.inputValue(), '-1');
+  assert.match(await p.locator('#new-agent-rounds-hint').innerText(), /-1 表示不限轮数/);
+  await rounds.fill('-2');
+  await p.locator('#new-agent-submit').click();
+  await p.locator('#new-agent-error').filter({hasText:/请填写正整数/}).waitFor();
   await p.locator('#new-agent-dialog input[value="thread-lion-bean"]').check();
   await checkAppearance(p.locator('#new-agent-dialog'), 'lion', 'bean');
   await p.locator('#new-agent-cancel').click();
@@ -1162,6 +1172,7 @@ async function sidebarCreation(p) {
 
   await p.locator('#new-agent').click();
   await name.fill('发布记录助手');
+  assert.equal(await rounds.inputValue(), '-1');
   const dialog = p.locator('#new-agent-dialog');
   const portrait = preset => dialog.locator('input[type=radio][name=portrait][value="' + preset + '"]');
   assert.equal(await dialog.locator('input[type=radio][name=portrait]').count(), 8);
@@ -1181,6 +1192,7 @@ async function sidebarCreation(p) {
   await p.locator('#new-agent-submit').click();
   const response = await created;
   assert.ok(response.ok());
+  assert.equal(response.request().postDataJSON().max_rounds, -1);
   const agent = await response.json();
   await name.waitFor({state:'hidden'});
   await p.waitForURL(url => new URLSearchParams(url.hash.slice(1)).get('agent') === agent.id);
@@ -1263,6 +1275,7 @@ async function sidebarCreation(p) {
   await tab('模型与运行');
   await field(p,'model').selectOption('stream');
   await field(p,'fallbacks').fill('fixture');
+  assert.equal(await field(p,'max_rounds').inputValue(), '-1');
   await field(p,'max_rounds').fill('0');
   await tab('工具管理');
   const searchTools = agentScope.getByRole('searchbox',{name:'搜索工具集和工具'});
@@ -1292,6 +1305,17 @@ async function sidebarCreation(p) {
   assert.ok(edited.tools.some(t => t.tool === 'sessions.history'));
   agent.name = edited.name;
   await checkAvatar('thread-sheep-bean');
+
+  await openSettings();
+  await tab('模型与运行');
+  assert.equal(await field(p,'max_rounds').inputValue(), '12');
+  await field(p,'max_rounds').fill('');
+  assert.equal((await saveSettings()).max_rounds, -1);
+  await openSettings();
+  await tab('模型与运行');
+  assert.equal(await field(p,'max_rounds').inputValue(), '-1');
+  await button(agentScope,'取消').click();
+  await agentScope.waitFor({state:'hidden'});
 
   await openSettings();
   await tab('系统提示词');

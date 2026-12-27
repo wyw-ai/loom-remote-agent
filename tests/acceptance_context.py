@@ -922,20 +922,35 @@ class ContextAcceptance(unittest.TestCase):
             child_run=child_run["id"],
         )
 
-    def test_default_run_can_work_past_twenty_four_model_rounds(self):
+    def test_round_limit_can_be_set_and_cleared(self):
+        self.assertEqual(self.app.api("GET", "agents/agent")["max_rounds"], -1)
+        for value, expected in [(50, 50), (-1, -1), (2, 2), (None, -1)]:
+            updated = self.app.api("PATCH", "agents/agent", {"max_rounds": value})
+            self.assertEqual(updated["max_rounds"], expected)
+            self.assertEqual(self.app.api("GET", "agents/agent")["max_rounds"], expected)
+        for value in [0, -2, 1.2, "-1"]:
+            with self.assertRaises(HTTPError) as invalid:
+                self.app.api("PATCH", "agents/agent", {"max_rounds": value})
+            with closing(invalid.exception):
+                self.assertEqual(invalid.exception.code, 400)
+
+    def test_default_run_can_work_past_fifty_model_rounds(self):
+        self.assertEqual(self.app.api("GET", "agents/agent")["max_rounds"], -1)
+
         def respond(request):
             receipts = [m for m in request["messages"] if m["role"] == "tool"]
-            if len(receipts) < 25:
+            if len(receipts) < 51:
                 return tool("code_exec", {"code": f"return {len(receipts) + 1}"})
-            return answer("all twenty-five checks complete")
+            return answer("all checks complete")
 
         self.provider.respond = respond
-        rid = self.app.send(self.sid, "run twenty-five checks")["run_id"]
-        run = self.app.wait(rid, timeout=40)
+        rid = self.app.send(self.sid, "run fifty-one checks")["run_id"]
+        run = self.app.wait(rid, timeout=80)
         self.assertEqual(run["status"], "completed", run.get("stop_reason"))
-        self.assertEqual(run["output"], "all twenty-five checks complete")
-        self.assertEqual(len(self.calls(run)), 26)
-        self.assertEqual(len(self.calls(run, "tool")), 25)
+        self.assertEqual(run["output"], "all checks complete")
+        self.assertEqual(len(self.calls(run)), 52)
+        self.assertEqual(len(self.calls(run, "tool")), 51)
+        self.assertTrue(all(c["status"] == "completed" for c in self.calls(run, "tool")))
 
     def test_agent_limit_reserves_last_round_for_observed_progress_and_blocker(self):
         self.app.api("PATCH", "agents/agent", {"max_rounds": 3})

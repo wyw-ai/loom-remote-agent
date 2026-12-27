@@ -60,6 +60,9 @@ pub(super) fn normalized(mut a: Value) -> R<Value> {
     if !a.is_object() {
         return Err("invalid: expected Agent".into());
     }
+    if a["max_rounds"].is_null() {
+        a["max_rounds"] = json!(-1);
+    }
     if a.get("instructions").is_none() {
         let owner = a["system_prompt"].as_str();
         a["instructions"] = json!({"owner":owner,"self":""});

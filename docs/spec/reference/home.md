@@ -70,7 +70,9 @@ line_count: 1
 
 发布 Agent 可以按稳定 ID 引用单个 Tool 或整个 Toolset。下面示例只绑定本地标签格式检查，CI 报告由交办方提供。需要主动向 CI 查报告时，通过 [OI 授权和选择](oi-http-workspaces.md#selection)装配对应实例的操作。模型可见范围和实际派发均受当前授权约束。
 
-普通交办和 Goal 默认均可执行任意轮推理。要为一个 Agent 设定每个 Run 最多调用主模型的轮数，可在 `agent.yaml` 顶层设置 `max_rounds: 80`，或向 `PATCH /api/agents/{id}` 提交 `{"max_rounds":80}`。提交 `{"max_rounds":null}` 可清除该 Agent 的设置。服务级上限由正整数环境变量 `LOOM_MAX_ROUNDS` 配置，移除该变量并重启服务即可清除。一次 Goal 还可以通过交办的 `goal.max_rounds` 指定上限。创建 Run 时取各项已设置上限中的最小值，上限包含最后一轮收尾。后续修改配置从下一个 Run 生效。
+普通交办和 Goal 的推理轮数默认不限。新建、编辑 Agent 时，`max_rounds` 默认显示为 `-1`，表示这一层不设上限。需要限制每个 Run 调用主模型的轮数时，填入正整数即可。也可在 `agent.yaml` 顶层设置 `max_rounds: 80`，或向 `PATCH /api/agents/{id}` 提交 `{"max_rounds":80}`。在界面清空该项或提交数字 `-1`、`null` 可恢复不限轮数。已有的正整数设置会保留。
+
+服务级环境变量 `LOOM_MAX_ROUNDS` 和单次交办的 `goal.max_rounds` 同样可设为 `-1` 或正整数，省略时不限。服务级变更需重启服务。每次 Run 开始时取所有明确设置的正整数上限中的最小值，包括最后一轮收尾。任一层的 `-1` 不会覆盖其他层的正整数上限。修改 Agent 设置从下一个 Run 生效。
 
 ```yaml
 # agents/release/agent.yaml

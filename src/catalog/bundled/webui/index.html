@@ -242,6 +242,11 @@
             </label>
           </div>
           <div id="agent-portraits" class="appearance-picker"></div>
+          <div class="new-agent-rounds">
+            <label for="new-agent-rounds">每次运行的推理轮数上限</label>
+            <small id="new-agent-rounds-hint">默认 -1 表示不限轮数，也可填正整数。留空恢复默认。</small>
+            <input id="new-agent-rounds" name="max_rounds" value="-1" placeholder="-1" inputmode="numeric" autocomplete="off" aria-describedby="new-agent-rounds-hint">
+          </div>
           <div class="new-agent-capabilities">
             <p>创建后即可对话。站点提供私有工作区时，Agent 可在里面处理文件。需要使用已接入的设备和应用时，可按任务申请授权。</p>
             <label id="new-agent-access"><input type="checkbox" name="configureAccess">创建后设置外部能力</label>

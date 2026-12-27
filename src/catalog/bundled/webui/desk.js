@@ -517,12 +517,15 @@ window.createLoomDesk = function createLoomDesk(client) {
         options: [['', '继承宿主默认值'], ...models.map(x => x.id)],
       }),
       field('fallbacks', '备用模型（逗号分隔）'),
+      field('max_rounds', window.LoomRoundLimit.label, '-1', 'text',
+        {placeholder:'-1', hint:window.LoomRoundLimit.hint}),
       field('system_prompt', '所有者指令', '', 'textarea'),
     ];
     if (identity.admin) form.push(field('grants', '授权范围', {}, 'json'));
     edit('创建 Agent', form, async v => {
       const t = templates[Number(v.template)];
       const body = {id:v.id, template:{id:t.id, source:t.source, version:t.version}};
+      body.max_rounds = window.LoomRoundLimit.read(v.max_rounds);
       body.webui = {avatar:{preset:v.portrait}};
       for (const key of ['name','description']) if (v[key]) body[key] = v[key];
       if (v.system_prompt) body.instructions = {owner:v.system_prompt};
