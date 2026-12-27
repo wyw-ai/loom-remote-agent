@@ -60,6 +60,36 @@ pub(super) fn open_app(home: &Path, endpoint: &str) -> App {
     }
 }
 
+#[test]
+fn mirror_preview_budgets_utf8_escapes_and_retains_the_exact_note() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = open_app(temp.path(), "http://localhost");
+    std::sync::Arc::get_mut(&mut app.cfg)
+        .unwrap()
+        .note_threshold = 8192;
+    for (id, n, complete) in [("small", 675, true), ("large", 1800, false)] {
+        let call = json!({"id":id,"tool_id":"tool","session_id":"s","entry":"direct"});
+        let data = json!({"text":format!("START{}END","蓝\n🍎".repeat(n))});
+        let raw =
+            json!({"content":[{"type":"text","text":data.to_string()}],"structuredContent":data});
+        let result = store_parts(&app, &call, raw.clone()).unwrap();
+        assert!(result.to_string().len() <= 8192);
+        assert_eq!(result["structured_preview_complete"], complete);
+        let preview = result["preview"].as_str().unwrap();
+        assert!(preview.contains("START") && preview.contains("END"));
+        if complete {
+            assert_eq!(serde_json::from_str::<Value>(preview).unwrap(), data);
+        } else {
+            assert!(preview.contains("[…]"));
+        }
+        let note = app
+            .notes
+            .read("s", result["note_ref"].as_str().unwrap(), None, None, 65536)
+            .unwrap();
+        assert_eq!(note.body.as_deref(), Some(raw.to_string().as_str()));
+    }
+}
+
 #[tokio::test]
 async fn history_and_inbox_tools_preserve_authorship_without_replaying_host_projections()
 -> Result<()> {

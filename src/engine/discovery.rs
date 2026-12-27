@@ -119,6 +119,72 @@ pub(super) fn nomination<'a>(run: &Value, directory: &'a [Value]) -> Option<&'a 
 }
 
 const MAX_HOST_RESULTS: usize = 8;
+const MAX_DISCLOSED: usize = 2 * MAX_HOST_RESULTS;
+
+// Retain the latest page alongside tools the model is using. Only a call
+// from an accepted request can promote an already disclosed signature.
+// Neither assistant prose nor a tool result can nominate another operation.
+pub(super) fn remember_calls(
+    active: &mut Value,
+    disclosed: &Value,
+    directory: &[Value],
+    offered: &Value,
+    calls: &[Value],
+) {
+    let Some(visible) = disclosed.as_array() else {
+        return;
+    };
+    let mut recent = objects(active);
+    recent.retain(|id| visible.contains(id));
+    for call in calls {
+        let name = &call["function"]["name"];
+        if !offered
+            .as_array()
+            .is_some_and(|items| items.iter().any(|s| s["function"]["name"] == *name))
+        {
+            continue;
+        }
+        if let Some(t) = directory.iter().find(|t| {
+            deferred(t)
+                && visible.contains(display_id(t))
+                && t["id"]
+                    .as_str()
+                    .is_some_and(|id| *name == model_name(t, id))
+        }) {
+            let id = display_id(t);
+            recent.retain(|v| v != id);
+            recent.insert(0, id.clone());
+            recent.truncate(MAX_HOST_RESULTS);
+        }
+    }
+    *active = Value::Array(recent);
+}
+
+fn retain_page(added: impl Iterator<Item = Value>, previous: &[Value], active: &Value) -> Value {
+    let mut ids = Vec::new();
+    for id in added {
+        if !ids.contains(&id) {
+            ids.push(id);
+            if ids.len() == MAX_HOST_RESULTS {
+                break;
+            }
+        }
+    }
+    let used = active
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|id| previous.contains(id));
+    for id in used.chain(previous) {
+        if !ids.contains(id) {
+            ids.push(id.clone());
+            if ids.len() == MAX_DISCLOSED {
+                break;
+            }
+        }
+    }
+    Value::Array(ids)
+}
 
 // Only compare actual, freshly authorized catalog pages. A new offset,
 // revision, input, or previously evicted signature is useful again. Do not
@@ -236,7 +302,7 @@ pub(super) fn activates(directory: &[Value], id: &str) -> bool {
 // to progressive disclosure. Only a committed host receipt can nominate an
 // App without search. The next request still intersects these names with
 // its pinned directory, native App eligibility and current target set.
-pub(super) fn disclose_activation(previous: &mut Value, id: &str, result: &Value) {
+pub(super) fn disclose_activation(previous: &mut Value, active: &Value, id: &str, result: &Value) {
     let (routes, target) = match id {
         "device_apps"
             if result["installed"] == true
@@ -263,27 +329,16 @@ pub(super) fn disclose_activation(previous: &mut Value, id: &str, result: &Value
         .filter(|t| t["target"].is_string() && target.is_none_or(|wanted| t["target"] == *wanted))
         .filter_map(|t| t["name"].as_str())
         .filter(|name| !name.is_empty() && name.len() <= 64);
-    let mut ids = Vec::new();
-    for id in names.chain(
-        previous
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str),
-    ) {
-        if !ids.contains(&id) {
-            ids.push(id);
-            if ids.len() == MAX_HOST_RESULTS {
-                break;
-            }
-        }
-    }
-    *previous = json!(ids);
+    *previous = retain_page(names.map(Value::from), &objects(previous), active);
 }
 
 // This list belongs to a single Run. A lookup never mutates the permission scope.
-pub(super) fn disclose(directory: &[Value], previous: &Value, result: &Value) -> Value {
-    let mut ids = vec![];
+pub(super) fn disclose(
+    directory: &[Value],
+    previous: &Value,
+    active: &Value,
+    result: &Value,
+) -> Value {
     let added = result["items"]
         .as_array()
         .into_iter()
@@ -298,15 +353,9 @@ pub(super) fn disclose(directory: &[Value], previous: &Value, result: &Value) ->
             })
         })
         .map(display_id);
-    for id in added.chain(previous.as_array().into_iter().flatten()) {
-        if !ids.contains(&id) && directory.iter().any(|t| deferred(t) && display_id(t) == id) {
-            ids.push(id);
-            if ids.len() >= MAX_HOST_RESULTS {
-                break;
-            }
-        }
-    }
-    json!(ids)
+    let mut prior = objects(previous);
+    prior.retain(|id| directory.iter().any(|t| deferred(t) && display_id(t) == id));
+    retain_page(added.cloned(), &prior, active)
 }
 
 pub(super) fn host_schema(directory: &[Value]) -> Value {
@@ -319,7 +368,7 @@ pub(super) fn host_schema(directory: &[Value]) -> Value {
     let mut f = schema();
     let provider = &mut f["function"];
     let mut description = format!(
-        "顶层工具。多步任务先用一个组名或 App 名查一次，避免并行改写同一查询。也可按操作名或关键词查。related=true 表示同组相关项，需核对签名。翻页用 next_offset。必填 query，可用 toolset 限定范围。下一轮按已显示的 name 调用，最近八项可见。可用组 {}",
+        "顶层工具。多步任务先用一个组名或 App 名查一次，避免并行改写同一查询。也可按操作名或关键词查。related=true 表示同组相关项，需核对签名。翻页用 next_offset。必填 query，可用 toolset 限定范围。下一轮按已显示的 name 调用，优先保留最近使用的工具。仅当本轮缺少所需签名时再查。可用组 {}",
         json!(groups)
     );
     if directory.iter().any(|t| t["source"] == "oi") {
@@ -929,6 +978,51 @@ mod tests {
     }
 
     #[test]
+    fn paging_keeps_called_signatures_without_promoting_unoffered_names() {
+        let mut dir: Vec<_> = (0..24)
+            .map(|n| {
+                let mut t = tool(&format!("lab.media.op{n}"), &format!("media_op{n}"), false);
+                t["target"] = json!("lab/media");
+                t["binding"] = json!({"source":{"app":"media"}});
+                t
+            })
+            .collect();
+        present_apps(&mut dir, true);
+        let page = |start: usize| {
+            let items: Vec<_> = (start..start + 8)
+                .map(|n| json!({"name":format!("media_op{n}"),"available":"next_request"}))
+                .collect();
+            json!({"items":items})
+        };
+        let mut active = Value::Null;
+        let first = disclose(&dir, &Value::Null, &active, &page(0));
+        let offered = json!(executable_schemas(false, &dir, false, &first));
+        let visible = disclose(&dir, &first, &active, &page(8));
+        assert_eq!(objects(&visible).len(), MAX_DISCLOSED);
+        let call = |n: usize| json!({"function":{"name":format!("media_op{n}")}});
+        // A sibling lookup now shows op8. It was not in this request's schemas.
+        remember_calls(
+            &mut active,
+            &visible,
+            &dir,
+            &offered,
+            &[call(7), call(8), call(4), call(7), call(23)],
+        );
+        assert_eq!(active, json!(["media_op7", "media_op4"]));
+        let third = disclose(&dir, &visible, &active, &page(16));
+        assert_eq!(objects(&third).len(), MAX_DISCLOSED);
+        assert!(dir[16..].iter().all(|t| shown(t, &third, true)));
+        assert!(shown(&dir[7], &third, true));
+        assert!(shown(&dir[4], &third, true));
+        assert!(!shown(&dir[1], &third, true));
+        // Selection narrows. A previously used name alone cannot re-add a tool.
+        let narrowed = disclose(&dir[5..], &third, &active, &page(8));
+        assert!(!objects(&narrowed).contains(&json!("media_op4")));
+        assert!(shown(&dir[7], &narrowed, true));
+        assert!(!shown(&dir[7], &Value::Null, true));
+    }
+
+    #[test]
     fn run_access_nominates_only_confirmed_app_routes_within_the_shared_limit() {
         let id = "request_access";
         let mut receipt = json!({"kind":"app","status":"active","scope":"run","target":"desk/docs",
@@ -950,16 +1044,19 @@ mod tests {
         ] {
             let mut invalid = receipt.clone();
             invalid[field] = value;
-            disclose_activation(&mut visible, id, &invalid);
+            disclose_activation(&mut visible, &Value::Null, id, &invalid);
             assert_eq!(visible, json!(["prior"]));
         }
-        disclose_activation(&mut visible, "refresh_context", &receipt);
+        disclose_activation(&mut visible, &Value::Null, "refresh_context", &receipt);
         assert_eq!(visible, json!(["prior"]));
         for action in [id, "select_capabilities"] {
-            disclose_activation(&mut visible, action, &receipt);
+            disclose_activation(&mut visible, &Value::Null, action, &receipt);
             assert_eq!(
                 visible,
-                json!((0..8).map(|n| format!("docs_{n}")).collect::<Vec<_>>())
+                json!([
+                    "docs_0", "docs_1", "docs_2", "docs_3", "docs_4", "docs_5", "docs_6", "docs_7",
+                    "prior"
+                ])
             );
         }
     }
@@ -998,7 +1095,7 @@ mod tests {
             {"name":"reports_inspect","target":"desk/reports"},
             {"name":"reports_update","target":"desk/reports"},
             {"name":"not_in_session","target":"desk/reports"}]});
-        disclose_activation(&mut installed, "device_apps", &receipt);
+        disclose_activation(&mut installed, &Value::Null, "device_apps", &receipt);
         let refreshed = executable_schemas(false, &directory, false, &installed);
         assert!(names(&refreshed).contains(&json!("reports_inspect")));
         assert!(names(&refreshed).contains(&json!("reports_update")));
@@ -1006,12 +1103,12 @@ mod tests {
         let mut failed = Value::Null;
         let mut unconfirmed = receipt.clone();
         unconfirmed["selected"] = json!(false);
-        disclose_activation(&mut failed, "device_apps", &unconfirmed);
+        disclose_activation(&mut failed, &Value::Null, "device_apps", &unconfirmed);
         assert_eq!(failed, Value::Null);
         let found = search(&directory, &live, &json!({"query":"reports_inspect"})).unwrap();
         assert_eq!(found["items"][0]["available"], "next_request");
         assert!(found["items"][0].get("toolset").is_none());
-        let ids = disclose(&directory, &Value::Null, &found);
+        let ids = disclose(&directory, &Value::Null, &Value::Null, &found);
         let next = executable_schemas(false, &directory, false, &ids);
         let schema = next
             .iter()

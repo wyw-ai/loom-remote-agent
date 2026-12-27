@@ -1,0 +1,15 @@
+version: 2
+project: ra
+units:
+  web:
+    compose: {file: compose.yaml, service: ra}
+    bindings: {storage: db, events: bus, tools: oi, host: client}
+dependencies:
+  db: {kind: resource, capabilities: [postgres], share: loom.events/store, allocate: true}
+  bus: {kind: resource, capabilities: [redis], share: loom.events/bus}
+  oi: {kind: deployment, capabilities: [ois], share: loom.oi/server}
+  client: {kind: deployment, project: oic, capabilities: [oic]}
+endpoints:
+  web: {unit: web, protocol: http, port: 7331, health: /health, default: true}
+inputs: [runtime_image, init_state, model_route]
+maintenance: {on_failure: rollback}

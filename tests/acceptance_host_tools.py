@@ -174,6 +174,27 @@ class HostTools(unittest.TestCase):
         self.assertFalse(self.provider.errors)
         return run
 
+    def test_used_operation_survives_other_discovery_pages_in_the_same_run(self):
+        self.api("PATCH", "agents/main", {"tools": [{"tool": t["id"]} for t in self.group]})
+        turns = iter([
+            tool("search_tools", {"query": "devices0"}),
+            tool("device_item_00", {"mode": "read"}),
+            tool("search_tools", {"query": "devices1"}),
+            tool("search_tools", {"query": "devices2"}),
+            tool("search_tools", {"query": "devices3"}),
+            tool("device_item_00", {"mode": "read"}),
+            answer("done"),
+        ])
+        self.provider.respond = lambda _: next(turns)
+        run = self.app.wait(self.app.send(self.sid, "choose")["run_id"], timeout=15)
+        self.assertEqual(run["status"], "completed", run)
+        self.assertFalse(self.provider.errors, self.provider.errors)
+        visible = [t["function"]["name"] for t in self.provider.calls[-2]["tools"]]
+        self.assertIn("device_item_00", visible)
+        self.assertNotIn("device_item_01", visible)
+        self.assertEqual(sum(n.startswith("device_item_") for n in visible), 16)
+        self.assertEqual([r[-1]["tool_id"] for r in self.requests], ["device.item_00"] * 2)
+
     def test_host_nomination_expires_after_one_request(self):
         # A repeated guess on the next request must not reach the host.
         name = "device_item_31"
@@ -336,11 +357,7 @@ class HostTools(unittest.TestCase):
     def test_model_switch_uses_current_authorized_event(self):
         view = {"revision": 12, "items": ["retained-observation"]}
         self.cognitive_run(self.sid, view)
-        self.app.stop()
-        routes = json.loads(self.app.env["LOOM_MODEL_ROUTES"])
-        routes["fixture"]["model"] = "changed-model"
-        self.app.env["LOOM_MODEL_ROUTES"] = json.dumps(routes)
-        self.app.start()
+        self.api("PATCH", "model-routes/fixture", {"model": "changed-model"}, token="admin-token")
         self.cognitive_run(self.sid, view)
         self.app.wait(self.app.send(self.sid, "no snapshot")["run_id"])
         before, after, ordinary = self.provider.calls
@@ -614,11 +631,7 @@ class HostTools(unittest.TestCase):
         self.assertEqual(len(self.api("GET", f"runs/{run['id']}/tool-calls")), 1)
 
     def test_deepseek_closes_with_data_instead_of_a_native_tool_continuation(self):
-        self.app.stop()
-        routes = json.loads(self.app.env["LOOM_MODEL_ROUTES"])
-        routes["fixture"]["model"] = "deepseek-fixture"
-        self.app.env["LOOM_MODEL_ROUTES"] = json.dumps(routes)
-        self.app.start()
+        self.api("PATCH", "model-routes/fixture", {"model": "deepseek-fixture"}, token="admin-token")
         self.api("PATCH", "agents/main", {"max_rounds": 2})
 
         def respond(payload):

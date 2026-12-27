@@ -52,6 +52,70 @@ fn suffix(text: &str, mut bytes: usize) -> &str {
     text
 }
 
+// OI/MCP can send the very same JSON both as a text block and as structured
+// data. Only collapse a single unannotated mirror. Explanations, media,
+// errors, and other blocks must survive projection.
+fn mirrored(value: &Value) -> Option<&Value> {
+    let [block] = value.get("content")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let data = value.get("structuredContent")?;
+    if value["isError"] == true
+        || !data.is_object()
+        || block.as_object()?.len() != 2
+        || block["type"] != "text"
+    {
+        return None;
+    }
+    let text = block["text"].as_str()?;
+    (serde_json::from_str::<Value>(text).ok()?.eq(data)).then_some(data)
+}
+
+/// Preserve the exact original envelope in its Note. A model can often read
+/// the whole structured payload once within the same byte budget. For larger
+/// pages, show useful data from both ends instead of the envelope headers.
+pub(crate) fn preview_mirror(reference: &mut Value, value: &Value, threshold: usize) {
+    let Some(data) = mirrored(value) else { return };
+    let body = data.to_string();
+    let mut candidate = reference.clone();
+    candidate["preview"] = Value::String(String::new());
+    candidate["structured_preview_complete"] = Value::Bool(false);
+    let budget = threshold.saturating_sub(candidate.to_string().len());
+    let full = prefix(&body, budget);
+    if full.len() == body.len() {
+        candidate["structured_preview_complete"] = Value::Bool(true);
+        candidate["preview"] = Value::String(body);
+    } else {
+        let gap = " […] ";
+        let keep = budget.saturating_sub(gap.len());
+        if keep < 64 {
+            return;
+        }
+        let start = keep * 3 / 4;
+        candidate["preview"] = Value::String(format!(
+            "{}{gap}{}",
+            prefix(&body, start),
+            suffix(&body, keep - start)
+        ));
+    }
+    *reference = candidate;
+}
+
+fn deduplicate(text: &mut String) {
+    const STORED: &str = "Stored tool result: ";
+    let body = text.strip_prefix(STORED).unwrap_or(text);
+    if body.contains("\"structuredContent\"")
+        && body.contains("\"content\"")
+        && let Ok(mut value) = serde_json::from_str::<Value>(body)
+        && mirrored(&value).is_some()
+    {
+        value.as_object_mut().unwrap().remove("content");
+        let start = text.len() - body.len();
+        text.truncate(start);
+        text.push_str(&value.to_string());
+    }
+}
+
 fn batch_key(message: &Value, decision: usize) -> Value {
     message
         .get("source_batch")
@@ -94,6 +158,9 @@ pub(crate) fn bound_tool_results(
     }
     for mut fields in batches.into_values() {
         let mut remaining = limit / 8;
+        for text in &mut fields {
+            deduplicate(text);
+        }
         fields.sort_by_cached_key(|text| text.chars().map(cost).sum::<usize>());
         let count = fields.len();
         for (index, text) in fields.into_iter().enumerate() {
@@ -121,7 +188,14 @@ pub(crate) fn bound_tool_results(
                                 && v.get("content").is_none()
                                 && v.get("structuredContent").is_none())
                     });
-                if !over_budget && (saved.is_some() || body.starts_with("[truncated; read_note ")) {
+                // A complete mirror preview may use the previous worker's
+                // entire allowance. Rebound it if that allowance was lowered.
+                let page_or_short_note = saved
+                    .as_ref()
+                    .is_some_and(|v| v.get("structured_preview_complete").is_none());
+                if !over_budget
+                    && (page_or_short_note || body.starts_with("[truncated; read_note "))
+                {
                     remaining = remaining.saturating_sub(2 + text.chars().map(cost).sum::<usize>());
                     continue;
                 }
@@ -280,6 +354,57 @@ mod tests {
     use crate::context::input_bytes;
     use serde_json::json;
 
+    fn envelope(body: &Value) -> Value {
+        json!({
+            "content":[{"type":"text","text":serde_json::to_string_pretty(body).unwrap()}],
+            "structuredContent":body,"isError":false,"_meta":{"call_id":"a"}
+        })
+    }
+
+    #[test]
+    fn mirrored_json_is_projected_once_for_both_live_and_historic_receipts() {
+        let temp = tempfile::tempdir().unwrap();
+        let notes = NoteStore::new(temp.path());
+        let data = json!({"rows":[1,2],"body":"some text"});
+        let raw = envelope(&data);
+        let mut compact = raw.clone();
+        compact.as_object_mut().unwrap().remove("content");
+        let mut messages = [
+            json!({"role":"tool","tool_call_id":"a","content":raw.to_string()}),
+            json!({"role":"user","source":"tool_evidence","content":format!("Stored tool result: {raw}")}),
+            json!({"role":"user","content":raw.to_string()}),
+        ];
+        bound_tool_results(&mut messages, 32000, 8192, &notes, "s").unwrap();
+        assert_eq!(messages[0]["content"], compact.to_string());
+        assert_eq!(
+            messages[1]["content"],
+            format!("Stored tool result: {compact}")
+        );
+        assert_eq!(messages[2]["content"], raw.to_string());
+        let projected = messages.clone();
+        bound_tool_results(&mut messages, 32000, 8192, &notes, "s").unwrap();
+        assert_eq!(messages, projected);
+    }
+
+    #[test]
+    fn different_text_annotations_media_and_errors_are_not_mirrors() {
+        let raw = envelope(&json!({"ok":true}));
+        let mut variants = vec![raw.clone(); 5];
+        variants[0]["content"][0]["text"] = json!("important notice");
+        variants[1]["content"][0]["text"] = json!(r#"{"ok":false}"#);
+        variants[2]["content"][0]["annotations"] = json!({"priority":0.7});
+        variants[3]["content"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"image"}));
+        variants[4]["isError"] = json!(true);
+        for receipt in variants {
+            let mut text = receipt.to_string();
+            deduplicate(&mut text);
+            assert_eq!(text, receipt.to_string());
+        }
+    }
+
     #[test]
     fn storage_threshold_does_not_create_notes_of_notes() {
         let temp = tempfile::tempdir().unwrap();
@@ -289,6 +414,13 @@ mod tests {
         let mut messages = [json!({"role":"tool","content":saved.to_string()})];
         bound_tool_results(&mut messages, 32000, 100, &notes, "s").unwrap();
         assert_eq!(messages[0]["content"], saved.to_string());
+        saved["preview"] = json!("x".repeat(3000));
+        saved["structured_preview_complete"] = json!(true);
+        messages[0]["content"] = json!(saved.to_string());
+        bound_tool_results(&mut messages, 32000, 1024, &notes, "s").unwrap();
+        let replay = messages[0]["content"].as_str().unwrap();
+        assert!(replay.len() < 1024);
+        assert!(replay.contains(saved["note_ref"].as_str().unwrap()));
         assert_eq!(notes.search("s", None, None, 10).unwrap().items.len(), 1);
     }
 

@@ -1,0 +1,13 @@
+version: 2
+project: ois
+units:
+  server:
+    compose: {file: compose.yaml, service: ois}
+    bindings: {storage: db, events: bus}
+dependencies:
+  db: {kind: resource, capabilities: [postgres], share: loom.events/store, allocate: true}
+  bus: {kind: resource, capabilities: [redis], share: loom.events/bus}
+provides:
+  server: {unit: server, capabilities: [ois]}
+inputs: [init_state]
+maintenance: {on_failure: rollback}

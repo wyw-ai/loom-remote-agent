@@ -1,0 +1,12 @@
+version: 2
+project: oic
+units:
+  host:
+    compose: {file: compose.yaml, service: oic}
+    bindings: {server: oi}
+dependencies:
+  oi: {kind: deployment, capabilities: [ois], share: loom.oi/server}
+provides:
+  host: {unit: host, capabilities: [oic]}
+inputs: [init_state]
+maintenance: {on_failure: rollback}

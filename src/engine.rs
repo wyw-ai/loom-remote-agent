@@ -340,6 +340,11 @@ pub fn store_parts(app: &App, call: &Value, mut value: Value) -> Result<Value> {
         if value.get("structuredContent").is_some_and(Value::is_object) && value["isError"] != true
         {
             reference["has_structured_content"] = json!(true);
+            // Delegated programs get the original Note contract; a preview
+            // must never sidestep their separate result-sharing budget.
+            if call["entry"] == "direct" {
+                context::preview_mirror(&mut reference, &value, threshold);
+            }
         }
         if value["isError"] == true {
             reference["isError"] = json!(true);
@@ -873,8 +878,9 @@ async fn step(app: &App, w: &Work) -> Result<()> {
     };
     let run = &w.run;
     let mut disclosed = run["disclosed_host_tools"].clone();
+    let mut active = run["recent_host_tools"].clone();
     if !code && let Some((id, receipt)) = resumed_activation {
-        discovery::disclose_activation(&mut disclosed, &id, &receipt);
+        discovery::disclose_activation(&mut disclosed, &active, &id, &receipt);
     }
     let mut schema = if progress || final_round {
         vec![]
@@ -1401,6 +1407,7 @@ async fn step(app: &App, w: &Work) -> Result<()> {
     let mut waits = vec![];
     let mut marked = run["goal_completed"] == true;
     let mut stalled = true;
+    discovery::remember_calls(&mut active, &disclosed, &directory, &offered, &requests);
     for (i, req) in requests.iter().enumerate() {
         let name = s(&req["function"], "name")?;
         stalled &= name == "search_tools";
@@ -1431,14 +1438,14 @@ async fn step(app: &App, w: &Work) -> Result<()> {
         )
         .await?;
         if !code && discovery::activates(&directory, name) {
-            discovery::disclose_activation(&mut disclosed, name, &out);
+            discovery::disclose_activation(&mut disclosed, &active, name, &out);
         }
         if name == "search_tools" {
             let receipt = discovery::receipt(run, &transcript, &disclosed, req, &out);
             let repeated = receipt["discovery_repeated"] == true;
             stalled &= repeated && out["has_more"] == false;
             if !repeated && discovery::progressive_hosts(&directory) {
-                disclosed = discovery::disclose(&directory, &disclosed, &out);
+                disclosed = discovery::disclose(&directory, &disclosed, &active, &out);
             }
             transcript.push(receipt);
             continue;
@@ -1452,6 +1459,7 @@ async fn step(app: &App, w: &Work) -> Result<()> {
         }
     }
     let patch = json!({"transcript":transcript,"round":round+1,"goal_completed":marked,"disclosed_host_tools":disclosed,
+        "recent_host_tools":active,
         "discovery_pause":stalled.then_some((round+1,inputs.len())),
         "pending_batch":if pending.is_empty(){Value::Null}else{json!(pending)},"waiting_for":waits,"next_reason":"tool_result","wake_reason":null});
     app.db.finish(
