@@ -67,19 +67,25 @@ pub(in crate::engine) fn model_result(error: &Value) -> Value {
     let hint = match code {
         "INVALID_TARGET"|"TARGET_REQUIRED"=>"Choose an exact target from the tool schema. Ask if the destination is unclear.".into(),
         "TOOL_NOT_IN_DIRECTORY" => {
-            "Tool unavailable in this directory. In Lua use tools.search('keyword') or tools.describe('name'). Call search_tools only at top level if offered. Check the Session selection if needed.".into()
+            "Tool unavailable in this directory. In tools.parallel each id must be the exact tool name, even for repeated calls. In Lua use tools.search('keyword') or tools.describe('name'). Call search_tools only at top level if offered. Check the Session selection if needed.".into()
         }
         "INVALID_ARGUMENT" | "INVALID_ARGUMENTS" => range(message).unwrap_or_else(|| {
             "Check parameter names, types and limits against the tool schema.".into()
         }),
         "PROGRAM_ERROR" if message.contains("tools.parallel expects") => {
-            "Pass one array to tools.parallel, for example tools.parallel({ {id='a'}, {id='b'} }).".into()
+            "Pass one array of {id=tool_name,args={}} to tools.parallel. Copy the exact name from tools.search into id for every call. Repeated IDs are allowed.".into()
         }
         "PROGRAM_ERROR" if message.starts_with("syntax error:") => {
-            "Invalid Lua syntax. Use key=value in tables.".into()
+            "Use Lua, e.g. local rows = tools.search('keyword') then return rows. Use key=value in tables.".into()
         }
         "PROGRAM_ERROR" if message.starts_with("request failed: \"FORBIDDEN\"") => {
             "FORBIDDEN. Verify the delegated tool name and permissions before retrying.".into()
+        }
+        "PROGRAM_ERROR" if message.contains("invalid type: byte array") => {
+            "Return valid UTF-8. string.sub cuts bytes and can split a character. For characters 1 through 500 of s use: local i,j=utf8.offset(s,1),utf8.offset(s,501) return i and s:sub(i,j and j-1 or -1) or ''. Or page the source by cursor.".into()
+        }
+        "PROGRAM_ERROR" if message.contains("nil value") && message.contains("read_note") => {
+            "If read_note is in tools.search, use tools.call('read_note', {note_ref=ref}). For the next page pass only note_ref and cursor.".into()
         }
         "PROGRAM_ERROR" if message.contains("(global 'pcall')") => {
             "pcall is unavailable. Check type(v) before indexing. Use tools.parallel for independent calls and inspect each result for errors.".into()
@@ -119,6 +125,11 @@ mod tests {
                 "attempt to index a nil value (global 'json')",
                 "No Lua JSON library",
             ),
+            (
+                "attempt to call a nil value (global 'read_note')",
+                "tools.call('read_note'",
+            ),
+            ("deserialize error: invalid type: byte array", "utf8.offset"),
             ("request failed: \"TOOL_NOT_IN_DIRECTORY\"", "tools.search"),
         ] {
             let value = model_result(&json!({

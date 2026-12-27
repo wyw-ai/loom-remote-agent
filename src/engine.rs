@@ -273,7 +273,7 @@ fn externalize(app: &App, call: &Value, part: usize, text: &str) -> Result<Value
         s(call, "session_id")?,
         s(call, "id")?,
         part,
-        &description,
+        &description.replace('\0', "␀"),
         text,
     )?;
     let mut val = json!(meta);
@@ -281,8 +281,41 @@ fn externalize(app: &App, call: &Value, part: usize, text: &str) -> Result<Value
     val["preview"] = json!(text.chars().take(180).collect::<String>());
     Ok(val)
 }
+// PostgreSQL TEXT and JSONB projections cannot contain U+0000. Keep the
+// original authenticated receipt in the Core journal. Use a serialized JSON
+// Note for a result that cannot be represented directly, even if it is small.
+// Inspect decoded strings, since literal backslash-u0000 is valid plain text.
+pub(crate) fn contains_nul(v: &Value) -> bool {
+    match v {
+        Value::String(s) => s.contains('\0'),
+        Value::Array(xs) => xs.iter().any(contains_nul),
+        Value::Object(map) => map.iter().any(|(k, v)| k.contains('\0') || contains_nul(v)),
+        _ => false,
+    }
+}
+
+// For metadata and local execution traces (no Note owner), use a reversible
+// JSON representation. Never change request identity or invoke a tool again.
+pub(crate) fn trace_value(v: &Value) -> Value {
+    if contains_nul(v) {
+        json!({"encoding":"json","json_text":v.to_string()})
+    } else {
+        v.clone()
+    }
+}
+
 pub fn store_parts(app: &App, call: &Value, mut value: Value) -> Result<Value> {
     let threshold = app.cfg.note_threshold;
+    if contains_nul(&value) {
+        let mut reference = externalize(app, call, 0, &value.to_string())?;
+        reference["encoding"] = json!("json");
+        if value["isError"] == true {
+            reference["isError"] = json!(true);
+        } else if value["structuredContent"].is_object() {
+            reference["has_structured_content"] = json!(true);
+        }
+        return Ok(reference);
+    }
     if let Some(text) = value.as_str() {
         return if text.len() > threshold {
             externalize(app, call, 0, text)
@@ -456,9 +489,9 @@ fn projected_schemas(catalog: &[Value], goal: bool, visible: &Value) -> Vec<Valu
         tools.push(discovery::refresh_schema());
     }
     if !catalog.is_empty() {
-        let mut description = "Run Lua. Inspect delegated tools with tools.search('keyword') or tools.describe('name'). Use the exact name and copy target from its schema when required. return tools.call('name', {key='value'}). Batch 1-16 calls in one array: return tools.parallel({{id='a',args={}}, {id='b',args={}}}). Check ordered results for errors. Guard optional fields with type(v)=='string' or type(v)=='table' before use. No pcall or JSON library.".to_owned();
+        let mut description = "Run Lua. Inspect delegated tools with tools.search('keyword') or tools.describe('name'). Use the exact name and copy target from its schema when required. return tools.call('name', {key='value'}). For 1-16 independent calls use tools.parallel({{id='read_file',args={path='a'}},{id='read_file',args={path='b'}}}). Each id must be the exact tool name from tools.search, repeated for repeated calls. No label or name field. Results follow input order. Check each for errors. Guard optional fields with type(v)=='string' or type(v)=='table' before use. No pcall or JSON library.".to_owned();
         if catalog.iter().any(|t| t["source"] == "oi") {
-            description.push_str(" Return only needed fields of r.structuredContent. For large text pass r.note_ref unchanged to read_note with grep if authorized.");
+            description.push_str(" Use top-level functions for direct=true results, never tools.call. Return only needed fields of r.structuredContent. For large text pass r.note_ref unchanged to tools.call('read_note', ...) with grep if authorized. Page by cursor or use utf8.offset for text slices. string.sub takes byte indices. No tools.read_note or tools.search_notes method.");
         }
         if discoverable || progressive {
             description.push_str(
@@ -503,25 +536,29 @@ fn lua_guidance_matches_the_advertised_call_boundary() {
         assert!(!desc.contains("device_apps"));
         assert!(desc.contains("read_note") && desc.contains("tools.describe"));
         assert!(desc.contains("tools.search") && desc.contains("type(v)"));
+        assert!(desc.contains("id must be the exact tool name"));
+        assert_eq!(desc.matches("id='read_file'").count(), 2);
         assert_eq!(desc.contains("search_tools"), discovery);
     }
 }
 
-// Only a confirmed absence permits native App presentation. Configuration
-// errors and conflicting executors must not silently choose another path.
+// An absent executor or a private result can require native App presentation.
+// Configuration errors must not silently select another path.
 fn prepare_execution(app: &App, owner: &str, agent: &str, dir: &mut [Value]) -> bool {
     let executor = app.db.executor(owner, agent);
-    let code = matches!(executor, Ok(Some(_)))
-        || cfg!(all(debug_assertions, feature = "legacy-fixtures"));
-    discovery::present_apps(dir, !code && matches!(executor, Ok(None)));
+    let code =
+        matches!(executor, Ok(Some(_))) || cfg!(all(debug_assertions, feature = "legacy-fixtures"));
+    match executor {
+        Ok(Some((id, endpoint))) => {
+            let mut routes = tools::ProgramRoutes::new(&app.catalog, &id, &endpoint);
+            discovery::present_apps(dir, |tool| routes.for_tool(tool).ok().map(|r| r.allowed()));
+        }
+        Ok(None) => discovery::present_apps(dir, |_| Some(code)),
+        Err(_) => discovery::present_apps(dir, |_| None),
+    }
     code
 }
-fn executable_schemas(
-    code: bool,
-    dir: &[Value],
-    goal: bool,
-    visible: &Value,
-) -> Vec<Value> {
+fn executable_schemas(code: bool, dir: &[Value], goal: bool, visible: &Value) -> Vec<Value> {
     if code {
         return projected_schemas(dir, goal, visible);
     }
@@ -843,8 +880,10 @@ async fn step(app: &App, w: &Work) -> Result<()> {
             }
         }
     }
-    if baseline.is_none() {
-        app.catalog.describe_hosts(run, &mut directory);
+    if !branch && directory.iter().any(crate::catalog::Catalog::access_tool) {
+        let session = app.db.get(owner, "session", sid)?;
+        app.catalog
+            .describe_hosts(run, &session, &mut directory, baseline.is_none());
     }
     // The current selection, schemas and target directory must advance together.
     let code = !branch && prepare_execution(app, owner, agent_id, &mut directory);
@@ -879,7 +918,7 @@ async fn step(app: &App, w: &Work) -> Result<()> {
     let run = &w.run;
     let mut disclosed = run["disclosed_host_tools"].clone();
     let mut active = run["recent_host_tools"].clone();
-    if !code && let Some((id, receipt)) = resumed_activation {
+    if let Some((id, receipt)) = resumed_activation {
         discovery::disclose_activation(&mut disclosed, &active, &id, &receipt);
     }
     let mut schema = if progress || final_round {
@@ -1437,7 +1476,7 @@ async fn step(app: &App, w: &Work) -> Result<()> {
             requests.len(),
         )
         .await?;
-        if !code && discovery::activates(&directory, name) {
+        if discovery::activates(&directory, name) {
             discovery::disclose_activation(&mut disclosed, &active, name, &out);
         }
         if name == "search_tools" {

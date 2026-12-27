@@ -36,8 +36,17 @@ $mode = Join-Path $bin code-mode/app.yaml
 | Windows 重连 | `python "$oi/scripts/e2e/replica_ra.py" --ra $ra --bin $bin --filesystem $fs --code-mode $mode`。OIC 由 B 切换到 C 后，原 Session 读到更新后的内容。 |
 | 反向收件与 HOME | `python "$oi/scripts/e2e/sdk_ra.py" --ra $ra --ois "$bin/ois.exe" --failover`。在已落库、回执未发送的时刻断开首个 Pod。另一个 Pod 补发同一 Delivery 的回执。校验旧修订、越界路径、未授权资源和撤权请求被拒绝。 |
 | 微信事件分流 | `python "$oi/scripts/e2e/sdk_ra.py" --ra $ra --ois "$bin/ois.exe" --events "$bin/oic.exe"`。两台测试 OIC 上的夹具分别模拟微信、Today Use 及规则处理。原 Action 接收两条不同的消息。只有报错交给 RA，重投不会多建 Run。 |
-| 程序发布、同域和跨域委托 | `python tests/cross_ois_e2e.py --bin $bin --filesystem $fs --code-mode $mode`。先用模拟依赖测试，再发布程序并在两个 Run 中读取真实文件。第二次使用新修订，第一次的回执仍保留原修订。下架后旧 Session 不再能使用该程序。跨域子调用在原 Run 审批，撤掉结果共享授权后不派发远端读取。 |
+| 程序发布、同域和跨域委托 | `python tests/cross_ois_e2e.py --bin $bin --filesystem $fs --code-mode $mode`。先用模拟依赖测试，再发布程序并在两个 Run 中读取真实文件。第二次使用新修订，第一次的回执仍保留原修订。下架后旧 Session 不再能使用该程序。另验证下方的混合目录和撤权。 |
 | Browser 安装、授权及刷新 | 见下一节。同一次安装中断后可接手。已完成的安装不因审批回包丢失再次执行。 |
+
+## 在隔离环境验证混合目录和撤权
+
+[跨 OIS 用例](../../tests/cross_ois_e2e.py)启动三组本机 OIS 和 OIC。两组通过 Core 接入，另一组只通过回环 HTTP 与 RA 配对。模型按脚本发出请求，RA、Code Mode 和文件应用执行真实操作。测试使用独立临时目录，无需连接线上站点。
+
+1. Agent 默认可用三个文件应用，Session 显式选中执行器所在的应用和仅与 RA 配对的应用。故意让 `discover_capabilities` 查询未命中的操作，摘要只显示这两个目标的有效操作。所有模型请求都不应包含 `select_capabilities` 或 `request_access`。
+2. `search_tools` 返回 `filesystem_read_file`，标明 `direct=true` 和 `available=next_request`。下一次模型请求同时包含该函数和 `code_exec`。故意漏传 `target` 应返回 `TARGET_REQUIRED`。
+3. 让 Lua 返回含 NUL 字符和字面文本 `\u0000` 的结构化结果。读取 Session 中对应的 JSON Note，解码后分别核对两个值。随后在同一 Run 按目标读取各自的 `sample.txt`，核对内容不同，两次调用均无父 ToolCall。Lua 搜索和说明都找不到该读取操作，仍能通过 `filesystem_list_directory` 列出同域目录中的 `second.txt`。
+4. 改用两条 Core 连接。在原 Run 审批跨域读取，检查同域直派和跨域回调各产生一条子记录。移除跨域结果共享配置并重启测试 RA，复用原 Session 发起新 Run。Lua 并行读取两个目标均须返回错误，不产生读取子调用，也不返回文件内容。
 
 ## 在真实 Windows 设备验证 Browser
 

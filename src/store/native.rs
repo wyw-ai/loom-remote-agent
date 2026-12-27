@@ -595,7 +595,7 @@ impl Store {
                     body["result"] =
                         crate::engine::store_parts(app, &call, value).map_err(map_err)?;
                     if !ok {
-                        body["error"] = e["payload"]["error"].clone();
+                        body["error"] = crate::engine::trace_value(&e["payload"]["error"]);
                     }
                 }
                 Err(_) => {

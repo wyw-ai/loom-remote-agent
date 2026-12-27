@@ -112,6 +112,8 @@ curl.exe -N -H "Authorization: Bearer $env:LOOM_TEST_TOKEN" "$api/runs/$($delive
 
 Run 会从受理推进到完成或失败，重复查询同一 ID 可取得最终状态。`LOOM_MODEL_ROUTES` 是首次启动的种子路由，例如 `{"local":{"base_url":"http://127.0.0.1:9000","model":"test","images":true}}`；每条路由可用 `api_key_env` 指向该提供方的凭据环境变量。此后路由持久保存在部署状态中，管理员可通过 `GET/POST/PATCH/DELETE /api/model-routes` 和 WebUI 的「模型路由」页运行时调整，不需要重启。每次变更与递增的版本号在同一事务提交；共享同一 HOME 的 `api` 与 `worker` 进程在解析路由或读取模型目录前核对共享状态里的版本号，落后时重新加载路由并刷新目录，因此保存后新建的 Run、结构化解释和回复建议都使用新路由。接口与页面只回显凭据引用和是否已保存直连凭据。直连凭据用 32 字节 base64 编码的 `LOOM_MODEL_SECRET_KEY` 加密后落盘，密文绑定路由 ID；每个服务进程只在发起请求时解出原始值，因此共享同一 HOME 的进程都要配置该主密钥。未配置该主密钥时，保存直连凭据会明确失败，环境变量引用路由不受影响。多个模型可用 `LOOM_DEFAULT_MODEL` 选定启动默认项，该默认路由不可移除。设置 `--home` 或 `LOOM_HOME` 选择持久目录，`--role api`、`--role worker` 可在同一主机、同一 HOME 中分别启动入口与执行进程。默认 `all` 同时启动二者。
 
+使用 PostgreSQL 时，可按需增加 `--role oi` 副本，复用同一命名空间、连接配置和持久日志。它只收发 OI 消息，不监听 HTTP、不领取 Run，也不启动 Chat。原有角色仍然收发 OI 消息。
+
 网关使用模型别名且要求工具轮次回传推理时，在对应的路由中设置 `"replay_reasoning":true`。`GET /api/models` 返回实际启用值。DeepSeek 原名路由默认启用。仅在提供工具的请求发出前补齐缺失的 `reasoning_content`，保留提供方已有值，不改写历史。
 
 收到 `attempt_finished` 时，按 `model_call_id` 查询即可读到已提交的 `finish_reason`。提供方把 DSML 工具标记写入正文时，该次输出作废，原响应及诊断保存到 ModelCall 的 `protocol_errors`，流式响应按合并后的消息保存。系统在重试预算内重试一次，仍然异常就以明确错误结束。只有结构化的 `tool_calls` 能触发执行。

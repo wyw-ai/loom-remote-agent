@@ -331,10 +331,15 @@ async fn prepare(app: &App, work: &Work, args: &Value, conn: &str, agent: &Value
             )
         };
         let mut response = json!({"status":status,"device":d,"releases":items,"truncated":rows.len()>30,"next":next});
-        if items.is_empty()
-            && let Ok(visible) = app.catalog.visible_on_host(&work.run, conn, host)
-        {
-            response["visible"] = visible;
+        if items.is_empty() {
+            let session = app.db.get(
+                s(&work.run, "owner")?,
+                "session",
+                s(&work.run, "session_id")?,
+            )?;
+            if let Ok(visible) = app.catalog.visible_on_host(&work.run, &session, conn, host) {
+                response["visible"] = visible;
+            }
         }
         return Ok(response);
     }

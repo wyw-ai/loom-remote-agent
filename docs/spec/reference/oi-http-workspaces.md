@@ -6,7 +6,7 @@
 
 通过 `options(intent="install")` 取得候选，在同一实例预览并核对步骤。只有套件且用户同意跳过缺项时才提交 `changes.allow_partial=true`。提交后保留操作号，继续查询到终态。遇到 `no_change` 直接说明复用，遇到 `partial` 列出跳过项。终态不明先回查，避免重复安装。详见 DevOps 的 `docs(doc="store")`。
 
-验收时区分模型发现工具、实际执行和设备回读。若 Code Mode 无法解析所选实例，报告连接受阻。不得改用其他生产连接，也不能把外部代转的结果计作原生直连成功。
+按[搜索结果](#tool-exposure)选择入口。`direct=true` 的操作只在模型顶层调用，Lua 中找不到该操作是预期行为。若当前目标缺少可用入口，报告具体缺项，不切到其他生产连接。验收分别核对模型发现的签名、实际 ToolCall、DevOps 操作终态和设备回读。预览成功或外部代转都不能证明 Agent 已完成安装。
 
 > **实例目录协议。** 按 [OI 实例发布](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/service.md#instance-publication)发现能力。RA 用[同一选择](#app-selection)生成本轮 Env，去掉 Service。下文按此目标说明装配流程。现有部署仍依赖 Service，差异及存量字段见[上线版核对](#service-baseline)。
 
@@ -37,7 +37,7 @@
 
 `discover_connections` 默认为空，非空时必须同时启用 [`require_approval`](#oi-call-review)。只将指定连接上已通过认证、可供该账户使用的普通应用列为 `requestable`。其他连接、设备管理、工作区、Code Mode 及单独凭据的转发目标不因此可见。已明确指定 `discover` 的 ref 只新增其列出的 action。原本允许访问的能力保留原有范围。发现只返回应用、目标与权限元信息，不把工具直接加入 Run。管理员通过 `request_access` 批准后，只有当前 Run 的指定操作可用，每次派发均另行审批。更改连接范围后，旧的临时授权不能继续使用。
 
-**一次推理。** 首轮在 `discover_capabilities` 的描述中给出至多 12 个可见设备的名称和系统。只读本地已同步目录，不在用户发言时轮询设备，不把所有操作签名装入模型。基础工具继续由宿主、模板、插件和账户工具上限共同决定。默认不包含管理员、发布和设备安装权限。
+**一次推理。** 跟随 Agent 默认选择的 Session 首轮在 `discover_capabilities` 的描述中给出至多 12 个可见设备的名称和系统。只读本地已同步目录，不在用户发言时轮询设备，不把所有操作签名装入模型。基础工具继续由宿主、模板、插件和账户工具上限共同决定。默认不包含管理员、发布和设备安装权限。
 
 | 阶段 | 约束 |
 | --- | --- |
@@ -218,7 +218,9 @@ One 可以从经历、当前认知和 Matter 提出待确认的问题。RA 不�
 
 标准 Agent 保留日常工具集。连接插件启用或配置了账号发现策略时，可通过 `discover_capabilities({query?,connection?,host?})` 查询。`connection` 和 `host` 按发现结果中的标识精确匹配。`host_name` 是显示名，不能用于路由。主机 ID 未命中时，若当前连接和授权范围中恰有一个主机显示名完全匹配，则 `no_visible_target` 回执会附 `retry_with`，列出可用于重新查询的 `connection` 与 `host`。重名时只提示歧义。均不执行安装查询、不自动替换目标。插件已加载但尚未配对时也能获得缺项说明。内置工具上限仍生效。只读发现无须安装 Code Mode 或启用设备管理。独立发布的普通应用可以通过原生工具或 `search_tools` 按需装入，授权规则不变。
 
-优先按原有可见范围返回 `items`。已有操作按 `active`、`available`、`requestable` 分别调用、选择或按需申请。整个可见目录为空时返回 `status=no_visible_capabilities`，请管理员核对配对、发布及消费授权。若有可安装候选或需要选择设备，优先按实际候选引导，不再提示重新配对。查询没有匹配项时还给出 `installation.status` 和 `next`。只有满足直接会话调用、已配置管理通道且有当前 Agent 的有效安装委托时，才向设备查询可安装包。该查询最多等待 8 秒，不创建安装计划。
+**固定选择的会话。** 显式指定过范围的 Session（包括空选择和与默认值相同的选择）不展示 `select_capabilities`、`request_access`。发现结果、主机提示和未命中摘要只包含当前仍获准、会话仍选中且已装入 Run 的 `active` 操作。空结果提示核对该 Session 的选择，不附带安装建议、不查询其他设备。恢复旧目录时也按当前 Session 收窄。刷新只重新装配所选范围。
+
+**跟随默认选择的会话。** 优先按原有可见范围返回 `items`。已有操作按 `active`、`available`、`requestable` 分别调用、选择或按需申请。整个可见目录为空时返回 `status=no_visible_capabilities`，请管理员核对配对、发布及消费授权。若有可安装候选或需要选择设备，优先按实际候选引导，不再提示重新配对。查询没有匹配项时还给出 `installation.status` 和 `next`。只有满足直接会话调用、已配置管理通道且有当前 Agent 的有效安装委托时，才向设备查询可安装包。该查询最多等待 8 秒，不创建安装计划。
 
 `status=no_matching_capability` 时查看 `visible.items` 中的同范围授权摘要。摘要最多列出 24 个目标，每组最多 16 个动作。`truncated` 表示仍可通过更精确的查询查看，返回内容仅来自本就可见的目录。`status=no_visible_target` 表示指定目标没有可见操作，不能换到其他设备。已固定选择的 Session 和 Branch 保持原范围。其他会话可在当前 Run 重新发现、选入已获准的操作，或提出临时授权申请。管理员更新上游授权后，先同步对应连接的目录，再用 [`refresh_context`](#refresh-tools) 复核已选操作。刷新本身不授予新权限。
 
@@ -282,13 +284,17 @@ RA 在同一份授权目录上生成模型工具名和可选目标。原生函�
 | --- | --- |
 | RA 内置工具 | `ask_user`、`self_get`、`device_apps` 等按各自权限和入口装配。设备安装管理仍用 `device_apps` 的 `host` 指定设备。 |
 | 所选工作区的标准操作 | 用 `read_file`、`exec_command` 等标准名。获授且可用时默认进入原生 `tools[]`，也可在 Lua 调用。可配置为仅 Code Mode。 |
-| 普通 App | 按稳定的 App 标识（优先采用包名）和实际发布的 Action 名组成 `{app}_{action}`，如 `browser_navigate`。默认通过 `search_tools` 发现，经 `code_exec` 调用。明确没有执行器时，对已选普通应用提供同名原生函数。 |
+| 普通 App | 按稳定的 App 标识（优先采用包名）和实际发布的 Action 名组成 `{app}_{action}`，如 `browser_navigate`。通过 `search_tools` 发现，按返回的 `direct` 选择入口。 |
 | 工作区扩展、执行入口和另授的管理成员 | 仍按各自的调用限制执行。缺少执行器不会把这些成员改成可直接调用。 |
 | 发现与编排 | `search_tools`、`refresh_context` 在 RA 处理。`code_exec` 绑定获准的 Code Mode 执行入口。 |
 
 标准成员包括文件操作 `list_directory`、`find_files`、`search_content`、`read_file`、`write_file`、`edit_file`、`view_image`，终端操作 `exec_command`、`write_stdin` 和 `list_skills`、`read_skill`。配齐时每个工作区有 11 个标准成员。只读项目或只装其他兼容 App 的项目同样可以选用。按实际授权和调用模式装配，不能为缺失成员生成占位工具。
 
-没有 Code Mode 执行器时，普通应用可直接调用的名称最多 64 字符。与其他按需展示的工具合计超过三个成员时，通过 `search_tools` 搜索。返回 `available=next_request` 的操作在下一次模型请求中以真实签名出现。搜索每页最多给出八个直接调用候选。每个 Run 最多保留十六个按需展示的名称，优先顺序为新一页、最近实际调用的八个名称、其余最近发现的名称。同名目标一起展示，选择和审批仍按具体绑定核验。
+**普通 App 如何调用。** `direct=true` 时直接调用模型请求中的同名顶层函数，不能放入 Lua。`direct=false` 且已提供 `code_exec` 时，按委托目录调用。即使同一次模型请求存在 `code_exec`，也要按各操作的搜索结果选择入口。
+
+明确没有执行器，或同名普通 App 操作的任一已选目标[不允许执行器接收结果](../architecture/oi-integration.md#code-mode)时，整组使用同一个顶层函数，保留完整的 `target` 枚举。例如，两个独立的文件应用只有一个能向执行器共享结果，模型就用顶层函数 `filesystem_read_file` 调用这两个目标。工作区的 `read_file` 仍遵循该项目原有的调用限制。
+
+普通应用可直接调用的名称最多 64 字符。与其他按需展示的工具合计超过三个成员时，通过 `search_tools` 搜索。返回 `available=next_request` 的操作在下一次模型请求中以真实签名出现。搜索每页最多给出八个直接调用候选。每个 Run 最多保留十六个按需展示的名称，优先顺序为新一页、最近实际调用的八个名称、其余最近发现的名称。同名目标一起展示，选择和审批仍按具体绑定核验。
 
 受托安装完成并提交刷新后，下一轮优先展示刚装好的普通应用操作。内置 `select_capabilities` 或已批准的 `request_access` 返回 `status=active`、`kind=app`、`scope=run` 和数值修订号时，RA 同样优先展示 `added_routes` 中与回执 `target` 一致的新增签名。同步完成和审批后恢复均按此处理。外部工具返回相同字段不会改变展示范围。
 

@@ -125,11 +125,27 @@ async fn main() -> Result<()> {
     }
     database::configure()?;
     let cfg = Arc::new(Config::load()?);
+    if cfg.role == "oi" {
+        anyhow::ensure!(
+            database::shared(),
+            "role oi requires a shared PostgreSQL deployment"
+        );
+    }
     let state = cfg.home.join("state");
     std::fs::create_dir_all(&state)?;
     let db = store::Store::open(state.join("loom.db"))?;
-    db.import_model_routes(&cfg.models)?;
-    let (version, routes) = db.load_model_routes()?;
+    let (version, routes) = if cfg.role == "oi" {
+        // Catalog validation only needs public model IDs, never provider keys.
+        let public = db
+            .list_model_routes()?
+            .into_iter()
+            .map(|(id, model, _)| (id, model))
+            .collect();
+        (0, public)
+    } else {
+        db.import_model_routes(&cfg.models)?;
+        db.load_model_routes()?
+    };
     let catalog = catalog::Catalog::open(&cfg.home)
         .map_err(anyhow::Error::msg)?
         .with_models(routes.keys().cloned());
@@ -146,6 +162,14 @@ async fn main() -> Result<()> {
         suggestion_slots: Arc::new(tokio::sync::Semaphore::new(4)),
         models: Arc::new(RwLock::new(ModelRoutes { version, routes })),
     };
+    // The OI transport is a competing consumer of the same durable journal.
+    // A transport replica must never claim Runs, subscribe to Chat, or bind HTTP.
+    if cfg.role == "oi" {
+        store::native::start(app)?;
+        println!("loom-harness OI transport ready");
+        shutdown_signal().await?;
+        return Ok(());
+    }
     let instance = uuid::Uuid::new_v4().simple().to_string();
     let bus: Arc<dyn bus::EventBus> = match &cfg.event_bus {
         EventBusConfig::Local => Arc::new(bus::LocalBus::new(app.db.clone())),

@@ -392,11 +392,108 @@ fn empty_connection_discovery_is_available_without_pairing_or_a_workspace() {
     assert!(!array(&tools).any(|t| t["id"] == "device_apps" || t["source"] == "oi"));
     let run = json!({"id":"r","session_id":"s","agent_id":"blank","owner":"qa","selection":[],"oi_bindings":[]});
     let state = c
-        .discover_capabilities(&run, &json!({"query":"deployment"}))
+        .discover_capabilities(&run, &json!({}), &json!({"query":"deployment"}))
         .unwrap();
     assert_eq!(state["status"], "no_visible_capabilities");
     assert_eq!(state["items"], json!([]));
     assert!(!state.to_string().contains("example.invalid"));
+}
+
+#[test]
+fn fixed_session_discovers_only_active_pins_even_when_selection_matches_defaults() {
+    let (_home, mut c) = oi_fixture();
+    c.create_agent("qa", true, json!({"id":"worker"})).unwrap();
+    let rows = c.capabilities_for("qa", true, "worker", true).unwrap();
+    let key = |app: &str| array(&rows).find(|r| r["app"] == app).unwrap()["ref"].clone();
+    let docs = key("docs");
+    let browser = key("browser");
+    let selection = json!([{"ref":docs,"actions":["read"]}]);
+    let agent = c
+        .patch_agent(
+            "qa",
+            true,
+            "worker",
+            json!({
+                "allowed_selection":[{"ref":docs,"actions":["read"]},{"ref":browser}],
+                "default_selection":selection
+            }),
+        )
+        .unwrap();
+    c.first_use = Arc::new(
+        serde_json::from_value(json!({"qa":{"discover":[{"ref":docs,"actions":["write"]}]}}))
+            .unwrap(),
+    );
+    let defaults = json!({"id":"s","agent_id":"worker","selection":selection});
+    let mut run = c.freeze_selection(&agent, &defaults).unwrap();
+    merge(
+        &mut run,
+        &json!({"owner":"qa","id":"r","session_id":"s","agent_id":"worker"}),
+    );
+    let broad = c
+        .discover_capabilities(&run, &defaults, &json!({}))
+        .unwrap();
+    for status in ["active", "available", "requestable"] {
+        assert!(
+            array(&broad["items"]).any(|r| array(&r["actions"]).any(|a| a["status"] == status))
+        );
+    }
+
+    let mut fixed = defaults.clone();
+    fixed["_selection_version"] = json!("explicit");
+    let narrow = c.discover_capabilities(&run, &fixed, &json!({})).unwrap();
+    assert_eq!(array(&narrow["items"]).count(), 1);
+    let row = &narrow["items"][0];
+    assert_eq!(row["ref"], docs);
+    assert_eq!(array(&row["actions"]).count(), 1);
+    assert_eq!(row["actions"][0]["id"], "read");
+    assert_eq!(row["actions"][0]["status"], "active");
+    let miss = c
+        .discover_capabilities(&run, &fixed, &json!({"query":"browser"}))
+        .unwrap();
+    assert_eq!(miss["status"], "no_matching_capability");
+    assert_eq!(miss["visible"]["items"][0]["ref"], docs);
+    for forbidden in ["browser", "write", "request_access", "select_capabilities"] {
+        assert!(!miss.to_string().contains(forbidden));
+    }
+
+    let check_fixed = |directory: &Value| {
+        let access: Vec<_> = array(directory)
+            .filter(|t| Catalog::access_tool(t))
+            .collect();
+        assert_eq!(access.len(), 1);
+        assert_eq!(access[0]["id"], "discover_capabilities");
+        assert!(
+            access[0]["description"]
+                .as_str()
+                .unwrap()
+                .contains("fixed selection")
+        );
+        assert!(!access[0].to_string().contains("request_access"));
+        assert!(!access[0].to_string().contains("select_capabilities"));
+    };
+    let (tools, _) = c.run_tools("qa", false, "worker", &defaults).unwrap();
+    assert_eq!(array(&tools).filter(|t| Catalog::access_tool(t)).count(), 3);
+    let mut persisted = tools.as_array().unwrap().clone();
+    c.describe_hosts(&run, &fixed, &mut persisted, false);
+    check_fixed(&Value::Array(persisted));
+    check_fixed(&c.run_tools("qa", false, "worker", &fixed).unwrap().0);
+    check_fixed(
+        &c.preview_selection(&agent, Some(&fixed), &json!({}))
+            .unwrap(),
+    );
+    check_fixed(
+        &c.preview_selection(&agent, None, &json!({"selection":[]}))
+            .unwrap(),
+    );
+
+    // A live edit cannot reveal a new route under an old Run, or revive a removed one.
+    for changed in [json!([]), json!([{"ref":browser}])] {
+        fixed["selection"] = changed;
+        let empty = c.discover_capabilities(&run, &fixed, &json!({})).unwrap();
+        assert_eq!(empty["status"], "no_visible_capabilities");
+        assert_eq!(empty["items"], json!([]));
+        assert!(!empty.to_string().contains("pairing"));
+    }
 }
 
 #[test]
@@ -414,7 +511,7 @@ fn access_discovery_and_temporary_routes_follow_the_run_only() {
     );
     let session = json!({"id":"s","agent_id":"first","selection":[]});
     let run = json!({"id":"r","session_id":"s","agent_id":"first","owner":"qa","selection":[],"oi_bindings":[]});
-    let v = c.discover_capabilities(&run, &json!({})).unwrap();
+    let v = c.discover_capabilities(&run, &session, &json!({})).unwrap();
     assert_eq!(array(&v["items"]).count(), 1);
     assert_eq!(v["items"][0]["ref"], docs);
     let acts = &v["items"][0]["actions"];

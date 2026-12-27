@@ -1,6 +1,7 @@
 use super::*;
 mod access;
 mod delegation;
+pub(super) use delegation::ProgramRoutes;
 mod device_apps;
 pub(super) mod errors;
 mod host;
@@ -58,7 +59,9 @@ fn result_of(call: &Value) -> Value {
         // Only include text explicitly supplied by the authenticated reviewer.
         // A remote error cannot impersonate a local approval decision.
         let decision = &call["approval_decision"];
-        if decision["allow"] == false && let Some(reason) = decision["reason"].as_str() {
+        if decision["allow"] == false
+            && let Some(reason) = decision["reason"].as_str()
+        {
             return json!({"error":"approval denied","reason":reason,"retryable":false});
         }
         errors::model_result(&call["error"])
@@ -151,7 +154,9 @@ pub(super) async fn top(
         _ if offer.contains(name) => {
             let native_builtins = !offer.contains("code_exec");
             match routing::resolve(dir, name, &mut args, |t| {
-                t["direct"] == true || (native_builtins && (t["source"] == "builtin" || discovery::native_app(t)))
+                t["direct"] == true
+                    || discovery::native_app(t)
+                    || (native_builtins && t["source"] == "builtin")
             }) {
                 Ok(id) => (id, "direct"),
                 Err(error) => {
@@ -463,6 +468,15 @@ async fn invoke(app: &App, w: &Work, dir: &[Value], call: &Value) -> Result<Valu
         if call["entry"]=="direct" && tool["source"]=="oi" && tool["binding"]["workspace"].is_object() && tool["direct"]!=true {
             bail!("direct access to this workspace tool is disabled")
         }
+        let app_direct = call["entry"]=="direct" && tool["source"]=="oi"
+            && dir.iter().any(|t| t["id"]==id && discovery::native_app(t));
+        if app_direct {
+            let current=app.db.get(owner,"session",sid)?;
+            let current=crate::catalog::Catalog::effective_session(&w.run,&current).map_err(anyhow::Error::msg)?;
+            if !selected_in_session(&tool, &current) {
+                bail!("forbidden: capability no longer selected in this session")
+            }
+        }
         let args=&call["arguments"];
         if let Some(schema)=tool.get("input_schema").filter(|s|s.is_object()){
             let validator=jsonschema::validator_for(schema).map_err(|e|anyhow!("invalid tool schema: {e}"))?;
@@ -480,6 +494,7 @@ async fn invoke(app: &App, w: &Work, dir: &[Value], call: &Value) -> Result<Valu
             Some(endpoint) => endpoint.requires_approval(&tool),
             None if call["entry"]=="program" && call["parent_id"].is_string() =>
                 app.db.executor(owner,agent)?.context("executor revoked")?.1.requires_approval(&tool),
+            None if app_direct => app.db.executor(owner,agent)?.is_some_and(|(_,ep)|ep.requires_approval(&tool)),
             None => false,
         };
         if (host_review||tool["requires_approval"]==true||tool["approval"]=="required") && call["status"]!="approved"{

@@ -1,6 +1,91 @@
 use super::*;
 use loom_core::wire::Envelope;
 
+use crate::store::native::Endpoint;
+
+#[derive(Clone, Copy)]
+pub(in crate::engine) enum ProgramRoute {
+    Private,
+    Callback,
+    SamePeer,
+}
+
+impl ProgramRoute {
+    pub(in crate::engine) fn allowed(self) -> bool {
+        !matches!(self, Self::Private)
+    }
+}
+
+/// Scoped to one presentation, dispatch or authorization check. Sharing can be
+/// revoked between any two of these. The descriptor is never proof of access.
+pub(in crate::engine) struct ProgramRoutes<'a> {
+    catalog: &'a crate::catalog::Catalog,
+    executor_id: &'a str,
+    executor: &'a Endpoint,
+    routes: std::collections::HashMap<String, ProgramRoute>,
+}
+
+impl<'a> ProgramRoutes<'a> {
+    pub(in crate::engine) fn new(
+        catalog: &'a crate::catalog::Catalog,
+        executor_id: &'a str,
+        executor: &'a Endpoint,
+    ) -> Self {
+        Self {
+            catalog,
+            executor_id,
+            executor,
+            routes: Default::default(),
+        }
+    }
+
+    pub(in crate::engine) fn for_tool(&mut self, tool: &Value) -> Result<ProgramRoute> {
+        let b = &tool["binding"];
+        // Scope the HTTP decision to the same non-control binding shape as
+        // paired_https_result. Do not cache across plugins or connection edits.
+        let scope = json!([
+            tool["instance"],
+            tool["settings_revision"],
+            b["transport"],
+            b["instance_peer"],
+            b["instance_ref"],
+            b["source"]["app"],
+            b["manager"],
+            b["host_manager"],
+            !b["managed"].is_null(),
+            !b["execution"].is_null()
+        ])
+        .to_string();
+        if let Some(route) = self.routes.get(&scope) {
+            return Ok(*route);
+        }
+        let route = match self
+            .catalog
+            .native_target(tool)
+            .map_err(anyhow::Error::msg)?
+        {
+            Some((from, endpoint)) if self.executor.allows_result(&from, &endpoint) => {
+                if from == self.executor_id {
+                    ProgramRoute::SamePeer
+                } else {
+                    ProgramRoute::Callback
+                }
+            }
+            Some(_) => ProgramRoute::Private,
+            None if self
+                .catalog
+                .paired_https_result(tool, self.executor)
+                .map_err(anyhow::Error::msg)? =>
+            {
+                ProgramRoute::Callback
+            }
+            None => ProgramRoute::Private,
+        };
+        self.routes.insert(scope, route);
+        Ok(route)
+    }
+}
+
 // Publish one descriptor, but authorize each destination independently.
 // Only explicitly nominated routes can bypass the RA callback.
 fn publish(
@@ -12,7 +97,7 @@ fn publish(
     for group in routing::groups(
         available
             .iter()
-            .filter(|t| !crate::catalog::Catalog::direct_only(t)),
+            .filter(|t| !crate::catalog::Catalog::direct_only(t) && !discovery::native_app(t)),
     ) {
         let name = &group.name;
         let t = group.first();
@@ -48,7 +133,7 @@ async fn child(app: &App, w: &Work, call: &Value, e: &Envelope) -> Result<Value>
     let directory = objects(&call["directory"]);
     let mut args = payload["arguments"].clone();
     let id = routing::resolve(&directory, name, &mut args, |t| {
-        !crate::catalog::Catalog::direct_only(t)
+        !crate::catalog::Catalog::direct_only(t) && !discovery::native_app(t)
     })?;
     let check = || -> Result<()> {
         if e.expired() {
@@ -74,18 +159,8 @@ async fn child(app: &App, w: &Work, call: &Value, e: &Envelope) -> Result<Value>
             {
                 bail!("recursive executor")
             }
-            let allowed = match app
-                .catalog
-                .native_target(&tool)
-                .map_err(anyhow::Error::msg)?
-            {
-                Some((from, endpoint)) => executor.allows_result(&from, &endpoint),
-                None => app
-                    .catalog
-                    .paired_https_result(&tool, &executor)
-                    .map_err(anyhow::Error::msg)?,
-            };
-            if !allowed {
+            let mut routes = ProgramRoutes::new(&app.catalog, &exec_id, &executor);
+            if !routes.for_tool(&tool)?.allowed() {
                 bail!("result sharing not granted")
             }
         }
@@ -208,7 +283,7 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
                 let current = crate::catalog::Catalog::effective_session(&w.run, &current)
                     .map_err(anyhow::Error::msg)?;
                 super::retain_session_choices(&mut live, &current);
-                let mut routes = std::collections::BTreeMap::new();
+                let mut routes = ProgramRoutes::new(&app.catalog, &instance, &config);
                 let mut available = Vec::new();
                 for t in &live {
                     if t["source"] == "oi" {
@@ -218,32 +293,16 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
                         {
                             continue;
                         }
-                        let scope = (
-                            s(t, "instance")?,
-                            s(t, "settings_revision")?,
-                            binding["transport"].as_str(),
-                            binding["instance_peer"].as_str(),
-                            binding["instance_ref"].as_str(),
-                        );
-                        let route = routes
-                            .entry(scope)
-                            .or_insert_with(|| app.catalog.native_target(t));
-                        let (from, dest) = match route.as_ref() {
-                            Ok(Some(target)) => target,
-                            Ok(None) => {
-                                // The local executor receives a descriptor and
-                                // callbacks only. Never expose credential material.
-                                if app.catalog.paired_https_result(t, &config).unwrap_or(false) {
-                                    available.push(t.clone());
-                                }
-                                continue;
-                            }
-                            Err(_) => continue,
-                        };
-                        if !config.allows_result(from, dest) {
+                        if discovery::native_app(t) {
                             continue;
                         }
-                        if *from == instance
+                        let Ok(route) = routes.for_tool(t) else {
+                            continue;
+                        };
+                        if !route.allowed() {
+                            continue;
+                        }
+                        if matches!(route, ProgramRoute::SamePeer)
                             && config.local_dispatch(t)
                             && !crate::catalog::Catalog::temporary_member(&w.run, t)
                         {
@@ -319,6 +378,30 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn nul_receipt_remains_lossless_in_json_note_and_callback() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = crate::engine::recovery_tests::open_app(temp.path(), "http://localhost");
+        let call = json!({"session_id":"s","id":"child","tool_id":"data.read","entry":"program"});
+        let data = json!({"zero":"a\0b","literal":r"a\u0000b","array":[{"\0":null}]});
+        let value = json!({"content":[{"type":"text","text":"a\0b"}],"structuredContent":data});
+        let mut saved = store_parts(&app, &call, value.clone()).unwrap();
+        assert!(!contains_nul(&saved));
+        assert_eq!(saved["encoding"], "json");
+        assert_eq!(saved["has_structured_content"], true);
+        project_structured(app.notes.clone(), &call, &mut saved, 65536).await;
+        assert_eq!(saved["structuredContent"], data);
+        let literal = json!(r"a\u0000b");
+        assert_eq!(store_parts(&app, &call, literal.clone()).unwrap(), literal);
+        assert_eq!(trace_value(&literal), literal);
+        let safe = trace_value(&value);
+        assert!(!contains_nul(&safe));
+        assert_eq!(
+            serde_json::from_str::<Value>(safe["json_text"].as_str().unwrap()).unwrap(),
+            value
+        );
+    }
 
     #[tokio::test]
     async fn delegated_program_can_filter_its_own_large_structured_receipt_only() {

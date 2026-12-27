@@ -146,13 +146,13 @@ impl Config {
                 _ => bail!("unknown option {arg}"),
             }
         }
-        if !matches!(role.as_str(), "all" | "api" | "worker") {
-            bail!("role must be all, api or worker")
+        if !matches!(role.as_str(), "all" | "api" | "worker" | "oi") {
+            bail!("role must be all, api, worker or oi")
         }
         let tokens: BTreeMap<String, Identity> =
             serde_json::from_str(&value("LOOM_AUTH_JSON", "{}"))
                 .context("invalid LOOM_AUTH_JSON")?;
-        if role != "worker" && tokens.is_empty() {
+        if matches!(role.as_str(), "all" | "api") && tokens.is_empty() {
             bail!("configure at least one API bearer in LOOM_AUTH_JSON")
         }
         if tokens

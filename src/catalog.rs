@@ -850,7 +850,7 @@ impl Catalog {
                 // The model refers to this Run's alias, even if the live
                 // presentation has changed since selection.
                 t["model_name"] = old["model_name"].clone();
-                for key in ["target", "target_required"] {
+                for key in ["target", "target_required", "native_app"] {
                     if let Some(value) = old.get(key) {
                         t[key] = value.clone();
                     }

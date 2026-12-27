@@ -323,10 +323,10 @@ impl Store {
                 _ => return Err(StoreError::Invalid("invalid child receipt".into())),
             };
             let receipt = json!({"run_id":rid,"session_id":parent["session_id"],"parent_id":pid,"call_key":key,
-                "tool_id":tool["id"],"entry":"program","step":parent["step"],"status":status,"arguments":arguments,"target":selected,
+                "tool_id":tool["id"],"entry":"program","step":parent["step"],"status":status,"arguments":crate::engine::trace_value(&arguments),"target":selected,
                 "oi_call_id":child["call_id"],"binding":tool["binding"],"binding_revision":tool["revision"],
                 "external_dispatch":{"transport":"core","executor":parent["external_dispatch"]["executor"],"delegated":true},
-                "result":child["result"],"error":child["error"]});
+                "result":crate::engine::trace_value(&child["result"]),"error":crate::engine::trace_value(&child["error"])});
             if let Some(cid) = replay(c, owner, &op, Some(&key), &input)? {
                 let mut previous = load(c, owner, "tool_call", &cid)?;
                 if previous["status"] == "unknown" && status != "unknown" {

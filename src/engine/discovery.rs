@@ -23,30 +23,50 @@ pub(super) fn refreshable(directory: &[Value]) -> bool {
 
 // This bit is host-generated on each request, including after a directory
 // refresh. It changes presentation only, never the selected App or its grants.
-pub(super) fn present_apps(directory: &mut [Value], native: bool) {
-    for t in directory.iter_mut().filter(|t| t["source"] == "oi") {
-        if let Some(tool) = t.as_object_mut() {
-            tool.remove("native_app");
+fn plain_app(t: &Value) -> bool {
+    let b = &t["binding"];
+    t["source"] == "oi"
+        && t["direct"] != true
+        && b["manager"] != true
+        && b["host_manager"] != true
+        && b["workspace"].is_null()
+        && b["managed"].is_null()
+        && b["execution"].is_null()
+        && b["source"]["app"].as_str().is_some_and(|name| {
+            !matches!(
+                name,
+                "" | "oic" | "workspace" | "code-mode" | "ra-home" | "remote-agent"
+            )
+        })
+        && t["target"].is_string()
+        && t["model_name"]
+            .as_str()
+            .is_some_and(|name| !name.is_empty() && name.len() <= 64)
+}
+
+// One public function must preserve all its targets. A private destination
+// keeps the entire function on RA. An invalid mapping must never cause a
+// transport switch. Recompute the presentation even for a restored snapshot.
+pub(super) fn present_apps(
+    directory: &mut [Value],
+    mut shareable: impl FnMut(&Value) -> Option<bool>,
+) {
+    let mut groups = HashMap::<String, Option<bool>>::new();
+    for tool in directory.iter_mut().filter(|t| t["source"] == "oi") {
+        if let Some(object) = tool.as_object_mut() {
+            object.remove("native_app");
         }
-        let b = &t["binding"];
-        if native
-            && t["direct"] != true
-            && b["manager"] != true
-            && b["host_manager"] != true
-            && b["workspace"].is_null()
-            && b["managed"].is_null()
-            && b["execution"].is_null()
-            && b["source"]["app"].as_str().is_some_and(|name| {
-                !matches!(
-                    name,
-                    "" | "oic" | "workspace" | "code-mode" | "ra-home" | "remote-agent"
-                )
-            })
-            && t["target"].is_string()
-            && t["model_name"]
-                .as_str()
-                .is_some_and(|name| !name.is_empty() && name.len() <= 64)
-        {
+        let Some(name) = tool["model_name"].as_str() else {
+            continue;
+        };
+        let route = groups.entry(name.to_owned()).or_insert(Some(true));
+        *route = match (*route, plain_app(tool)) {
+            (Some(previous), true) => shareable(tool).map(|allowed| previous && allowed),
+            _ => None,
+        };
+    }
+    for t in directory.iter_mut().filter(|t| t["source"] == "oi") {
+        if t["model_name"].as_str().and_then(|n| groups.get(n)) == Some(&Some(false)) {
             t["native_app"] = true.into();
         }
     }
@@ -374,9 +394,13 @@ pub(super) fn host_schema(directory: &[Value]) -> Value {
     if directory.iter().any(|t| t["source"] == "oi") {
         description.push_str(" 查询 environment 获取环境目录，也可按 Host 或 target 搜索。");
         if directory.iter().any(native_app) {
-            description.push_str(" 普通应用操作在搜索后直接调用同名函数。");
-        } else {
-            description.push_str(" 非直连操作可通过已显示的 code_exec 调用。");
+            description.push_str(" direct=true 的操作在顶层直接调用同名函数，不要放进 Lua。");
+        }
+        if directory
+            .iter()
+            .any(|t| t["source"] == "oi" && t["direct"] != true && !native_app(t))
+        {
+            description.push_str(" direct=false 的操作才通过已显示的 code_exec 调用。");
         }
     }
     // A single required field is unambiguous to tool decoders which compile
@@ -987,7 +1011,7 @@ mod tests {
                 t
             })
             .collect();
-        present_apps(&mut dir, true);
+        present_apps(&mut dir, |_| Some(false));
         let page = |start: usize| {
             let items: Vec<_> = (start..start + 8)
                 .map(|n| json!({"name":format!("media_op{n}"),"available":"next_request"}))
@@ -1062,6 +1086,51 @@ mod tests {
     }
 
     #[test]
+    fn private_target_moves_only_its_whole_function_and_refresh_rechecks_every_route() {
+        let mut directory = ["desk", "remote", "single"].map(|host| {
+            let name = if host == "single" {
+                "calendar_show"
+            } else {
+                "reports_show"
+            };
+            let mut t = tool(host, name, false);
+            t["target"] = json!(host);
+            t["binding"] = json!({"source":{"app":"reports","action":"show"}});
+            t
+        });
+        present_apps(&mut directory, |t| Some(t["target"] != "remote"));
+        let direct = |tools: &[Value]| tools.iter().filter(|t| native_app(t)).count();
+        assert_eq!(direct(&directory), 2);
+        assert!(!native_app(&directory[2]));
+        let names = executable_schemas(true, &directory, false, &json!(["reports_show"]));
+        let f = names
+            .iter()
+            .find(|v| v["function"]["name"] == "reports_show")
+            .unwrap();
+        assert_eq!(
+            f["function"]["parameters"]["properties"]["target"]["enum"],
+            json!(["desk", "remote"])
+        );
+        present_apps(&mut directory, |t| {
+            (t["target"] != "desk").then_some(t["target"] != "remote")
+        });
+        assert_eq!(
+            direct(&directory),
+            0,
+            "unresolved binding must not trigger fallback"
+        );
+        directory.reverse();
+        present_apps(&mut directory, |t| Some(t["target"] != "remote"));
+        assert_eq!(direct(&directory), 2);
+        present_apps(&mut directory, |_| Some(true));
+        assert_eq!(
+            direct(&directory),
+            0,
+            "stale presentation survived restored sharing"
+        );
+    }
+
+    #[test]
     fn installed_apps_without_executor_use_search_and_full_target_resolution() {
         let app = |host: &str, action: &str| {
             let mut t = tool(
@@ -1080,7 +1149,7 @@ mod tests {
             app("desk", "update"),
         ];
         let live = directory.clone();
-        present_apps(&mut directory, true);
+        present_apps(&mut directory, |_| Some(false));
         let names = |schemas: &[Value]| {
             schemas
                 .iter()
@@ -1132,7 +1201,7 @@ mod tests {
         assert!(
             routing::resolve(&directory, "reports_inspect", &mut no_target, native_app).is_err()
         );
-        present_apps(&mut directory, false);
+        present_apps(&mut directory, |_| Some(true));
         assert_eq!(directory, live);
         let with_code = executable_schemas(true, &directory, false, &ids);
         assert!(names(&with_code).contains(&json!("code_exec")));
@@ -1156,10 +1225,10 @@ mod tests {
             let mut restricted = t.clone();
             restricted["binding"][field] = val;
             restricted["native_app"] = json!(true);
-            present_apps(std::slice::from_mut(&mut restricted), true);
+            present_apps(std::slice::from_mut(&mut restricted), |_| Some(false));
             assert!(!native_app(&restricted), "{field}");
         }
-        present_apps(std::slice::from_mut(&mut t), true);
+        present_apps(std::slice::from_mut(&mut t), |_| Some(false));
         let small = executable_schemas(false, std::slice::from_ref(&t), false, &Value::Null);
         assert!(small.iter().any(|s| s["function"]["name"] == "notes_read"));
     }

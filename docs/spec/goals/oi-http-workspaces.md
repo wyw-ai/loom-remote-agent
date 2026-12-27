@@ -4,6 +4,8 @@
 
 用户只需描述用途，例如把一台 Windows 设备配成构建机。Agent 能从当前会话可见的 DevOps 操作中发现应用商店，明确目标，区分复用、安装和缺项。缺条件时应能解释下一步。每个安装结论都可回查，禁止借其他会话或默认连接补足授权。
 
+真实模型验收使用隔离目标，分别覆盖 Docker 运行节点、Windows 构建机和 Loom 套件。用户只说用途、目标和允许变更的范围。Agent 自己选入口、查依赖、预览、提交并核对结果。记录是否一次完成、是否需要追问，以及各场景实际安装、已具备或仍缺少什么。不得让外部脚本转交工具请求或改动现有业务。
+
 **实例选择。** 设备上的 App 实例通过登记自动发布能力，Agent 和 Session 从同一份授权目录选用。移除独立 Service 及其选择、绑定和回退路径。下文描述终态验收，已有基于 Service 的脚本和实测记录只能证明原版本的覆盖范围。
 
 对照[部署脚本与 Compose](../../../deploy/README.md)、[管理调用](../../../src/catalog/workspace_manager.rs)、[Run 多选](../../../src/catalog/run_selection.rs)和[主动刷新](../../../src/engine/tools/refresh.rs)核对实现。Windows 安装和多副本等已有[实测记录](../../acceptance/core-oi-results.md)。真实 Mac 和其他环境按下文分别验收。[职责边界](project.md) · [接入规范](../reference/oi-http-workspaces.md)
@@ -85,7 +87,18 @@
 
 同一操作沿用一个工具名，多个可用目标用 `target` 区分。文件、终端和 Skills 的 11 个标准工具在齐备且获准时默认可直接调用，也可经 Code Mode 调用。可选仅用 Code Mode。工作区扩展成员和独立 App 操作默认按需搜索，Skill 正文按需读取。用户能从预览和调用记录核对每个工具对应的实例与适用项目。Agent 可调用内置 `refresh_context({"scopes":["tools"]})`，在同一 Run 的下一次 ModelCall 发现已获准、已选用的新工具。[刷新规则](../reference/oi-http-workspaces.md#refresh-tools) · [选择与生效时机](../reference/oi-http-workspaces.md#app-selection) · [工具命名与调用](../reference/oi-http-workspaces.md#tool-exposure)
 
+### 同一会话混用多条 OIS 连接
+
+让 Agent 读取两台 Host 上同名、内容不同的文件，并列出第一台的目录。两台都以普通 App 提供读取，第一台还提供列目录，与 Code Mode 共用同一 OIS 原生连接。第二台只与 RA 配对。Agent 无需了解连接配置，也无需为第一台额外开启结果共享。
+
+- 搜索应返回一份读取签名，包含两个目标。模型通过顶层函数分别读取两个文件，缺少目标时不派发。Lua 看不到该读取操作，仍可在同一 Run 调用第一台的列目录操作。
+- 另用已获准共享结果的跨 OIS 连接，核对委托审批和读取结果。撤销共享后，旧 Session 再次运行时 Lua 不能读取同名操作的任一目标。独立检查应用使用权和会话选择，撤掉使用权或取消选择的目标也不能通过顶层函数调用。
+
+[隔离联验](../../acceptance/core-oi.md) · [调用入口](../architecture/oi-integration.md#code-mode)
+
 ### 环境感知验收
+
+在一个跟随默认选择的 Session 和一个显式选了相同操作的 Session 中，查询另一个已允许但未选的 App。前者能按需选入，后者的发现描述、查询结果和未命中摘要均限于当前选中的有效操作，模型不会收到选入或申请更多能力的工具。再验证显式空选择、恢复旧目录和运行中撤销选择。
 
 同一 Agent 的两个 Session 选不同项目。收到没有附路径的邀请时，各自能从[工作区入口](../reference/oi-http-workspaces.md#environment)看出可以在哪里查找，搜索可用操作时能区分同名项目及只能经 Code Mode 使用的工具。即使宿主带入了上一次错过活动的经历，RA 也不主动遍历文件、指定检查内容或替 Agent 作出承诺。
 

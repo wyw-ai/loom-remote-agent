@@ -4,11 +4,14 @@ use crate::Publication;
 use anyhow::Result;
 use chrono::{SecondsFormat, Utc};
 use loom_core::{
-    bus::Link,
+    bus::{Delivery, Link},
     wire::{Envelope, Peer},
 };
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 fn deadline(seconds: i64) -> String {
@@ -104,14 +107,182 @@ impl Client {
         }
         let frames = self.link.receive().await?;
         let busy = !out.is_empty() || !frames.is_empty();
-        for frame in frames {
-            match frame.envelope {
-                Ok(e) => host.receive(&e).await?,
-                Err(_) => host.quarantine(&frame.id, "invalid envelope")?,
-            }
-            self.link.ack(&frame.id).await?;
-            host.committed();
-        }
+        receive_batch(host, &frames, |id| self.link.ack(id)).await?;
         Ok(busy)
+    }
+}
+
+// Claimed and fresh frames may share a batch. Leave a failed transaction and
+// later frames of that request pending, but finish unrelated requests before
+// returning the first error for backoff. The durable host journal owns replay
+// across batches and workers. Never keep a process-local retry blacklist.
+async fn receive_batch<'a, F: Future<Output = Result<()>> + Send>(
+    host: &impl Host,
+    frames: &'a [Delivery],
+    ack: impl Fn(&'a str) -> F,
+) -> Result<()> {
+    let mut blocked = HashSet::new();
+    let mut first_error = None;
+    for frame in frames {
+        let stored = match &frame.envelope {
+            Ok(e) => {
+                let request = e["request_id"].as_str();
+                if request.is_some_and(|id| blocked.contains(id)) {
+                    continue;
+                }
+                let result = host.receive(e).await;
+                if result.is_err() {
+                    blocked.extend(request);
+                }
+                result
+            }
+            Err(_) => host.quarantine(&frame.id, "invalid envelope"),
+        };
+        if let Err(err) = stored {
+            first_error.get_or_insert(err);
+            continue;
+        }
+        // A link failure affects the whole batch. Stop issuing ACKs until
+        // transport recovery, preserving the earliest failure for diagnostics.
+        if let Err(err) = ack(&frame.id).await {
+            return Err(first_error.unwrap_or(err));
+        }
+        host.committed();
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        future::Future,
+        sync::Mutex,
+        task::{Context, Poll, Waker},
+    };
+
+    #[derive(Default)]
+    struct Recorder {
+        log: Mutex<Vec<String>>,
+        fail_receive: bool,
+    }
+
+    impl Recorder {
+        fn record(&self, line: String) {
+            self.log.lock().unwrap().push(line);
+        }
+        fn batch(&self, frames: &[Delivery]) -> Result<()> {
+            // All test operations complete immediately, without a Redis runtime.
+            let batch = receive_batch(self, frames, |id| async move {
+                self.record(format!("ack {id}"));
+                anyhow::ensure!(id != "lost", "transport");
+                Ok(())
+            });
+            let mut ctx = Context::from_waker(Waker::noop());
+            match std::pin::pin!(batch).poll(&mut ctx) {
+                Poll::Ready(value) => value,
+                Poll::Pending => panic!("unexpected I/O"),
+            }
+        }
+    }
+
+    impl Host for Recorder {
+        fn queue_registration(&self, _: &Envelope) -> Result<()> {
+            unreachable!()
+        }
+        fn reconcile(&self, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn pending(&self, _: &str, _: i64) -> Result<Vec<Envelope>> {
+            unreachable!()
+        }
+        fn sent(&self, _: &Envelope) -> Result<()> {
+            unreachable!()
+        }
+        async fn receive(&self, e: &Envelope) -> Result<()> {
+            self.record(format!("{} {}", e.field("request_id"), e["seq"]));
+            anyhow::ensure!(!self.fail_receive || e["request_id"] != "a", "storage");
+            Ok(())
+        }
+        fn quarantine(&self, id: &str, _: &str) -> Result<()> {
+            self.record(format!("quarantine {id}"));
+            anyhow::ensure!(id != "retry", "quarantine");
+            Ok(())
+        }
+        fn committed(&self) {
+            self.record("committed".into());
+        }
+    }
+
+    fn receipt(id: &str, request: &str, seq: u64) -> Delivery {
+        let peer = Peer::new("test", "local", "remote", b"fixture").unwrap();
+        let cmd = peer
+            .command("oi.invoke", request, None, &deadline(60), json!({}))
+            .unwrap();
+        let status = if seq == 1 { "accepted" } else { "succeeded" };
+        Delivery {
+            id: id.into(),
+            envelope: cmd.receipt(seq, status, json!({})),
+        }
+    }
+
+    #[test]
+    fn polling_can_run_on_a_multithreaded_host() {
+        fn require_send(_: impl Send) {}
+        let peer = Peer::new("test", "local", "remote", b"fixture").unwrap();
+        let mut client = Client::new("redis://127.0.0.1/", peer).unwrap();
+        require_send(client.poll(&Recorder::default(), None));
+    }
+
+    #[test]
+    fn failed_request_and_its_successor_remain_pending_while_others_commit() {
+        let mut host = Recorder {
+            fail_receive: true,
+            ..Default::default()
+        };
+        let failed = [receipt("1", "a", 1), receipt("2", "a", 2)];
+        let invalid = |id: &str| Delivery {
+            id: id.into(),
+            envelope: Err(anyhow::anyhow!("invalid")),
+        };
+        let mut frames = Vec::from(failed);
+        frames.extend([
+            invalid("retry"),
+            receipt("3", "b", 1),
+            invalid("4"),
+            receipt("5", "b", 2),
+        ]);
+        assert_eq!(host.batch(&frames).unwrap_err().to_string(), "storage");
+        assert_eq!(
+            *host.log.lock().unwrap(),
+            [
+                "a 1",
+                "quarantine retry",
+                "b 1",
+                "ack 3",
+                "committed",
+                "quarantine 4",
+                "ack 4",
+                "committed",
+                "b 2",
+                "ack 5",
+                "committed",
+            ]
+        );
+        host.fail_receive = false;
+        host.log.lock().unwrap().clear();
+        host.batch(&frames[..2]).unwrap();
+        assert_eq!(
+            *host.log.lock().unwrap(),
+            ["a 1", "ack 1", "committed", "a 2", "ack 2", "committed"]
+        );
+    }
+
+    #[test]
+    fn lost_ack_stops_transport_without_reporting_commit() {
+        let host = Recorder::default();
+        let frames = [receipt("lost", "a", 1), receipt("2", "b", 1)];
+        assert_eq!(host.batch(&frames).unwrap_err().to_string(), "transport");
+        assert_eq!(*host.log.lock().unwrap(), ["a 1", "ack lost"]);
     }
 }

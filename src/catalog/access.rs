@@ -7,6 +7,8 @@ pub(super) const NAMES: [&str; 3] = [
     "request_access",
 ];
 
+const FIXED_SCOPE: &str = "This Session has a fixed selection. Only active actions can run here. Use search_tools for their signatures. Refresh can reload selected bindings but cannot expand the selection.";
+
 #[derive(Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Policy {
@@ -251,7 +253,32 @@ impl Catalog {
         Ok(())
     }
 
-    fn inventory(&self, run: &Value) -> R<Inventory> {
+    pub(crate) fn access_tool(tool: &Value) -> bool {
+        tool["source"] == "builtin" && tool["id"].as_str().is_some_and(|id| NAMES.contains(&id))
+    }
+
+    pub(crate) fn fixed_access(run: &Value, session: &Value) -> bool {
+        session.get("_selection_version").is_some() || run["context_branch"].is_object()
+    }
+
+    // A restored ModelCall may still carry the unrestricted first-turn
+    // description and host list. Replace it instead of appending a warning.
+    pub(super) fn restrict_access(directory: &mut Vec<Value>) {
+        directory.retain_mut(|tool| {
+            if !Self::access_tool(tool) {
+                return true;
+            }
+            if tool["id"] != "discover_capabilities" {
+                return false;
+            }
+            tool["description"] = json!(format!(
+                "Discover selected actions by app, action, connection or host. {FIXED_SCOPE}"
+            ));
+            true
+        });
+    }
+
+    fn inventory(&self, run: &Value, session: &Value) -> R<Inventory> {
         let owner = string(run, "owner")?;
         let mut a = self.get_agent(owner, false, string(run, "agent_id")?)?;
         if !self.access_enabled(&a) {
@@ -264,7 +291,28 @@ impl Catalog {
             .get(owner)
             .map(|p| json!(p.discover))
             .unwrap_or_else(|| json!([]));
-        let members = self.capability_members(&a, OiScope::AllInstances)?;
+        // Fixed Sessions can inspect only current, selected Run pins. Apply
+        // the intersection before building host hints or miss summaries.
+        let fixed = Self::fixed_access(run, session);
+        let members = if fixed {
+            let pins = run["oi_bindings"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let (tools, _) = self.restore_selection(&a, pins, None)?;
+            array(&tools)
+                .filter(|t| {
+                    contains(
+                        &session["selection"],
+                        &t["capability_ref"],
+                        &t["binding"]["member"],
+                    )
+                })
+                .cloned()
+                .collect()
+        } else {
+            self.capability_members(&a, OiScope::AllInstances)?
+        };
         let mut identities = BTreeMap::new();
         let mut visible = Vec::new();
         let mut authenticated = BTreeMap::new();
@@ -275,6 +323,7 @@ impl Catalog {
             if b["manager"] == true
                 || b["host_manager"] == true
                 || b["source"]["app"] == "code-mode"
+                || (fixed && !contains(&available, key, member))
             {
                 continue;
             }
@@ -355,21 +404,33 @@ impl Catalog {
         Ok(Inventory { rows, identities })
     }
 
-    pub(crate) fn visible_on_host(&self, run: &Value, connection: &str, host: &str) -> R<Value> {
-        let mut inventory = self.inventory(run)?;
+    pub(crate) fn visible_on_host(
+        &self,
+        run: &Value,
+        session: &Value,
+        connection: &str,
+        host: &str,
+    ) -> R<Value> {
+        let mut inventory = self.inventory(run, session)?;
         inventory
             .rows
             .retain(|r| r["connection"] == connection && r["host"] == host);
         Ok(visible_scopes(&inventory.rows))
     }
 
-    pub(crate) fn discover_capabilities(&self, run: &Value, args: &Value) -> R<Value> {
+    pub(crate) fn discover_capabilities(
+        &self,
+        run: &Value,
+        session: &Value,
+        args: &Value,
+    ) -> R<Value> {
         let query = args["query"]
             .as_str()
             .unwrap_or_default()
             .trim()
             .to_lowercase();
-        let mut inventory = self.inventory(run)?;
+        let mut inventory = self.inventory(run, session)?;
+        let fixed = Self::fixed_access(run, session);
         if let Some(miss) = filter_target(&mut inventory.rows, args) {
             return Ok(miss);
         }
@@ -377,7 +438,7 @@ impl Catalog {
             return Ok(json!({
                 "items":[],
                 "status":"no_visible_capabilities",
-                "next":"No external action is visible to this Agent. Ask the administrator to verify OIS pairing, publication and usage grants, then refresh the directory. This does not mean no apps are installed. Never ask for a token in chat."
+                "next":if fixed { "No selected action is active in this Session. Ask the user to check the Session selection." } else { "No external action is visible to this Agent. Ask the administrator to verify OIS pairing, publication and usage grants, then refresh the directory. This does not mean no apps are installed. Never ask for a token in chat." }
             }));
         }
         let rows: Vec<_> = inventory
@@ -391,19 +452,32 @@ impl Catalog {
         if rows.is_empty() {
             return Ok(json!({"items":[],"status":"no_matching_capability",
                 "visible":visible_scopes(&inventory.rows),
-                "next":"No exact match. Review the existing capabilities for the intended target. Use discover_capabilities with its app name for the exact actions. Only active actions can run. Available actions need select_capabilities and requestable actions need request_access. Respect per-call approvals and target boundaries."}));
+                "next":if fixed { "No match among the selected actions. Check visible actions on the intended target. Do not substitute another target." } else { "No exact match. Review the existing capabilities for the intended target. Use discover_capabilities with its app name for the exact actions. Only active actions can run. Available actions need select_capabilities and requestable actions need request_access. Respect per-call approvals and target boundaries." }}));
         }
         Ok(json!({"items":rows}))
     }
 
-    pub(crate) fn describe_hosts(&self, run: &Value, directory: &mut [Value]) {
+    pub(crate) fn describe_hosts(
+        &self,
+        run: &Value,
+        session: &Value,
+        directory: &mut Vec<Value>,
+        first: bool,
+    ) {
+        if Self::fixed_access(run, session) {
+            Self::restrict_access(directory);
+            return;
+        }
+        if !first {
+            return;
+        }
         let Some(tool) = directory
             .iter_mut()
             .find(|t| t["source"] == "builtin" && t["id"] == "discover_capabilities")
         else {
             return;
         };
-        let Ok(inventory) = self.inventory(run) else {
+        let Ok(inventory) = self.inventory(run, session) else {
             return;
         };
         let mut hosts = BTreeSet::new();
@@ -547,10 +621,9 @@ impl Catalog {
     ) -> R<(Value, Value, Value)> {
         let owner = string(run, "owner")?;
         let mut agent = self.get_agent(owner, false, string(run, "agent_id")?)?;
-        if session.get("_selection_version").is_some()
+        if Self::fixed_access(run, session)
             || session["agent_id"] != run["agent_id"]
             || session["id"] != run["session_id"]
-            || run["context_branch"].is_object()
             || call["entry"] != "direct"
             || call["batch_size"].as_u64().unwrap_or(1) > 1
         {
@@ -565,7 +638,7 @@ impl Catalog {
         }
         let args = &call["arguments"];
         let key = string(args, "ref")?;
-        let inv = self.inventory(run)?;
+        let inv = self.inventory(run, session)?;
         let row = inv
             .rows
             .iter()

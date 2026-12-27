@@ -29,17 +29,18 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
     let cid = s(call, "id")?;
     if call["tool_id"] == "discover_capabilities" {
         let query = call["arguments"]["query"].as_str().unwrap_or("").trim();
-        let mut result = app
-            .catalog
-            .discover_capabilities(run, &call["arguments"])
-            .map_err(anyhow::Error::msg)?;
         let session = app
             .db
             .get(s(run, "owner")?, "session", s(run, "session_id")?)?;
-        if session.get("_selection_version").is_some() || run["context_branch"].is_object() {
+        let mut result = app
+            .catalog
+            .discover_capabilities(run, &session, &call["arguments"])
+            .map_err(anyhow::Error::msg)?;
+        if crate::catalog::Catalog::fixed_access(run, &session) {
             result["scope"] = json!(
                 "This Session has a fixed selection. Only active actions can run here. Refresh can reload selected bindings but cannot expand the selection."
             );
+            return Ok(result);
         }
         // A host label is a hint for the next discovery only. Never start a
         // device search against it or replace it with the suggested ID.

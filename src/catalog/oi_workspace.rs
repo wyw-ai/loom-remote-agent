@@ -1040,9 +1040,13 @@ impl Catalog {
         body: &Value,
     ) -> R<Value> {
         let selected = self.prepare_selection(agent, previous, body)?;
-        Ok(self
-            .project_selection(agent, &selected, previous.is_none())?
-            .0)
+        let (mut tools, _) = self.project_selection(agent, &selected, previous.is_none())?;
+        if body.get("selection").is_some()
+            || previous.is_some_and(|s| Self::fixed_access(&Value::Null, s))
+        {
+            Self::restrict_access(tools.as_array_mut().unwrap());
+        }
+        Ok(tools)
     }
 
     pub(super) fn recheck_oi(&self, agent: &Value, old: &Value) -> R<Value> {
@@ -1114,6 +1118,9 @@ impl Catalog {
             return Err(errors.join("; "));
         }
         let mut result = deduplicate(result)?;
+        if Self::fixed_access(&Value::Null, record) {
+            Self::restrict_access(&mut result);
+        }
         require_targets(&mut result, !errors.is_empty());
         Ok((
             Value::Array(result),
