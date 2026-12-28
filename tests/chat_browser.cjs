@@ -326,6 +326,8 @@ async function test(page) {
   });
   assert.ok(await centered());
   await snap('chat-inspector');
+  // Let the dialog finish moving so Playwright won't scroll the link to the top while retrying.
+  await inspector.evaluate(el=>Promise.all(el.getAnimations().map(a=>a.finished)));
   await inspector.locator('.lc-contact-peer').click();
   const nested=page.locator('dialog.lc-inspector').nth(1);
   await nested.locator('.lc-bubble').filter({hasText:'确认一下数据库备份'}).waitFor();
