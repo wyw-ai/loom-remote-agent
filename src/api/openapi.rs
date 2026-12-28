@@ -17,6 +17,7 @@ const PUBLIC: &[(&str, &str)] = &[
     ("sessions", "get post"),
     ("sessions/{id}", "get patch"),
     ("sessions/{id}/runs", "get"),
+    ("sessions/{id}/operation-state", "get"),
     ("sessions/{id}/control", "post"),
     ("sessions/{id}/usage", "get"),
     ("sessions/{id}/context/items", "get"),
@@ -274,6 +275,17 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                     "properties":{"error":{"enum":["interpret_truncated","interpret_incomplete_json","interpret_invalid_json","interpret_invalid_output"]}}}}}
                 });
                 op["responses"]["429"] = json!({"description":"Background capacity exhausted"});
+            }
+            if path == "sessions/{id}/operation-state" {
+                op["summary"] = json!("Pending external operations for this Session");
+                op["responses"]["200"]["content"]["application/json"]["schema"] = json!({
+                    "type":"object","required":["pending","unavailable","last_run_id"],
+                    "properties":{
+                        "pending":{"type":"integer","minimum":0},
+                        "unavailable":{"type":"boolean"},
+                        "last_run_id":{"type":["string","null"]}
+                    }
+                });
             }
             if path == "sessions/{id}/wakeups" {
                 if method == "get" {

@@ -19,6 +19,7 @@ pub(crate) mod matter;
 mod models;
 pub(crate) mod native;
 mod observation;
+pub(crate) mod operation;
 mod overview;
 mod prompt;
 mod refresh;
@@ -409,6 +410,13 @@ impl Store {
               id TEXT NOT NULL UNIQUE,revision INTEGER NOT NULL,due INTEGER,doc TEXT NOT NULL,
               PRIMARY KEY(owner,agent,name));
             CREATE INDEX IF NOT EXISTS wakeups_due ON wakeups(due,id) WHERE due IS NOT NULL;
+            CREATE TABLE IF NOT EXISTS operation_watches(
+              owner TEXT NOT NULL,connection TEXT NOT NULL,instance TEXT NOT NULL,operation TEXT NOT NULL,
+              id TEXT NOT NULL UNIQUE,due INTEGER,lease TEXT,doc TEXT NOT NULL,
+              PRIMARY KEY(owner,connection,instance,operation));
+            CREATE INDEX IF NOT EXISTS operation_watches_due ON operation_watches(due,id) WHERE due IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS operation_watches_session ON operation_watches(owner,json_extract(doc,'$.session_id')) WHERE due IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS operation_watches_parent ON operation_watches(owner,json_extract(doc,'$.parent_id'));
             CREATE TABLE IF NOT EXISTS matters(
               owner TEXT NOT NULL,agent TEXT NOT NULL,mid TEXT NOT NULL,sid TEXT NOT NULL,
               position_id INTEGER NOT NULL DEFAULT 0,doc TEXT NOT NULL,
