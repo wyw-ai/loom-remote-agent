@@ -65,6 +65,30 @@ async fn observation_is_bound_and_applies_once_only_at_the_next_inference() -> R
     let url = format!("{base}/runs/{rid}/host-observation");
     let router = crate::api::router(app.clone());
     let api = tokio::spawn(async move { axum::serve(api_socket, router).await.unwrap() });
+    for (token, owner) in [("host", true), ("source", false)] {
+        let doc = app
+            .http
+            .get(format!("{base}/openapi.json"))
+            .bearer_auth(token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        let paths = &doc["paths"];
+        let schema =
+            &paths["/api/events"]["post"]["requestBody"]["content"]["application/json"]["schema"];
+        let props = &schema["properties"];
+        assert_eq!(props.get("host_turn_scope").is_some(), owner);
+        assert_eq!(props.get("host_observation_gate").is_some(), owner);
+        assert_eq!(
+            paths.get("/api/runs/{id}/host-observation").is_some(),
+            owner
+        );
+        if owner {
+            assert_eq!(props["host_observation_gate"]["const"], true);
+        }
+    }
     let post = |token: &str| app.http.post(&url).bearer_auth(token).json(&post_body);
     assert_eq!(post("source").send().await?.status(), StatusCode::FORBIDDEN);
     assert_eq!(post("other").send().await?.status(), StatusCode::NOT_FOUND);

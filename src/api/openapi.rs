@@ -230,6 +230,10 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
             }
             if path == "events" && method == "post" && !who.source {
                 op["requestBody"]["content"]["application/json"]["schema"]["properties"] = json!({
+                    "host_observation_gate":{
+                        "description":"Opt this owner-provided one.* Event with host_context.data into short-lived observations on its own live Run. Omit to keep the window closed.",
+                        "type":"boolean","const":true
+                    },
                     "host_turn_scope":{
                         "description":"Owner-only one.* Event with host_context.data. Start a single-input Run with at most these native tools and model rounds, including the text-only final round. Tool IDs never grant access.",
                         "type":"object","additionalProperties":false,"required":["tools","max_steps"],
