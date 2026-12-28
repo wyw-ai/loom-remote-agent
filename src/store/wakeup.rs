@@ -12,11 +12,6 @@ fn invalid(message: &str) -> StoreError {
     StoreError::Invalid(message.into())
 }
 
-pub(super) fn single_input(run: &Value) -> bool {
-    let input = &run["input"];
-    input["source"] == "loom" && input["type"] == "wakeup.due" && input["separate_run"] == true
-}
-
 fn find(c: &Connection, owner: &str, agent: &str, key: &str) -> Result<Option<Value>> {
     let doc: Option<String> = c
         .query_row(
@@ -264,7 +259,8 @@ impl Store {
             let blocked = c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM objects WHERE owner=? AND kind='run' AND parent=?
                  AND json_extract(doc,'$.status') NOT IN ('completed','failed','cancelled')
-                 AND (?=1 OR (json_extract(doc,'$.input.type')='wakeup.due'
+                 AND (?=1 OR json_extract(doc,'$.input.host_turn_scope') IS NOT NULL
+                    OR (json_extract(doc,'$.input.type')='wakeup.due'
                     AND CAST(json_extract(doc,'$.input.separate_run') AS TEXT) IN ('1','true'))))",
                 params![owner, sid, i64::from(separate)],
                 |row| row.get::<_, bool>(0),

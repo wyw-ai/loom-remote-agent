@@ -17,6 +17,11 @@ fn clear(status: &mut Value) {
 /// Never supply a malformed view to a hook, compaction or the model.
 /// Authoritative input remains unchanged in the Event store.
 pub(crate) fn prepare(status: &mut Value) {
+    // Only the submission of an authorized provider attempt can contribute
+    // this field. Events and tool callbacks cannot mint an observation receipt.
+    if let Some(data) = status["data"].as_object_mut() {
+        data.remove("host_observation");
+    }
     if revision(status).is_none() {
         clear(status);
     }
@@ -44,6 +49,7 @@ pub(crate) fn replace(run: &mut Value, mut update: Value) {
         (status, revision(status))
     };
     let next = &mut update["context"];
+    prepare(next);
     let incoming = revision(next);
     if incoming.is_none()
         || incoming < floor

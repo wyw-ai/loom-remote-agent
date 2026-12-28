@@ -459,6 +459,20 @@ fn routes(app: &App, agent: &Value) -> Vec<String> {
 fn schemas(catalog: &[Value], goal: bool) -> Vec<Value> {
     projected_schemas(catalog, goal, &Value::Null)
 }
+
+fn scoped_schemas(directory: &[Value]) -> Vec<Value> {
+    routing::groups(directory)
+        .into_iter()
+        .map(|group| {
+            function(
+                &group.name,
+                group.first()["description"].as_str().unwrap_or(""),
+                group.parameters(),
+            )
+        })
+        .collect()
+}
+
 fn projected_schemas(catalog: &[Value], goal: bool, visible: &Value) -> Vec<Value> {
     let mut tools = Vec::new();
     let mut members = Vec::new();
@@ -739,6 +753,13 @@ fn preview_change(
 async fn step(app: &App, w: &Work) -> Result<()> {
     let run = &w.run;
     let branch = run["context_branch"].is_object();
+    let scope = run["input"].get("host_turn_scope");
+    if scope.is_some()
+        && (branch
+            || !matches!(run["inputs"].as_array().map(Vec::as_slice), Some([input]) if input == &run["input"]))
+    {
+        bail!("scope_denied: host_turn_scope requires its original single input");
+    }
     let inspect = run["context_branch"]["mode"] == "inspect";
     let owner = s(run, "owner")?;
     let agent_id = s(run, "agent_id")?;
@@ -886,7 +907,12 @@ async fn step(app: &App, w: &Work) -> Result<()> {
             .describe_hosts(run, &session, &mut directory, baseline.is_none());
     }
     // The current selection, schemas and target directory must advance together.
-    let code = !branch && prepare_execution(app, owner, agent_id, &mut directory);
+    let code = if let Some(scope) = scope {
+        directory = tools::scoped_directory(app, run, directory, scope)?;
+        false
+    } else {
+        !branch && prepare_execution(app, owner, agent_id, &mut directory)
+    };
     let prompt_directory = &directory;
     let boundary;
     let w = if !progress
@@ -923,6 +949,8 @@ async fn step(app: &App, w: &Work) -> Result<()> {
     }
     let mut schema = if progress || final_round {
         vec![]
+    } else if scope.is_some() {
+        scoped_schemas(prompt_directory)
     } else if branch {
         projected_schemas(&directory, false, &Value::Null)
             .into_iter()
@@ -988,6 +1016,11 @@ async fn step(app: &App, w: &Work) -> Result<()> {
         } else {
             Value::Null
         };
+    }
+    if scope.is_some()
+        && let Some(status) = inputs[0]["host_context"].as_object_mut()
+    {
+        status.remove("discovery");
     }
     let trigger = if branch {
         None

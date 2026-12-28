@@ -113,15 +113,6 @@ pub(super) async fn complete(
         .unwrap_or_default();
     let closing = call["reason"] == "round_limit_summary";
     loop {
-        // A transport retry keeps its prompt. A protocol repair must not
-        // resend the same malformed continuation or the rejected response.
-        let repair = !rejected.is_empty();
-        let view = attempt_messages(
-            messages,
-            closing && (route.requires_reasoning() || repair),
-            repair,
-            closing || tools.is_empty(),
-        );
         // The tool could have been revoked during compaction, lease recovery
         // or backoff. Never resend its snapshot under a stale grant.
         if let Some(tool) = projection_tool
@@ -143,8 +134,41 @@ pub(super) async fn complete(
                 rejected_response: None,
             }));
         }
+        // A persisted offer must not disclose a revoked signature on replay.
+        // Never edit a previously admitted request in place.
+        if let Some(scope) = work.run["input"].get("host_turn_scope")
+            && !tools.is_empty()
+            && (retries > 0
+                || call["_created"] != true
+                || call["compaction_call_ids"][0].is_string())
+        {
+            let live = super::tools::scoped_directory(
+                app,
+                &work.run,
+                super::objects(&call["tool_directory"]),
+                scope,
+            );
+            if !live.is_ok_and(|dir| super::scoped_schemas(&dir) == tools) {
+                return Ok(Err(ModelError {
+                    message: "host turn tool offer lost its authorization".into(),
+                    retryable: false,
+                    rejected_response: None,
+                }));
+            }
+        }
         // Opening each attempt checks the Run lease again after any backoff.
         let mut stream = app.db.start_text_stream(work, call_id)?;
+        // A retry keeps the admitted prompt, but temporary host material
+        // is revalidated. Apply it before any protocol repair shifts indices.
+        let mut current = Cow::Borrowed(messages);
+        stream.present(&mut current);
+        let repair = !rejected.is_empty();
+        let view = attempt_messages(
+            &current,
+            closing && (route.requires_reasoning() || repair),
+            repair,
+            closing || tools.is_empty(),
+        );
         let mut stream_error = None;
         let response = complete_streaming(
             &app.http,

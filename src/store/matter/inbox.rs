@@ -32,6 +32,7 @@ pub(super) fn receipt(
         "attention",
         "stamp",
         "chars",
+        "single_input",
     ] {
         v.as_object_mut().unwrap().remove(key);
     }
@@ -256,6 +257,11 @@ pub(super) fn enqueue_input(
     if reserved_delivery.is_some() {
         entry["context_join_id"] = event["join_id"].clone();
     }
+    // Transfers project only the recipient's instruction. A direct scoped
+    // Event stays queued for its own Run, even if another Run pulls messages.
+    if instruction.is_none() && event.get("host_turn_scope").is_some() {
+        entry["single_input"] = true.into();
+    }
     if let Some(goal) = instruction {
         entry["instruction"] = goal.into();
         entry["source_session_id"] = request["source_session_id"].clone();
@@ -317,6 +323,11 @@ pub(super) fn append(
 ) -> Result<()> {
     let did = field(&entry, "delivery_id")?;
     let event = projection(c, owner, &entry)?;
+    if delivery::single_input(run) || event.get("host_turn_scope").is_some() {
+        return Err(conflict(
+            "cannot combine a single-input Run with other messages",
+        ));
+    }
     let eid = field(&entry, "event_id")?;
     let mut receipt = load(c, owner, "delivery", did)?;
     let sid = field(run, "session_id")?;
@@ -398,10 +409,11 @@ impl Store {
             delivery::Admission::Inbox(&receipt, &input),
         )?;
         let rid = field(&accepted, "run_id")?;
-        let dedicated = first["chat_input"] == true
-            || first["context_join_id"].is_string()
-            || input["source"] == "chat"
-            || input["chat_address"].is_object();
+        let dedicated = |e: &Value| {
+            e["chat_input"] == true || e["context_join_id"].is_string() || e["single_input"] == true
+        };
+        let single =
+            dedicated(&first) || input["source"] == "chat" || input["chat_address"].is_object();
         let chat_input = first["chat_input"]==true && c.query_row(
             "SELECT EXISTS(SELECT 1 FROM chat_receipts r JOIN chat_matters t ON r.subject=t.subject AND r.scope=t.scope AND r.audience=t.audience WHERE r.eid=? AND t.mid=?)",
             params![field(&first,"event_id")?,mid],|r|r.get::<_,bool>(0))?;
@@ -410,9 +422,7 @@ impl Store {
         let mut run = load(c, owner, "run", rid)?;
         // A continuation has a distinct delivery obligation. Never combine it
         // with fresh input or let an unrelated busy Run claim it as a pull.
-        for entry in items
-            .take_while(|e| !dedicated && e["context_join_id"].is_null() && e["chat_input"] != true)
-        {
+        for entry in items.take_while(|e| !single && !dedicated(e)) {
             append(c, owner, &mut run, entry, 0)?;
         }
         if chat_input {

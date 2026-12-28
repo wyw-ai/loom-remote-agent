@@ -10,6 +10,8 @@ use std::{
 };
 use tokio::{net::TcpListener, sync::Mutex};
 
+mod observation_tests;
+
 pub(super) fn open_app(home: &Path, endpoint: &str) -> App {
     let catalog = crate::catalog::Catalog::open(home).unwrap();
     let provider = Provider {

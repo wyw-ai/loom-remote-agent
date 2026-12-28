@@ -690,6 +690,18 @@ async fn route(
             Ok(result)
         }
         ("POST", ["events"]) => {
+            if body.get("host_observation_gate").is_some() || body.get("host_turn_scope").is_some() {
+                if who.source {
+                    return Err(deny());
+                }
+                if body.get("host_observation_gate").is_some_and(|gate| gate != true)
+                    || !body["type"].as_str().is_some_and(|t| t.starts_with("one."))
+                    || !body["host_context"]["data"].is_object()
+                    || body.get("source").is_some_and(|s| s != "user") {
+                    return Err(bad("host controls require an owner-provided host snapshot"));
+                }
+                body["source"] = json!("user");
+            }
             if body.get("type").and_then(Value::as_str).is_some_and(|t| {
                 matches!(t, "agent.system_prompt_updated" | "agent.revision_applied")
                     || matches!(t,"context.task"|"context.joined")
@@ -788,6 +800,12 @@ async fn route(
                 item["version"] = json!(db.history(o, id)?.as_array().map(Vec::len));
             }
             Ok(item)
+        }
+        ("POST", ["runs", r, "host-observation"]) => {
+            if who.source {
+                return Err(deny());
+            }
+            Ok(db.publish_observation(o, r, &body)?)
         }
         ("GET", ["runs", r, "usage"]) => Ok(db.run_usage(o, r)?),
         ("GET", ["sessions", s, "usage"]) => {

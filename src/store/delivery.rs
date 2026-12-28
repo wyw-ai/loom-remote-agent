@@ -1,5 +1,45 @@
 use super::*;
 
+pub(super) fn single_input(run: &Value) -> bool {
+    let input = &run["input"];
+    input.get("host_turn_scope").is_some()
+        || (input["source"] == "loom"
+            && input["type"] == "wakeup.due"
+            && input["separate_run"] == true)
+}
+
+pub(super) fn validate_turn_scope(event: &Value) -> Result<()> {
+    let Some(scope) = event.get("host_turn_scope") else {
+        return Ok(());
+    };
+    let invalid = || StoreError::Invalid("invalid host_turn_scope".into());
+    if event["source"] != "user"
+        || !event["type"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("one."))
+        || !event["host_context"]["data"].is_object()
+        || event.get("source_session_id").is_some()
+        || scope.as_object().is_none_or(|m| m.len() != 2)
+        || scope["max_steps"].as_u64().unwrap_or_default() == 0
+    {
+        return Err(invalid());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for tool in scope["tools"].as_array().ok_or_else(invalid)? {
+        let name = tool.as_str().ok_or_else(invalid)?;
+        if name.is_empty()
+            || name.len() > 128
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            || !seen.insert(name)
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn event_content(event: &Value) -> Value {
     for value in [
         &event["content"],
@@ -308,6 +348,17 @@ pub(super) fn apply_delivery(
         return Err(StoreError::Invalid("missing delivery target".into()));
     }
     let action = body["action"].as_str().unwrap_or("attach");
+    if event.get("host_turn_scope").is_some() {
+        validate_turn_scope(&event)?;
+        if action != "start_run"
+            || !body["goal"].is_null()
+            || !body["delivery_contract"]["target"].is_null()
+        {
+            return Err(StoreError::Conflict(
+                "host_turn_scope requires a dedicated ordinary Run".into(),
+            ));
+        }
+    }
     let did = queued
         .map(|d| field(d, "id").map(str::to_owned))
         .transpose()?
@@ -352,7 +403,11 @@ pub(super) fn apply_delivery(
                 c,
                 owner,
                 agent,
-                body["agent_snapshot"]["_max_rounds"].as_u64(),
+                body["agent_snapshot"]["_max_rounds"]
+                    .as_u64()
+                    .into_iter()
+                    .chain(event["host_turn_scope"]["max_steps"].as_u64())
+                    .min(),
             )?;
             super::matter::select_model(catalog, c, owner, s, &mut snapshot)?;
             let rid = control_run_id
@@ -445,9 +500,9 @@ pub(super) fn apply_delivery(
                 return Err(StoreError::Conflict(
                     "a context return requires a dedicated Run".into(),
                 ));
-            } else if action == "add_input" && super::wakeup::single_input(&run) {
+            } else if action == "add_input" && single_input(&run) {
                 return Err(StoreError::Conflict(
-                    "this wakeup Run accepts only its own input".into(),
+                    "this Run accepts only its own input".into(),
                 ));
             } else if action == "add_input" && run["status"] == "waiting_delivery" {
                 return Err(StoreError::Conflict(

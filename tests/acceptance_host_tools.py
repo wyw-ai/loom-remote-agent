@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 from threading import Thread
 import unittest
+from urllib.error import HTTPError
 
 from acceptance_context import Provider, answer, tool
 from harness import Instance
@@ -194,6 +195,128 @@ class HostTools(unittest.TestCase):
         self.assertNotIn("device_item_01", visible)
         self.assertEqual(sum(n.startswith("device_item_") for n in visible), 16)
         self.assertEqual([r[-1]["tool_id"] for r in self.requests], ["device.item_00"] * 2)
+
+    def scoped_run(self, ids, steps=3):
+        event = self.api("POST", "events", {
+            "source": "user", "type": "one.activity.opportunity_observed",
+            "content": "Review the situation",
+            "host_context": {"data": {"cue": "review"}, "discovery": "Try search_tools"},
+            "host_turn_scope": {"tools": ids, "max_steps": steps},
+        })
+        delivery = self.api("POST", f"events/{event['id']}/deliveries",
+                            {"target": {"session_id": self.sid}, "action": "start_run"})
+        run = self.app.wait(delivery["run_id"], timeout=15)
+        self.assertEqual(run["status"], "completed", run)
+        self.assertFalse(self.provider.errors)
+        return run
+
+    def test_scoped_direct_tools_enforce_the_same_bound_on_dispatch_and_close(self):
+        self.api("PATCH", "agents/main", {"tools": [
+            "send_main_message", *[t["id"] for t in self.group[:-1]],
+        ], "max_rounds": 8})
+        selected = ["device.item_01", "device.item_04", "device.item_23", "device.item_31"]
+        # Guesses must not reach the host, change the directory or open Code Mode.
+        batch = tool("device_item_31", {"mode": "read"})
+        for name, args in [
+            ("send_main_message", {"text": "outside scope"}),
+            ("device_item_53", {}),  # Requested but never granted
+            ("search_tools", {"query": "device.item_02"}),
+            ("refresh_context", {}),
+            ("code_exec", {"code": "return tools.call('send_main_message', {text='bad'})"}),
+        ]:
+            batch["choices"][0]["message"]["tool_calls"].extend(
+                tool(name, args)["choices"][0]["message"]["tool_calls"])
+        replies = iter([batch, tool("device_item_01", {}), answer("done")])
+        self.provider.respond = lambda _: next(replies)
+        run = self.scoped_run([*selected, "device.item_53", "device_item_02"])
+        self.assertEqual(run["round"], 3)
+        self.assertEqual(run["agent_snapshot"]["_max_rounds"], 3)
+        first, second, final = self.provider.calls
+        self.assertNotIn("Try search_tools", json.dumps(first))
+        expected = ["device_item_01", "device_item_04", "device_item_23", "device_item_31"]
+        for payload in (first, second):
+            self.assertEqual([s["function"]["name"] for s in payload["tools"]], expected)
+            self.assertNotIn("host_turn_scope", json.dumps(payload))
+        self.assertFalse(final.get("tools"))
+        self.assertIn("confirmed", json.dumps(final))
+        self.assertEqual([r[-1]["tool_id"] for r in self.requests], ["device.item_31", "device.item_01"])
+        calls = self.api("GET", f"runs/{run['id']}/model-calls")
+        self.assertEqual(calls[-1]["reason"], "round_limit_summary")
+        for call in calls[:-1]:
+            self.assertEqual([t["id"] for t in call["tool_directory"]], selected)
+        tool_calls = self.api("GET", f"runs/{run['id']}/tool-calls")
+        self.assertEqual([t["status"] for t in tool_calls], ["completed"] + ["failed"] * 5 + ["completed"])
+        self.provider.respond = lambda _: answer("ordinary review")
+        event = self.api("POST", "events", {
+            "source": "user", "type": "one.activity.idle_observed", "content": "Review",
+            "host_context": {"data": {}}, "host_observation_gate": True,
+        })
+        delivery = self.api("POST", f"events/{event['id']}/deliveries",
+                            {"target": {"session_id": self.sid}, "action": "start_run"})
+        later = self.app.wait(delivery["run_id"], timeout=15)
+        self.assertEqual(later["agent_snapshot"]["_max_rounds"], 8)
+        names = [t["function"]["name"] for t in self.provider.calls[-1]["tools"]]
+        self.assertIn("send_main_message", names)
+        self.assertIn("search_tools", names)
+        self.assertNotIn("device_item_31", names)
+
+    def test_scoped_tools_respect_current_grants_and_smaller_agent_budget(self):
+        def revoke(_):
+            if len(self.provider.calls) == 1:
+                self.api("PATCH", "agents/main", {"tools": []})
+                return tool("send_main_message", {"text": "revoked"})
+            return answer("done")
+
+        self.provider.respond = revoke
+        run = self.scoped_run(["send_main_message"])
+        self.assertEqual(run["round"], 2)
+        self.assertTrue(self.provider.calls[0].get("tools"))
+        self.assertFalse(self.provider.calls[1].get("tools"))
+        self.assertFalse(self.requests)
+        self.api("PATCH", "agents/main", {"tools": ["send_main_message"], "max_rounds": 1})
+        run = self.scoped_run(["send_main_message"])
+        self.assertEqual(run["agent_snapshot"]["_max_rounds"], 1)
+        self.assertFalse(self.provider.calls[-1].get("tools"))
+        self.assertFalse(self.requests)
+
+    def test_scoped_input_requires_an_owner_snapshot_and_exact_fields(self):
+        scope = {"tools": ["send_main_message"], "max_steps": 3}
+        event = {"type": "one.activity.opportunity_observed", "source": "user",
+                 "content": "Review", "host_context": {"data": {}}, "host_turn_scope": scope}
+        def reject(body, status=400, token="user-token"):
+            with self.assertRaises(HTTPError) as error:
+                self.api("POST", "events", body, token=token)
+            with error.exception as response:
+                self.assertEqual(response.code, status)
+
+        reject(event, 403, "source-token")
+        for value in [None, {}, {"max_steps": 3}, {"tools": []}, dict(scope, extra=True),
+                      *[dict(scope, tools=t) for t in ["x", [None], [""], ["a b"], ["a", "a"]]],
+                      *[dict(scope, max_steps=n) for n in [None, -1, 0, 2.5, "3", True]]]:
+            with self.subTest(scope=value):
+                reject(dict(event, host_turn_scope=value))
+        for fields in [{"type": "message"}, {"source": "other"}, {"host_context": {}}]:
+            reject(dict(event, **fields))
+        self.scoped_run([])
+        self.assertFalse(self.provider.calls[-1].get("tools"))
+
+    def test_scoped_retry_does_not_reoffer_revoked_signatures(self):
+        def revoke(_):
+            self.api("PATCH", "agents/main", {"tools": []})
+            return 503
+
+        self.provider.respond = revoke
+        event = self.api("POST", "events", {
+            "type": "one.activity.opportunity_observed", "source": "user", "content": "Review",
+            "host_context": {"data": {}}, "host_turn_scope": {"tools": ["send_main_message"], "max_steps": 3},
+        })
+        delivery = self.api("POST", f"events/{event['id']}/deliveries",
+                            {"target": {"session_id": self.sid}, "action": "start_run"})
+        run = self.app.wait(delivery["run_id"], timeout=15)
+        self.assertEqual(run["status"], "failed")
+        self.assertEqual(len(self.provider.calls), 1)
+        self.assertFalse(self.provider.errors)
+        self.assertFalse(self.requests)
 
     def test_host_nomination_expires_after_one_request(self):
         # A repeated guess on the next request must not reach the host.

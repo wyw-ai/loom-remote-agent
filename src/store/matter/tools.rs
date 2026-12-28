@@ -63,8 +63,7 @@ fn snapshot(m: &Value, owner: &str, position: i64) -> String {
     format!("{position}.{:x}", Sha256::digest(key.to_string()))
 }
 fn inspect(c: &Connection, m: &Value, run: &mut Value, args: &Value, pull: bool) -> Result<Value> {
-    if pull && (crate::store::wakeup::single_input(run) || run["input"]["type"] == "context.joined")
-    {
+    if pull && (delivery::single_input(run) || run["input"]["type"] == "context.joined") {
         return Err(conflict("this Run cannot pull additional inputs"));
     }
     let owner = field(run, "owner")?;
@@ -91,9 +90,15 @@ fn inspect(c: &Connection, m: &Value, run: &mut Value, args: &Value, pull: bool)
         None => now,
     };
     let token = snapshot(m, owner, position);
-    let total:i64=c.query_row("SELECT COUNT(*) FROM matter_inbox WHERE owner=? AND agent=? AND mid=? AND consumed=0 AND claim IS NULL AND stamp<=? AND json_extract(doc,'$.context_join_id') IS NULL",params![owner,agent,mid,position],|r|r.get(0))?;
-    let marked:i64=c.query_row("SELECT COUNT(*) FROM matter_inbox WHERE owner=? AND agent=? AND mid=? AND consumed=0 AND claim IS NULL AND stamp<=? AND marked=1",params![owner,agent,mid,position],|r|r.get(0))?;
-    let mut sql="SELECT doc FROM matter_inbox WHERE owner=? AND agent=? AND mid=? AND consumed=0 AND claim IS NULL AND stamp<=? AND json_extract(doc,'$.context_join_id') IS NULL".to_owned();
+    let pending = "FROM matter_inbox WHERE owner=? AND agent=? AND mid=? AND consumed=0
+        AND claim IS NULL AND stamp<=? AND json_extract(doc,'$.context_join_id') IS NULL
+        AND json_extract(doc,'$.single_input') IS NULL";
+    let (total, marked): (i64, i64) = c.query_row(
+        &format!("SELECT COUNT(*),COUNT(CASE WHEN marked=1 THEN 1 END) {pending}"),
+        params![owner, agent, mid, position],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let mut sql = format!("SELECT doc {pending}");
     if args["filter"] == "marked" {
         sql.push_str(" AND marked=1")
     }
@@ -182,7 +187,7 @@ impl Store {
             let owner=field(&w.run,"owner")?;
             let agent=field(&w.run,"agent_id")?;
             let rid=field(&w.run,"id")?;
-            if crate::store::wakeup::single_input(&run) {return Ok((run,vec![]));}
+            if delivery::single_input(&run) {return Ok((run,vec![]));}
             let Some(m)=current(c,owner,sid)? else{return Ok((run,vec![]))};
             let mid=field(&m,"matter_id")?;
             if run["inbox_boundary"]["step"]==run["step"] {
@@ -193,7 +198,8 @@ impl Store {
                 [owner,agent,mid,rid])?;
             for entry in reserved {inbox::append(c,owner,&mut run,entry,offset)?;}
             let entries=if notify {
-                fetch_many(c,"SELECT doc FROM matter_inbox WHERE owner=? AND agent=? AND mid=? AND consumed=0 AND marked=1 AND shown=0 AND claim IS NULL ORDER BY ordinal LIMIT 20",
+                fetch_many(c,"SELECT doc FROM matter_inbox WHERE owner=? AND agent=? AND mid=? AND consumed=0 AND marked=1 AND shown=0 AND claim IS NULL
+                    AND json_extract(doc,'$.single_input') IS NULL ORDER BY ordinal LIMIT 20",
                     [owner,agent,mid])?
             }else{vec![]};
             let mut pair=vec![];

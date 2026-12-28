@@ -40,7 +40,54 @@ pub(crate) fn model_name(tool: &Value, id: &str) -> String {
     wire_name(id)
 }
 
-// Resolve only a spelling actually offered on this model turn.
+pub(super) fn scoped_directory(
+    app: &App,
+    run: &Value,
+    mut directory: Vec<Value>,
+    scope: &Value,
+) -> Result<Vec<Value>> {
+    let owner = s(run, "owner")?;
+    let agent = s(run, "agent_id")?;
+    let ids: std::collections::HashSet<_> = scope["tools"]
+        .as_array()
+        .context("invalid host_turn_scope")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    directory.retain(|tool| tool["id"].as_str().is_some_and(|id| ids.contains(id)));
+    // Revalidate the pinned set in one pass, including grants revoked between
+    // requests. Normal dispatch still checks again immediately before use.
+    let mut live = app
+        .catalog
+        .delegation_directory(owner, agent, &Value::Array(directory), run)
+        .map_err(anyhow::Error::msg)?;
+    let code = prepare_execution(app, owner, agent, &mut live);
+    live.retain_mut(|tool| {
+        if tool["source"] == "builtin" {
+            // These require another input or a branch outside this single Run.
+            if matches!(
+                tool["id"].as_str(),
+                Some("ask_user" | "pull_messages" | "context.fork" | "context.join")
+            ) {
+                return false;
+            }
+            if !code {
+                tool["direct"] = true.into();
+            }
+        }
+        tool["direct"] == true || discovery::native_app(tool)
+    });
+    Ok(live)
+}
+
+fn allowed(scope: &Value, id: &str) -> bool {
+    scope["tools"]
+        .as_array()
+        .is_some_and(|ids| ids.iter().any(|v| v == id))
+}
+
+// Use the actual accepted request on both fresh execution and replay. The
+// full tool directory includes hidden tools and is not proof of disclosure.
 pub(super) struct Offer<'a> {
     pub directory: &'a [Value],
     pub schemas: &'a Value,
@@ -148,15 +195,22 @@ pub(super) async fn top(
     let mut args = args;
     let mut rejected = None;
     let (id, kind) = match name {
+        "search_tools" | "refresh_context" | "code_exec"
+            if w.run["input"].get("host_turn_scope").is_some() =>
+        {
+            ("", "direct")
+        }
         "search_tools" if discoverable() && offer.contains(name) => (name, "discovery"),
         "refresh_context" if offer.contains(name) => (name, "refresh"),
         "code_exec" if offer.contains(name) => ("code_exec", "code"),
         _ if offer.contains(name) => {
-            let native_builtins = !offer.contains("code_exec");
+            let scope = w.run["input"].get("host_turn_scope");
+            let native_builtins = scope.is_none() && !offer.contains("code_exec");
             match routing::resolve(dir, name, &mut args, |t| {
-                t["direct"] == true
-                    || discovery::native_app(t)
-                    || (native_builtins && t["source"] == "builtin")
+                scope.is_none_or(|scope| t["id"].as_str().is_some_and(|id| allowed(scope, id)))
+                    && (t["direct"] == true
+                        || discovery::native_app(t)
+                        || (native_builtins && t["source"] == "builtin"))
             }) {
                 Ok(id) => (id, "direct"),
                 Err(error) => {
@@ -283,6 +337,11 @@ fn search(app: &App, w: &Work, directory: &[Value], call: &Value) -> Result<Valu
 pub async fn resume(app: &App, w: &Work, call: &Value) -> Result<Value> {
     if done(call) {
         return Ok(result_of(call));
+    }
+    if let Some(scope) = w.run["input"].get("host_turn_scope")
+        && (call["entry"] != "direct" || !allowed(scope, s(call, "tool_id")?))
+    {
+        return settle(app, w, call, Err(anyhow!("unavailable native tool")));
     }
     if call["entry"] == "refresh" {
         if call["tool_id"] != "refresh_context" {

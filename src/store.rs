@@ -18,6 +18,7 @@ mod local_bus;
 pub(crate) mod matter;
 mod models;
 pub(crate) mod native;
+mod observation;
 mod overview;
 mod prompt;
 mod refresh;
@@ -151,6 +152,9 @@ fn create(
     Ok(doc)
 }
 fn save(c: &Connection, kind: &str, doc: &Value) -> Result<()> {
+    if kind == "run" {
+        observation::close(c, doc)?;
+    }
     let n = c.execute(
         "UPDATE objects SET doc=? WHERE kind=? AND id=? AND owner=?",
         params![
@@ -295,6 +299,7 @@ fn append_history(
     Ok(())
 }
 fn create_event(c: &Connection, owner: &str, body: Value) -> Result<Value> {
+    delivery::validate_turn_scope(&body)?;
     let eid = id("evt");
     let doc = create(c, owner, "event", &eid, None, body)?;
     c.execute("INSERT INTO outbox(event_id) VALUES(?)", [&eid])?;

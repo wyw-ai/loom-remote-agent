@@ -9,6 +9,7 @@ pub(super) fn strip_projection(event: &mut Value) {
         && let Some(fields) = event.as_object_mut()
     {
         fields.remove("host_context");
+        fields.remove("host_turn_scope");
     }
 }
 

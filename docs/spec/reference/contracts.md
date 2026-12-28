@@ -85,9 +85,9 @@ RA 每次派发都复核有效授权与运行租约，通过 POST 发送 `{owner
 
 输入事件为 `one.*` 或 `context.joined` 且具有对象型 `host_context.data` 时，模型收到标明 `source=host_context` 的 `context_status` 配对记录和单独的事件正文。有真人来信时保留用户原话。[私人回顾](#private-input)则保留其内部来源。来源标记保存在 ModelCall 中。配对记录代表宿主已经完成的查询，不登记为模型主动发起的 ToolCall。
 
-宿主可在 `host_context.data` 中附带有界环境观察，例如候选题名、来源引用、版本与尚未核实的归属。接入方按本次主体、模型、受众及用途控制范围和预算。RA 原样传递这些观察。候选命中不会自动提名工具、授予权限或触发读取。已获准且直接展示的工具可以当轮使用，延迟展示的工具沿用 `search_tools`。`discovery_hint` 保持上文对用户原话的要求。
+宿主可在 `host_context.data` 中附带有界环境观察，例如候选题名、来源引用、版本与尚未核实的归属。接入方按本次主体、模型、受众及用途控制范围和预算。RA 原样传递这些观察。候选命中不会自动提名工具、授予权限或触发读取。已获准且直接展示的工具可以当轮使用，延迟展示的工具默认沿用 `search_tools`。`discovery_hint` 保持上文对用户原话的要求。宿主可另行[限定一次 Run 的可用工具](#host-turn-scope)。
 
-组装时先定位当前 Run 中最近的 `one.*` 或 `context.joined` 输入，再验证其快照。缺少快照或 `data` 类型不合要求时，本次无状态投影，不能沿用更早的环境或工具更新。普通 RA 补充消息和进度询问不切换宿主输入。新的 Run 或交接后的 Session 需要独立准备观察。模型通过 `sessions_history` 和 `events_search` 回查这些事件时，仅去掉事件顶层的 `host_context`，保留消息正文、业务载荷和实际回执。原始事件和原 ModelCall 仍供获授权方核对。
+组装时先定位当前 Run 中最近的 `one.*` 或 `context.joined` 输入，再验证其快照。缺少快照或 `data` 类型不合要求时，本次无状态投影，不能沿用更早的环境或工具更新。普通 RA 补充消息和进度询问不切换宿主输入。新的 Run 或交接后的 Session 需要独立准备观察。模型通过 `sessions_history` 和 `events_search` 回查这些事件时，去掉事件顶层的 `host_context` 和 `host_turn_scope`，保留消息正文、业务载荷和实际回执。原始事件和原 ModelCall 仍供获授权方核对。
 
 当本次直接调用的宿主工具有新材料时，接收端可在 HTTP 成功响应中设置 `Loom-Host-Context: 1`，返回以下结构。整个响应仍受 1 MiB 和凭证检查限制。
 
@@ -114,6 +114,38 @@ RA 每次派发都复核有效授权与运行租约，通过 POST 发送 `{owner
 同一输入事件内，每次有更改均需递增版本。上例表示第 9 版已无可见条目。重复发送同版同内容可以保留该投影。若完整替换快照省略该字段、结构无效、低于已接收版本或同版内容不同，RA 清除本次认知字段，保留其他合法观察和业务回执。已知的最高合法版本随 Run 一并持久化，清除后只能由更高版恢复。没有 `Loom-Host-Context` 头的普通工具回复不作替换。
 
 版本检查以当前 Run 的宿主输入事件为界。跨事件、Session、角色和受众的权限与修订由宿主重新核实。已获准的状态由宿主主动送达，RA 不轮询，也不向其他 Session 广播。可在[模型请求记录](#host-projection)的 `ctx_snapshot.host_projection.cognition_revision` 核对本次保留的版本，再按 `message_index` 检查具体内容。无有效投影时不记这个版本。事件、工具回执和模型请求足以复核本次投影，不另建文档。
+
+<a id="host-turn-scope"></a>
+
+#### 限定一次 Run 的可用工具和推理轮数
+
+账户侧宿主通过 `POST /api/events` 创建 `source=user` 的 `one.*` 事件，提供对象型 `host_context.data`，在事件顶层指定 `host_turn_scope`。下例仅给这次协调选取两个已安装工具。
+
+```json
+{"type":"one.activity.opportunity_observed","source":"user","content":"当前有一项活动即将开始。","host_context":{"data":{}},"host_turn_scope":{"tools":["self.coordinate","time.query"],"max_steps":3}}
+```
+
+- 作用域只含必填的 `tools` 和 `max_steps`。工具 ID 不重复，长度为 1 至 128 个 ASCII 字母、数字、点、连字符或下划线。使用实际 ID，模型函数名和工具组不作展开。空数组关闭工具。轮数必须是正整数。结构错误返回 400，来源令牌请求设置该字段返回 403。
+- 仅接受独立的普通 `start_run` 或直接交给 [Matter Inbox](#matter)。不接 Goal、自动回复目标、其他输入或进度插入。收件队列在这条输入前后分批，其他 Run 的拉取和打标提醒跳过它。它也不能通过 `add_input` 并入活动 Run。冲突返回 409。后续普通 Run、转交指令和工作 Run 不继承该限制。
+- 每次常规推理只列出指定 ID 与已选目录、当前授权及原生调用方式的交集。延迟展示的宿主签名可从首轮直接调用。没有 `search_tools`、`refresh_context` 或 `code_exec` 入口，也不开放需要追加输入或分支的内置操作。派发时检查实际模型请求、工具 ID 和当前绑定。撤权后不能执行，重试或恢复待发请求时遇到已失效的签名则终止重发。
+- `max_steps` 与服务器和 Agent 的上限取最小值，计入只交付文本的最后一轮。例中最多两轮可请求工具，每轮可以有一批调用。允许提前答复。按 `agent_snapshot._max_rounds`、ModelCall 的 `tools`、`tool_directory`、`reason` 及实际 ToolCall 核对。供应商重试和压缩用量另查请求记录。
+
+<a id="host-observation"></a>
+
+#### 向活动 Run 发布短时观察
+
+宿主按用途和受众显式开启此能力。生活回顾可接收获准的私人材料，工作 Run 仅接收获准的工作调整。创建 `source=user` 的 `one.*` 事件时设置顶层 `host_observation_gate: true` 并提供对象型 `host_context.data`。由宿主核实内容权限和具体受众。来源令牌不能开通或发布。RA 用当前所有者、Agent、Session、Run 和唯一的初始 Event 校验目标。补充输入、分支、等待合流、交接及结束后均不再接收。
+
+使用 `POST /api/runs/{run_id}/host-observation`。其中 `event_id` 取 RA 事件回执的 ID，目标取实际交付回执。下例的观察内容仅供说明，宿主决定字段语义。
+
+```json
+{"agent_id":"reader","session_id":"ses_example","event_id":"evt_example","revision":1,"ttl_ms":30000,"observation":{"remaining_minutes":15,"basis":["ref_example"]}}
+```
+
+- 每个 Run 仅留一个待用版本。正整数 `revision` 独立于当前认知版本。每次更改递增，同版同内容重试不延寿。旧版、同版异值或目标已失效返回 409。观察为非空对象，紧凑 JSON 最多 8192 字节。`ttl_ms` 取 1 到 3600000，由 RA 数据库时钟从首次接收起算。撤回时用更高版，将 `observation` 设为 `null` 并省略 `ttl_ms`。
+- 发布响应含 `owner`、`agent_id`、`session_id`、`run_id`、`event_id`、`revision`、`expires_at_ms` 和 `active`。最后一个字段只说明此版仍可供下一次请求使用。发布不创建消息、Run 或 ToolCall，不改变工具披露与授权。撤回不能改变已发请求。
+- 下一次有空间且仍获准的普通请求可在原 `context_status.data.host_observation` 中看到 `{revision, expires_at_ms, observation}`。事件和工具快照直接提供的同名字段不予采用。进度、收尾、压缩和后续历史不带入这份观察。
+- 用 `GET /api/runs/{run_id}` 的 `host_observation_receipt` 核实最近成功完成的 `session_id`、`event_id`、`observed_revision` 和 `model_call_id`。依 [ModelCall 投影](#host-projection)核对 `observation_revision` 和本次内容。成功接收后该版不再投递。没有接收回执时不能据此断言尝试从未发出。要证明模型如何选择及是否执行，还须看回答、调用和外部回执。无需新增文档原稿。
 
 <a id="interpret"></a>
 

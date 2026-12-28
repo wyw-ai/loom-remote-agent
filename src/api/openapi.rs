@@ -107,6 +107,7 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
             ("connected-accounts/github/poll", "post"),
             ("connected-accounts/github/logout", "post"),
         ]);
+        routes.push(("runs/{id}/host-observation", "post"));
     }
     if !who.source || who.admin {
         routes.push(("sessions/{id}/wakeups", "get post"));
@@ -226,6 +227,33 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                         "reason":{"type":"string","maxLength":240,"description":"Optional single-line denial reason. Visible to the Agent. Do not include secrets."}
                     }
                 }}}});
+            }
+            if path == "events" && method == "post" && !who.source {
+                op["requestBody"]["content"]["application/json"]["schema"]["properties"] = json!({
+                    "host_turn_scope":{
+                        "description":"Owner-only one.* Event with host_context.data. Start a single-input Run with at most these native tools and model rounds, including the text-only final round. Tool IDs never grant access.",
+                        "type":"object","additionalProperties":false,"required":["tools","max_steps"],
+                        "properties":{
+                            "tools":{"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[a-zA-Z0-9_.-]+$"}},
+                            "max_steps":{"type":"integer","minimum":1}
+                        }
+                    }
+                });
+            }
+            if path == "runs/{id}/host-observation" {
+                op["summary"] = json!(
+                    "Offer a short-lived observation at the next normal inference of an opted-in Run"
+                );
+                op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{
+                    "type":"object","additionalProperties":false,
+                    "required":["agent_id","session_id","event_id","revision","observation"],
+                    "properties":{"agent_id":{"type":"string"},"session_id":{"type":"string"},"event_id":{"type":"string"},
+                        "revision":{"type":"integer","minimum":1},"ttl_ms":{"type":"integer","minimum":1,"maximum":3600000},
+                        "observation":{"type":["object","null"],"description":"Nonempty, up to 8192 UTF-8 bytes of compact JSON. Withdraw with null and no ttl_ms."}},
+                    "oneOf":[{"required":["ttl_ms"],"properties":{"observation":{"type":"object","minProperties":1}}},
+                             {"not":{"required":["ttl_ms"]},"properties":{"observation":{"type":"null"}}}]
+                }}}});
+                op["responses"]["409"] = json!({"description":"Stale revision, changed binding or closed observation window"});
             }
             if path == "agents/{id}/interpret" {
                 op["summary"] = json!(

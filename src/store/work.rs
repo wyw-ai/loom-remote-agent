@@ -41,6 +41,7 @@ const RUN_FIXED: &[&str] = &[
     "system_prompt_event_id",
     "input",
     "inputs",
+    "host_observation_receipt",
     "context_branch",
     "context_wait",
     "step",

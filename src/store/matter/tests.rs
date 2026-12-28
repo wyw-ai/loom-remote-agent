@@ -76,6 +76,84 @@ fn tool(db: &Store, w: &Work, name: &str, args: Value) -> Value {
     result
 }
 #[test]
+fn scoped_event_stays_between_ordinary_batches_and_cannot_be_pulled_or_extended() {
+    let db = Store::open(":memory:").unwrap();
+    let (sid, rid, original) = setup(&db);
+    link(&db, &sid);
+    let before = send(&db, "before", false);
+    let event = db.post_event(
+        "u",
+        json!({"source":"user","type":"one.activity.opportunity_observed","content":"review",
+            "host_context":{"data":{}},"host_turn_scope":{"tools":["sessions.history"],"max_steps":3}}),
+        None,
+    ).unwrap();
+    let eid = field(&event, "id").unwrap();
+    let receipt = db
+        .post_matter_input(
+            "u",
+            "reader",
+            "report",
+            &json!({"event_id":eid,"attention":{}}),
+            Some(7),
+        )
+        .unwrap();
+    assert_eq!(receipt["state"], "queued");
+    let after = send(&db, "after", false);
+    let append = |eid: &str, run: &str| {
+        db.deliver(
+            "u",
+            eid,
+            json!({"target":{"session_id":sid},"action":"add_input","run_id":run}),
+            None,
+        )
+    };
+    assert!(matches!(append(eid, &rid), Err(StoreError::Conflict(_))));
+    assert!(db.inbox_boundary(&original, 0, true).unwrap().1.is_empty());
+    let status = tool(&db, &original, "inbox_status", json!({}));
+    assert_eq!(status["total"], 2);
+    assert_eq!(status["marked"], 0);
+    let pull = tool(
+        &db,
+        &original,
+        "pull_messages",
+        json!({"seqs":[receipt["seq"]]}),
+    );
+    assert_eq!(pull["accepted"], json!([]));
+    db.finish(&original, "completed", json!({})).unwrap();
+
+    for (item, cap) in [(before, 7), (receipt, 3), (after.clone(), 7)] {
+        assert_eq!(db.deliver_waiting_matters(Some(7)).unwrap(), 1);
+        let work = db.claim("worker", 30).unwrap().unwrap();
+        let run = &work.run;
+        assert_eq!(run["inputs"], json!([run["input"]]));
+        assert_eq!(run["input"]["id"], item["event_id"]);
+        assert_eq!(run["agent_snapshot"]["_max_rounds"], cap);
+        if item["event_id"] == eid {
+            assert!(matches!(
+                append(
+                    field(&after, "event_id").unwrap(),
+                    field(run, "id").unwrap()
+                ),
+                Err(StoreError::Conflict(_))
+            ));
+            let call = db
+                .record_call(
+                    &work,
+                    "tool_call",
+                    json!({"tool_id":"pull_messages","arguments":{}}),
+                )
+                .unwrap();
+            assert!(matches!(
+                db.matter_tool(&work, field(&call, "id").unwrap(), None),
+                Err(StoreError::Conflict(_))
+            ));
+        }
+        db.finish(&work, "completed", json!({})).unwrap();
+    }
+    assert_eq!(db.deliver_waiting_matters(None).unwrap(), 0);
+}
+
+#[test]
 fn queued_input_survives_restart_and_competing_workers() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("test.db");

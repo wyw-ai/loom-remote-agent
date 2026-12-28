@@ -8,6 +8,7 @@ pub struct TextStreamWriter {
     model_call_id: String,
     attempt_id: String,
     pending: String,
+    observation: Option<observation::Presentation>,
     last_write: Option<Instant>,
 }
 
@@ -30,7 +31,7 @@ impl Store {
     pub fn start_text_stream(&self, work: &Work, model_call_id: &str) -> Result<TextStreamWriter> {
         let attempt_id = id("attempt");
         let run_id = field(&work.run, "id")?.to_owned();
-        self.tx(|c| {
+        let observation = self.tx(|c| {
             let run = run_for_lease(c, work)?;
             matter::forks::reserve_attempt(c, &run)?;
             let eligible: bool = c.query_row(
@@ -49,7 +50,7 @@ impl Store {
                  VALUES(?,?,?,'attempt_started')",
                 params![run_id, model_call_id, attempt_id],
             )?;
-            Ok(())
+            observation::sample(c, &run, model_call_id)
         })?;
         Ok(TextStreamWriter {
             store: self.clone(),
@@ -58,6 +59,7 @@ impl Store {
             model_call_id: model_call_id.to_owned(),
             attempt_id,
             pending: String::new(),
+            observation,
             last_write: None,
         })
     }
@@ -99,6 +101,12 @@ impl Store {
 }
 
 impl TextStreamWriter {
+    pub(crate) fn present(&self, messages: &mut std::borrow::Cow<'_, [Value]>) {
+        if let Some(obs) = &self.observation {
+            messages.to_mut()[obs.index]["content"] = obs.content.clone();
+        }
+    }
+
     pub fn push(&mut self, text: &str) -> Result<()> {
         if text.is_empty() {
             return Ok(());
@@ -141,6 +149,9 @@ impl TextStreamWriter {
             json!({"status":"completed","message":reply.message,
                    "finish_reason":reply.finish_reason,"usage":reply.usage,"timing":reply.timing}),
             |c| {
+                if let Some(obs) = &self.observation {
+                    obs.record(c, work, &self.model_call_id)?;
+                }
                 if !self.pending.is_empty() {
                     self.append(c, "text_delta", Some(&self.pending))?;
                 }
