@@ -112,6 +112,15 @@ fn stored_history(v: &Value) -> Vec<Value> {
         if role == "assistant" && m["status"] == "failed" {
             continue;
         }
+        // The API transcript records a distinct host receipt. The provider
+        // accepts only standard conversation roles, so keep its host marker.
+        let role = if role == "operation" && m["event"]["source"] == "loom"
+            && m["event"]["type"] == crate::store::operation::COMPLETION
+        {
+            "user"
+        } else {
+            role
+        };
         if !matches!(role, "user" | "assistant" | "tool") {
             continue;
         }
@@ -308,6 +317,9 @@ pub fn store_parts(app: &App, call: &Value, mut value: Value) -> Result<Value> {
     let threshold = app.cfg.note_threshold;
     if contains_nul(&value) {
         let mut reference = externalize(app, call, 0, &value.to_string())?;
+        if let Some(summary) = crate::store::operation::public_receipt(&value) {
+            reference["operation_receipt"] = summary;
+        }
         reference["encoding"] = json!("json");
         if value["isError"] == true {
             reference["isError"] = json!(true);
@@ -353,6 +365,9 @@ pub fn store_parts(app: &App, call: &Value, mut value: Value) -> Result<Value> {
             && data.len() > threshold
         {
             let reference = externalize(app, call, index, &data)?;
+            if let Some(summary) = crate::store::operation::public_receipt(&value) {
+                value["operation_receipt"] = summary;
+            }
             value["note_ref"] = reference["note_ref"].clone();
             value["structuredContent"] = reference;
         }
@@ -370,6 +385,9 @@ pub fn store_parts(app: &App, call: &Value, mut value: Value) -> Result<Value> {
     let data = value.to_string();
     if data.len() > threshold {
         let mut reference = externalize(app, call, 0, &data)?;
+        if let Some(summary) = crate::store::operation::public_receipt(&value) {
+            reference["operation_receipt"] = summary;
+        }
         if value.get("structuredContent").is_some_and(Value::is_object) && value["isError"] != true
         {
             reference["has_structured_content"] = json!(true);

@@ -51,6 +51,7 @@ RA 的主干构建、DevOps 签收与滚动更新见[更新目标](goals/project
 | 怎样验收普通交办、Goal 续跑、图片输入、故障切换及结构化结果？ | [目标与验收](goals/v1.md) |
 | 第一期怎样算完成，验收人怎样模拟用户操作 API 并核对真实结果？ | [第一期完成标准](goals/v1.md#phase-one-acceptance)和[API 验收用例与执行说明](../acceptance/README.md) |
 | Session、Run、Event 分别属于谁？不同调用怎样关联？ | [领域概念](concepts/domain.md) |
+| OI 的异步操作完成后，怎样唤醒原 Agent 继续交办？ | [外部操作回执](reference/event-catalog.md#operation-follow-up) |
 | 宿主发布哪些事件，具体有哪些字段，谁需要监听？授权订阅与 Run 输出分别返回什么 SSE 帧？ | [Remote Agent 事件目录与监听契约](reference/event-catalog.md)区分宿主事件与拟增的订阅接口。 |
 | 哪些状态必须能恢复？哪些能力适合做成插件？ | [设计原则](principles/design.md) |
 | Run 何时交付、等待或主动续跑？历史压缩后，工具回执如何唤醒原 Run？ | [运行架构与时序](architecture/runtime.md) |

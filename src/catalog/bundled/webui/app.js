@@ -1391,13 +1391,21 @@
     const fragment = document.createDocumentFragment();
     for (let index=t.historyLength; index<items.length; index++) {
       const item=items[index];
-      if (item.role === 'user' || item.role === 'control') {
+      if (item.role === 'user' || item.role === 'control' || item.role === 'operation') {
         const marker = timeMarker(t, item.event?.created_at);
         if (marker) fragment.append(marker);
       }
       if (item.role === 'control') {
         const label = item.action === 'continue' ? '继续运行' : '停止运行';
         const row = message('system', '运行控制', item.reason ? label + ' · ' + item.reason : label);
+        if (item.run_id) t.runAnchors.set(item.run_id, row);
+        fragment.append(row);
+        t.work = null;
+        continue;
+      }
+      if (item.role === 'operation') {
+        const labels = {succeeded:'已完成', failed:'失败', expired:'已过期', cancelled:'已取消'};
+        const row = message('system', '外部任务', (labels[item.event.status] || '已结束') + ' · 已唤醒原会话');
         if (item.run_id) t.runAnchors.set(item.run_id, row);
         fragment.append(row);
         t.work = null;
@@ -1607,6 +1615,23 @@
     }
   }
 
+  // Waiting for an external operation shouldn't keep downloading the whole
+  // transcript. A new Run ID also catches operations that finished offscreen.
+  async function watchOperations(t) {
+    if (t !== thread || t.active) return;
+    try {
+      const state = await request(account, 'sessions/' + pathId(t.session.id) + '/operation-state',
+        {signal: t.controller.signal});
+      if (t !== thread || t.active) return;
+      if (!state.pending || state.last_run_id !== t.lastRunId) return refresh(t);
+      if (state.unavailable !== t.operationUnavailable) return refresh(t);
+    } catch {
+      if (t !== thread || t.active) return;
+    }
+    clearTimeout(t.timer);
+    t.timer = setTimeout(() => watchOperations(t), document.hidden ? 15000 : 4000);
+  }
+
   async function refresh(t, poll = false) {
     if (t !== thread) return;
     if (t.refreshing) { t.again = true; return; }
@@ -1624,6 +1649,7 @@
       if (thread !== t || writes !== t.writes) return;
       const active = runs.filter(r => !terminal.has(r.status)).at(-1);
       const calls = active ? await request(identity, 'runs/' + pathId(active.id) + '/tool-calls', options) : [];
+      const state = !active && runs.length ? await request(identity, path + '/operation-state', options) : null;
       if (thread !== t || writes !== t.writes) return;
       const sameRunPoll = poll && active && t.active?.id === active.id;
       const activityChanged = t.active?.id !== active?.id || t.active?.tool_directory_revision !== active?.tool_directory_revision;
@@ -1648,11 +1674,12 @@
       const control = identity.controls.get(t.session.id);
       const last = runs.at(-1);
       t.lastRunId = last?.id;
+      t.operationUnavailable = state?.unavailable;
       if (last && terminal.has(last.status) && t.finishedRun !== last.id) {
         t.finishedRun = last.id;
         loadHints(workspace);
         // Loading a completed transcript must not start a new model call.
-        if (!active && last.status === 'completed' && last.id === reply && t.observedRun === reply) {
+        if (!active && !state?.pending && last.status === 'completed' && last.id === reply && t.observedRun === reply) {
           requestSuggestion(t, true);
         }
       }
@@ -1663,8 +1690,12 @@
       else if (active) setStatus();
       else if (last?.status === 'failed') setStatus('运行失败。' + (last.error || last.stop_reason || ''), 'error');
       else if (last?.status === 'cancelled') setStatus('运行已取消。');
+      else if (state?.unavailable) setStatus('暂时无法查询外部任务，将自动重试。请检查原连接和查询权限。');
+      else if (state?.pending) setStatus('正在等待外部任务完成，届时会在这里自动继续。');
       else setStatus();
       if (active) t.timer = setTimeout(() => refresh(t, true), active.status === 'waiting' ? 4000 : 2200);
+      else if (state && state.last_run_id !== last.id) t.again = true;
+      else if (state?.pending) t.timer = setTimeout(() => watchOperations(t), 4000);
     } catch (e) {
       if (thread !== t) return;
       t.failures++;

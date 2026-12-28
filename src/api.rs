@@ -703,7 +703,7 @@ async fn route(
                 body["source"] = json!("user");
             }
             if body.get("type").and_then(Value::as_str).is_some_and(|t| {
-                matches!(t, "agent.system_prompt_updated" | "agent.revision_applied")
+                matches!(t, "agent.system_prompt_updated" | "agent.revision_applied" | "external.operation_finished")
                     || matches!(t,"context.task"|"context.joined")
                     || t.split('.').next().is_some_and(|s| {
                         matches!(
@@ -820,6 +820,7 @@ async fn route(
             db.get(o, "session", s)?;
             Ok(db.list(o, "run", Some(s))?)
         }
+        ("GET", ["sessions", s, "operation-state"]) => Ok(db.operation_state(o, s)?),
         ("GET", ["sessions", s, "context", "items"]) => Ok(db.history(o, s)?),
         ("POST", ["sessions", s, "branches"]) => {
             let source = db.get(o, "session", s)?;

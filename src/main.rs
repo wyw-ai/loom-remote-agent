@@ -196,6 +196,7 @@ async fn main() -> Result<()> {
     if cfg.role != "api" {
         chat::start(app.clone(), draining.clone());
         tokio::spawn(dispatch::wakeup_pump(app.clone()));
+        tokio::spawn(store::operation::pump(app.clone(), draining.clone()));
         tokio::spawn(dispatch::pump(app.clone(), dispatch::retry_schedule()?));
         for i in 0..cfg.workers {
             steps.spawn(engine::worker(

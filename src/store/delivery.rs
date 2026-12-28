@@ -61,7 +61,12 @@ pub(super) fn input_item(event: &Value, delivery: &str, run: Option<&str>) -> Va
         return json!({"role":"control","action":event["action"],"reason":event["reason"],
             "event_id":event["id"],"event":event,"delivery_id":delivery,"run_id":run});
     }
-    json!({"role":"user","content":event_content(event),"event_id":event["id"],"event":event,
+    let role = if event["source"] == "loom" && event["type"] == operation::COMPLETION {
+        "operation"
+    } else {
+        "user"
+    };
+    json!({"role":role,"content":event_content(event),"event_id":event["id"],"event":event,
         "delivery_id":delivery,"run_id":run})
 }
 pub(super) fn terminal(status: &Value) -> bool {
@@ -325,9 +330,12 @@ pub(super) fn apply_delivery(
             "context event is already directed".into(),
         ));
     }
-    // The timer transaction creates its directed Delivery before exposing the
+    // The host creates its directed Delivery before exposing the
     // event. Neither a subscriber nor a second HTTP request can replay it.
-    if event["type"] == "wakeup.due"
+    if matches!(
+        event["type"].as_str(),
+        Some("wakeup.due" | operation::COMPLETION)
+    )
         && c.query_row(
             "SELECT EXISTS(SELECT 1 FROM objects WHERE kind='delivery' AND owner=? AND parent=?)",
             [owner, event_id],

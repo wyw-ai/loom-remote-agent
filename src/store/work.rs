@@ -871,7 +871,14 @@ pub(super) fn tool_history(
     let note = content.get("note_ref");
     let mut evidence = json!({"tool_call_id":call["id"],"run_id":run["id"],"session_id":run["session_id"],
         "status":call["status"],"result":content});
-    if let Some(note) = note {
+    // Keep the full tool output in authorized history only. A pending operation
+    // may return a single-use installation URL alongside the public status.
+    if let Some(summary) = operation::public_receipt(content) {
+        operation::register(c, owner, run, call, &call["directory"], &summary)?;
+        evidence["result"] = summary;
+    } else if call["tool_id"] == "code_exec" && operation::has_watch(c, owner, field(call, "id")?)? {
+        evidence["result"] = json!({"contains_operation":true});
+    } else if let Some(note) = note {
         evidence["note_ref"] = note.clone()
     }
     let event = emit(

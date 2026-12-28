@@ -327,6 +327,13 @@ impl Store {
                 "oi_call_id":child["call_id"],"binding":tool["binding"],"binding_revision":tool["revision"],
                 "external_dispatch":{"transport":"core","executor":parent["external_dispatch"]["executor"],"delegated":true},
                 "result":crate::engine::trace_value(&child["result"]),"error":crate::engine::trace_value(&child["error"])});
+            let follow = |call: &Value| -> Result<()> {
+                if let Some(summary) = operation::public_receipt(&call["result"]) {
+                    let run = load(c, owner, "run", rid)?;
+                    operation::register(c, owner, &run, call, &parent["directory"], &summary)?;
+                }
+                Ok(())
+            };
             if let Some(cid) = replay(c, owner, &op, Some(&key), &input)? {
                 let mut previous = load(c, owner, "tool_call", &cid)?;
                 if previous["status"] == "unknown" && status != "unknown" {
@@ -334,11 +341,13 @@ impl Store {
                         previous[k] = receipt[k].clone()
                     }
                     save(c, "tool_call", &previous)?;
+                    follow(&previous)?;
                 }
                 continue;
             }
             let cid = id("tool_call");
-            create(c, owner, "tool_call", &cid, Some(rid), receipt)?;
+            let recorded = create(c, owner, "tool_call", &cid, Some(rid), receipt)?;
+            follow(&recorded)?;
             remember(c, owner, &op, Some(&key), &input, &cid)?;
             emit(
                 c,
