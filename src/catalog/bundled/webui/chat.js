@@ -13,6 +13,40 @@ window.createLoomChat = function createLoomChat(client, node, open, configure, a
     return box;
   };
   const muted = text => node('small', 'lc-note', text);
+  // Compare neighbours in the same conversation, not the wall clock or the
+  // time we fetched a page. Long gaps count full days, dates use local time.
+  const pause = 15 * 60 * 1000, day = 24 * 60 * 60 * 1000;
+  const clock = new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+  const weekday = new Intl.DateTimeFormat('zh-CN',{weekday:'short'});
+  const precise = new Intl.DateTimeFormat('zh-CN',{dateStyle:'full',timeStyle:'medium',hourCycle:'h23'});
+  function messageTime(value) {
+    const date = new Date(value);
+    if (!value || !Number.isFinite(date.getTime())) return null;
+    const time = node('time','',clock.format(date));
+    time.dateTime = date.toISOString();
+    time.title = precise.format(date);
+    time.setAttribute('aria-label',time.title);
+    return time;
+  }
+  function stampOf(value, previous = null) {
+    const date = new Date(value);
+    const sameDay = previous && date.toDateString() === new Date(previous).toDateString();
+    const gap = previous ? date - new Date(previous) : 0;
+    if (sameDay && gap < pause) return null;
+    const stamp = messageTime(value);
+    if (!stamp) return null;
+    stamp.className = 'lc-stamp';
+    if (!sameDay) {
+      const year = date.getFullYear() === new Date().getFullYear() ? '' : date.getFullYear()+'年';
+      stamp.prepend(year+(date.getMonth()+1)+'月'+date.getDate()+'日 '+weekday.format(date)+' ');
+    }
+    if (gap >= day) {
+      const elapsed = '相隔 '+Math.floor(gap/day)+' 天';
+      stamp.append(' · '+elapsed);
+      stamp.setAttribute('aria-label',stamp.title+'，'+elapsed);
+    }
+    return stamp;
+  }
   const errorBox = () => {
     const box = node('div', 'lc-error');
     box.setAttribute('role','alert');
@@ -322,7 +356,7 @@ window.createLoomChat = function createLoomChat(client, node, open, configure, a
     rail.watch(latest=>{
       if (signal.aborted) return;
       if (!latest) show(undefined,true);
-      else if (roster(latest)!==membership) show(id,true);
+      else if (roster(latest)!==membership || rail.snapshot().can_inspect!==data.can_inspect) show(id,true);
       else {
         const nextPeople=peopleKey();
         if (lastPeople===nextPeople) return;
@@ -481,13 +515,13 @@ window.createLoomChat = function createLoomChat(client, node, open, configure, a
     older.type='button';
     let before=Math.max(0,Number(room.last_position || 0)-50);
     if (before>0) feed.append(older);
-    function bubble(m) {
+    function bubble(m,viewOnly) {
       const mine = same(m.author,me);
       const box = node('div','lc-bubble');
-      const quote = messages.get(m.reply_to_message_id);
+      const quote = (viewOnly?.messages||messages).get(m.reply_to_message_id);
       if (quote) {
         const jump = button(label(quote.author)+' · '+textOf(quote).slice(0,130),()=>{
-          const line = lines.get(quote.message_id);
+          const line = (viewOnly?.lines||lines).get(quote.message_id);
           line?.scrollIntoView({block:'center'});
           line?.focus({preventScroll:true});
         },'lc-quote');
@@ -506,18 +540,16 @@ window.createLoomChat = function createLoomChat(client, node, open, configure, a
         start=match.index+match[0].length;
       }
       box.append(text.slice(start));
-      const stamp = new Date(m.created_at);
-      const time = node('time','',stamp.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false}));
-      time.title = stamp.toLocaleString('zh-CN');
+      const time = messageTime(m.created_at);
       const tools = panel('div','lc-byline',node('strong','',label(m.author)),time);
-      if (capable) {
+      if (capable && !viewOnly) {
         tools.append(button('回复',() => {
           if (!busy) {draft.reply=m;tags();prompt.focus();}
         },'desk-link'));
         if (!mine && group) tools.append(button('@',() => mention(m.author),'desk-link'));
       }
       let face;
-      if (!mine && group && agentFor(m.author)) {
+      if (!viewOnly && !mine && group && agentFor(m.author)) {
         face=button('',()=>rail.direct(m.author),'lc-to-dm');
         face.title='私聊 '+label(m.author);
         face.setAttribute('aria-label',face.title);
@@ -526,9 +558,307 @@ window.createLoomChat = function createLoomChat(client, node, open, configure, a
       const line = panel('article','lc-line-msg'+(mine?' lc-self':''),face,panel('div','lc-txt',tools,box));
       line.style.setProperty('--lc-author',palette.get(key(m.author))||'var(--secondary)');
       line.tabIndex=-1;
-      lines.set(m.message_id,line);
+      line.dataset.mid=m.message_id;
+      (viewOnly?.lines||lines).set(m.message_id,line);
       return line;
     }
+    // Only a human viewer can follow a receipt or an existing Agent pair.
+    // Opening a dialog never changes the current room.
+    const inspectors = new Set();
+    function contactRows(entries, route={path:[]}) {
+      const out=document.createDocumentFragment();
+      let previous, row, peers;
+      for (const e of entries) {
+        if (!previous || !same(previous.from,e.from) ||
+            Date.parse(e.created_at)-Date.parse(previous.created_at)>60000) {
+          row=panel('div','lc-contact',messageTime(e.created_at),node('span','lc-contact-source',label(e.from)),'已发消息给');
+          out.append(row);
+          peers=new Map();
+        }
+        previous=e;
+        const seen=peers.get(key(e.to));
+        if (seen) {
+          seen.count++;
+          seen.text.textContent=label(e.to)+' · '+seen.count+' 条';
+          seen.target.setAttribute('aria-label',seen.target.title+'，共 '+seen.count+' 条');
+          continue;
+        }
+        if (peers.size) row.append(node('span','','、'));
+        const target=button('',()=>inspect(e,{...route,path:[...route.path,e.id]}),'lc-contact-peer');
+        const text=node('span','',label(e.to));
+        target.append(avatar(e.to),text);
+        target.title='查看 '+label(e.from)+' 和 '+label(e.to)+' 的单聊 · '+messageTime(e.created_at).title;
+        target.setAttribute('aria-label',target.title);
+        target.setAttribute('aria-haspopup','dialog');
+        peers.set(key(e.to),{target,text,count:1});
+        row.append(target);
+      }
+      return out;
+    }
+    function inspect(entry, route) {
+      const {path,peer_scope}=route;
+      const latest=path.length===0;
+      const {dialog:viewer,error}=popup(label(entry.from)+' 和 '+label(entry.to)+' 的单聊');
+      viewer.classList.add('lc-inspector');
+      const aborter=new AbortController();
+      const watching=AbortSignal.any([signal,aborter.signal]);
+      const person=a=>panel('span','lc-watch-person',avatar(a),node('strong','',label(a)));
+      const title=panel('div','lc-watch-pair',person(entry.from),node('span','lc-watch-arrow','⇄'),person(entry.to));
+      const stage=node('div','lc-feed lc-watch-feed');
+      stage.setAttribute('role','region');
+      stage.tabIndex=0;
+      stage.setAttribute('aria-label','单聊记录，只读');
+      const back=button(latest?'最新消息':'回到联络处',()=>latest?load():center(),'lc-watch-back');
+      const close=button('关闭聊天',()=>viewer.close(),'lc-watch-close');
+      const footer=panel('div','lc-watch-tools',muted('只读'),back,close);
+      const earlier=button('查看更早的消息',()=>load('earlier'),'lc-history');
+      const later=button('查看更多消息',()=>load('later'),'lc-history');
+      const header=panel('div','lc-watch-head',title);
+      viewer.replaceChildren(header,stage,error,footer);
+      const log={messages:new Map(),lines:new Map()}, links=new Map();
+      let anchor, first, last, pending=false, hasLater=false;
+      function center() {
+        if (latest) {stage.scrollTop=stage.scrollHeight;return;}
+        const selected=stage.querySelector('.lc-at-contact');
+        if (!selected) return;
+        stage.scrollTop+=selected.getBoundingClientRect().top-stage.getBoundingClientRect().top
+          - Math.max(12,(stage.clientHeight-selected.offsetHeight)/2);
+      }
+      function render(direction, more) {
+        const keep=direction==='earlier'?stage.querySelector('article'):null;
+        const top=keep?.getBoundingClientRect().top;
+        const scroll=stage.scrollTop;
+        const list=[...log.messages.values()].sort((a,b)=>a.position-b.position);
+        first=list[0].position;
+        last=list.at(-1).position;
+        const body=document.createDocumentFragment();
+        if (first>1) body.append(earlier);
+        let previous;
+        for (const m of list) {
+          const stamp=stampOf(m.created_at,previous);
+          if (stamp) body.append(stamp);
+          previous=m.created_at;
+          const line=bubble(m,log);
+          if (!latest && m.position===anchor) {
+            line.classList.add('lc-at-contact');
+            line.querySelector('.lc-byline').append(node('small','lc-watch-here','联络时刻'));
+          }
+          body.append(line);
+          if (links.has(m.position) && path.length+Number(!!peer_scope)<6)
+            body.append(contactRows(links.get(m.position),route));
+        }
+        if (direction!=='earlier') hasLater=more;
+        later.textContent=hasLater?'查看更多消息':'刷新消息';
+        if (!latest || hasLater) body.append(later);
+        stage.replaceChildren(body);
+        if (!direction) center();
+        else if (keep) {
+          const line=log.lines.get(keep.dataset.mid);
+          stage.scrollTop=scroll+line.getBoundingClientRect().top-top;
+        } else stage.scrollTop=scroll;
+        back.disabled=false;
+      }
+      async function load(direction) {
+        if (pending || watching.aborted) return;
+        pending=earlier.disabled=later.disabled=true;
+        stage.setAttribute('aria-busy','true');
+        error.textContent='';
+        try {
+          let cursor=direction==='earlier'?Math.max(0,first-41):direction==='later'?last:undefined;
+          const stop=direction==='earlier'?first-1:undefined;
+          let page;
+          do {
+            const args={scope_id:id,...route,after:cursor,limit:stop?stop-cursor:41};
+            page=await client.request('chat',{signal:watching,body:{action:'inspect_contact',arguments:args}});
+            if (watching.aborted || !viewer.open) return;
+            if (!same(entry.from,page.from) || !same(entry.to,page.to)) throw Error('联系人已变化');
+            anchor=page.anchor_position;
+            if (!direction) {log.messages.clear();log.lines.clear();links.clear();}
+            for (const m of page.messages) log.messages.set(m.message_id,m);
+            for (const e of page.contacts||[]) {
+              if (!links.has(e.source_position)) links.set(e.source_position,[]);
+              const group=links.get(e.source_position);
+              if (!group.some(x=>x.id===e.id)) group.push(e);
+            }
+            const next=page.messages.at(-1)?.position;
+            if (!stop || !page.has_more || !(next>cursor)) break;
+            cursor=next;
+          } while (cursor<stop);
+          if (!log.messages.size) throw Error('暂无记录');
+          render(direction,page.has_more);
+        } catch {
+          if (watching.aborted) return;
+          log.messages.clear();log.lines.clear();links.clear();
+          for (const child of inspectors) if(child!==viewer && (latest ?
+            child.dataset.peerScope===peer_scope : child.dataset.parentPath?.split('/').includes(entry.id))) child.close();
+          back.disabled=true;
+          stage.replaceChildren(muted('暂时无法查看这段单聊，请确认查看权限或稍后重试。'),
+            button('重试',()=>load(),'lc-history'));
+        } finally {
+          pending=earlier.disabled=later.disabled=false;
+          stage.removeAttribute('aria-busy');
+        }
+      }
+      inspectors.add(viewer);
+      if (peer_scope) viewer.dataset.peerScope=peer_scope;
+      else viewer.dataset.rootContact=path[0];
+      viewer.dataset.parentPath=path.slice(0,-1).join('/');
+      viewer.addEventListener('close',()=>{
+        aborter.abort();
+        inspectors.delete(viewer);
+        if (!inspectors.size && !signal.aborted) track();
+      },{once:true});
+      back.disabled=true;
+      stage.append(muted(latest?'正在读取最新消息…':'正在定位联络时的消息…'));
+      viewer.showModal();
+      load();
+    }
+    const contactLines=new Map();
+    function syncContacts(page,low,high) {
+      if (!page.contacts) return false;
+      const byPosition=new Map();
+      for (const e of page.contacts) {
+        if (!byPosition.has(e.source_position)) byPosition.set(e.source_position,[]);
+        byPosition.get(e.source_position).push(e);
+      }
+      let changed=false;
+      for (const m of messages.values()) {
+        if (m.position<low || m.position>high) continue;
+        const data=byPosition.get(m.position)||[];
+        const old=contactLines.get(m.position);
+        const signature=data.map(e=>e.id).join(',');
+        if (signature===(old?.signature||'')) continue;
+        changed=true;
+        old?.box.remove();
+        if (old) for (const viewer of inspectors) {
+          if (old.signature.split(',').includes(viewer.dataset.rootContact) &&
+              !data.some(e=>e.id===viewer.dataset.rootContact)) viewer.close();
+        }
+        if (!data.length) {contactLines.delete(m.position);continue;}
+        const box=panel('div','lc-contacts-sent',contactRows(data));
+        contactLines.set(m.position,{box,signature});
+        lines.get(m.message_id)?.after(box);
+      }
+      return changed;
+    }
+    function historyPage(after,limit,low) {
+      const args={scope_id:id,after,limit};
+      if (data.can_inspect) args.activity_from=low;
+      return read('read_history',args);
+    }
+    // One directory for the current Agent, independent of how far the
+    // human has paged back. No message bodies until a person is selected.
+    function peerDirectory() {
+      const toggle=button('',event=>{
+        if (event.detail && hovered) {hovered=false;return;}
+        expand(list.inert);
+      },'lc-peers-toggle');
+      const list=node('div','lc-peer-list');
+      list.id='chat-peer-list';
+      list.setAttribute('role','group');
+      list.setAttribute('aria-label','最近联络的 Agent');
+      toggle.setAttribute('aria-controls',list.id);
+      const currentAgent=node('span','lc-peer-current');
+      const bar=panel('div','lc-peers',currentAgent,node('span','lc-watch-arrow','⇄'),
+        panel('div','lc-peer-hub',toggle,list));
+      let hovered=false, signature, next=0, fetching=false, queued=false, leave;
+      function expand(open) {
+        clearTimeout(leave);
+        if (!open) hovered=false;
+        if (open && list.inert) list.scrollTop=0;
+        list.inert=!open;
+        toggle.setAttribute('aria-expanded',String(open));
+      }
+      expand(false);
+      bar.onpointerenter=e=>{
+        if (e.pointerType!=='mouse') return;
+        clearTimeout(leave);
+        if (list.inert) {hovered=true;expand(true);}
+      };
+      bar.onpointerleave=e=>{
+        if (e.pointerType==='mouse' && (hovered || !list.contains(document.activeElement)))
+          leave=setTimeout(()=>expand(false),55);
+      };
+      bar.onfocusout=e=>{if (!bar.contains(e.relatedTarget)) expand(false);};
+      document.addEventListener('pointerdown',e=>{if(!bar.contains(e.target)) expand(false);},{signal});
+      document.addEventListener('keydown',e=>{
+        if (e.key==='Escape' && !list.inert) {
+          e.preventDefault();
+          const focused=bar.contains(document.activeElement);
+          expand(false);
+          if (focused) toggle.focus({preventScroll:true});
+        }
+      },{signal});
+      bar.onkeydown=e=>{
+        if (e.key!=='ArrowDown' && e.key!=='ArrowUp') return;
+        e.preventDefault();
+        expand(true);
+        const items=[...list.children];
+        const current=items.indexOf(document.activeElement);
+        const index=e.key==='ArrowDown'?current+1:current<=0?items.length-1:current-1;
+        items[index%items.length]?.focus();
+      };
+      function paint(entries) {
+        const people=rail.personDirectory(rail.snapshot());
+        const peers=entries.filter(e=>same(e.from,directPeer) && people.agentFor(e.to));
+        const live=new Set(peers.map(e=>e.id));
+        for (const v of inspectors) if (v.dataset.peerScope && !live.has(v.dataset.peerScope)) v.close();
+        const portraits=new Map(client.listAgents().map(a=>[a.id,a.webui?.avatar?.preset]));
+        const describe=actor=>[people.label(actor),portraits.get(people.agentFor(actor)?.agent_id)];
+        const current=JSON.stringify([describe(directPeer),peers.map(p=>[p.id,describe(p.to)])]);
+        if (current===signature) return;
+        signature=current;
+        if (!peers.length) {expand(false);bar.remove();return;}
+        const stack=node('span','lc-peer-stack');
+        for (const e of peers.slice(0,4)) stack.append(people.avatar(e.to));
+        if (peers.length>4) stack.append(node('small','','+'+(peers.length-4)));
+        const name=actor=>node('span','lc-peer-name',people.label(actor));
+        toggle.setAttribute('aria-label','查看'+people.label(directPeer)+'与 '+peers.length+' 位 Agent 的单聊');
+        currentAgent.replaceChildren(people.avatar(directPeer),name(directPeer));
+        toggle.replaceChildren(stack);
+        if (peers.length===1) toggle.append(name(peers[0].to));
+        const focused=document.activeElement?.dataset.peer;
+        list.replaceChildren(...peers.map((e,i)=>{
+          const option=button('',()=>{
+            expand(false);
+            toggle.focus({preventScroll:true});
+            inspect(e,{peer_scope:e.id,path:[]});
+          },'lc-peer-option');
+          option.dataset.peer=e.id;
+          option.style.setProperty('--peer-index',Math.min(i,4));
+          option.setAttribute('aria-haspopup','dialog');
+          option.append(people.avatar(e.to),name(e.to));
+          return option;
+        }));
+        if (!bar.parentElement) {
+          const pinned=nearEnd() && !inspectors.size;
+          root.prepend(bar);
+          if (pinned) feed.scrollTop=feed.scrollHeight;
+        }
+        if (focused) [...list.children].find(b=>b.dataset.peer===focused)?.focus({preventScroll:true});
+      }
+      // Piggyback on the visible room refresh. A new receipt invalidates
+      // the list immediately, unrelated incoming DMs need no extra timer.
+      return async function update(force=false) {
+        if (signal.aborted || (!force && Date.now()<next)) return;
+        if (fetching) {queued=true;return;}
+        fetching=true;
+        next=Date.now()+20000;
+        try {
+          const result=await read('contact_peers',{scope_id:id});
+          if (!signal.aborted && rail.snapshot()) paint(result.peers);
+        } catch {
+          if (!signal.aborted) {
+            expand(false);bar.remove();signature=undefined;
+            for (const v of inspectors) if (v.dataset.peerScope) v.close();
+          }
+        } finally {
+          fetching=false;
+          if (queued) {queued=false;update(true);}
+        }
+      };
+    }
+    const updatePeers=!group && data.can_inspect && directPeer && agentFor(directPeer)?peerDirectory():null;
     function welcome() {
       empty.replaceChildren(faces(room),node('strong','',chName),
         muted(group?'选一位成员开启讨论。默认情况下，Agent 被提及或收到回复时才会参与。':'发一条消息，开始与 '+chName+' 的对话。'));
@@ -721,7 +1051,7 @@ window.createLoomChat = function createLoomChat(client, node, open, configure, a
         access = button('',()=>{
           if (busy) return;
           const {dialog}=popup('请'+chName+'联系其他 Agent');
-          dialog.append(muted('选好联系人后，补充要说的内容再发送。对方的私聊只有双方可见。'));
+          dialog.append(muted('选好联系人后，补充要说的内容再发送。同一账号下的管理员可从联络记录只读查看双方的单聊。'));
           for (const {actor} of peers) {
             const b=button('',()=>{
               const prefix='请你私聊「'+label(actor)+'」，';
@@ -748,33 +1078,48 @@ window.createLoomChat = function createLoomChat(client, node, open, configure, a
     root.append(approvals,feed,notice,composeError,receipt,form);
     form.prepend(jump);
 
-    let after = before, pending = false, timer, again = false, lastStamp=0, loaded=false, seen=0;
+    let after = before, pending = false, timer, again = false, lastStamp=null, loaded=false, seen=0;
     const nearEnd=()=>feed.scrollHeight-feed.clientHeight-feed.scrollTop<60;
     function track() {
-      if (signal.aborted || document.hidden) return;
+      if (signal.aborted || document.hidden || inspectors.size) return;
       jump.hidden=nearEnd();
       if (jump.hidden && seen < after) rail.seen(id,seen=after);
     }
     feed.onscroll=track;
-    const stampOf=stamp=>node('time','lc-stamp',new Date(stamp).toLocaleString('zh-CN',
-      {month:'long',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}));
     older.onclick=task(older,notice,async()=>{
       const start=Math.max(0,before-50);
-      const page=await read('read_history',{scope_id:id,after:start,limit:before-start});
+      const page=await historyPage(start,before-start,start+1);
+      while (page.has_more && page.messages.length && page.messages.at(-1).position<before) {
+        const pos=page.messages.at(-1).position;
+        const next=await historyPage(pos,before-pos,pos+1);
+        if (!(next.messages.at(-1)?.position>pos)) break;
+        page.messages.push(...next.messages);
+        page.contacts?.push(...(next.contacts||[]));
+        page.has_more=next.has_more;
+      }
       if (signal.aborted) return;
       const anchor=feed.querySelector('article');
       const top=anchor?.getBoundingClientRect().top;
       const fragment=document.createDocumentFragment();
-      let prev=0;
+      let prev=null;
       for (const msg of page.messages) {
         if (msg.scope_id!==id || msg.position>before || messages.has(msg.message_id)) continue;
-        const stamp=Date.parse(msg.created_at);
-        if (stamp-prev>300000) fragment.append(stampOf(stamp));
-        prev=stamp;
+        const stamp=stampOf(msg.created_at,prev);
+        if (stamp) fragment.append(stamp);
+        prev=msg.created_at;
         messages.set(msg.message_id,msg);
         fragment.append(bubble(msg));
       }
+      // The old first row now has a predecessor. Re-evaluate its divider so
+      // crossing a page edge never looks like a break in the conversation.
+      if (prev && anchor) {
+        const prior=anchor.previousElementSibling;
+        if (prior?.matches('.lc-stamp')) prior.remove();
+        const stamp=stampOf(anchor.querySelector('.lc-byline time')?.dateTime,prev);
+        if (stamp) fragment.append(stamp);
+      }
       older.after(fragment);
+      syncContacts(page,start+1,before);
       before=start;
       if (!before) older.remove();
       if (anchor) feed.scrollTop+=anchor.getBoundingClientRect().top-top;
@@ -785,17 +1130,18 @@ window.createLoomChat = function createLoomChat(client, node, open, configure, a
       pending = true;
       clearTimeout(timer);
       try {
-        const page = await read('read_history',{scope_id:id,after,limit:100});
+        const low=Math.max(before+1,after-99);
+        const page = await historyPage(after,100,low);
         if (signal.aborted) return;
-        const follow = !loaded || nearEnd();
+        const follow = !loaded || (nearEnd() && !inspectors.size);
         notice.textContent = '';
         if (page.messages.length) {
           empty.remove();
           for (const msg of page.messages) {
             if (msg.position<=after || msg.scope_id!==id) continue;
-            const stamp=Date.parse(msg.created_at);
-            if (stamp-lastStamp > 300000) feed.append(stampOf(stamp));
-            lastStamp=stamp;
+            const stamp=stampOf(msg.created_at,lastStamp);
+            if (stamp) feed.append(stamp);
+            lastStamp=msg.created_at;
             const line=bubble(msg);
             if (loaded && follow) line.classList.add('lc-arrived');
             feed.append(line);
@@ -807,6 +1153,9 @@ window.createLoomChat = function createLoomChat(client, node, open, configure, a
           if (follow) feed.scrollTop = feed.scrollHeight;
           if (page.has_more) again=true;
         } else if (!messages.size && !empty.isConnected) welcome();
+        const changed=syncContacts(page,low,after);
+        if (changed && follow) feed.scrollTop=feed.scrollHeight;
+        updatePeers?.(changed);
         loaded=!page.has_more;
         if (loaded) syncApprovals();
         track();
@@ -824,7 +1173,8 @@ window.createLoomChat = function createLoomChat(client, node, open, configure, a
           if (signal.aborted) return;
           if (denied) {
             if (el('chat-heading').contains(heading)) el('chat-heading').replaceChildren();
-            approvals.remove();feed.replaceChildren();form.remove();messages.clear();lines.clear();drafts.delete(id);rail.refresh(true);
+            for (const viewer of inspectors) viewer.close();
+            approvals.remove();feed.replaceChildren();form.remove();messages.clear();lines.clear();contactLines.clear();drafts.delete(id);rail.refresh(true);
             notice.textContent = '已失去聊天访问权限。';
             return;
           }

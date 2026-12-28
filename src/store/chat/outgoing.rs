@@ -41,6 +41,7 @@ impl Store {
         op: &str,
         peers: &[Value],
         args: &Value,
+        dm_peer: Option<&str>,
     ) -> Result<Value> {
         self.tx(|c|{
             if let Some(doc)=c.query_row("SELECT doc FROM chat_outgoing WHERE subject=? AND op=?",
@@ -105,6 +106,10 @@ impl Store {
             let origin=location.as_ref().and_then(|_|run["matter_id"].as_str());
             let mut doc=json!({"mid":mid,"scope":scope,"audience":aud,"peers":recipients,"answers":answers,"origin_mid":origin,"op":op,"created":now(c)?});
             if causal.len()==1 {doc["continuation_of"]=json!(causal[0]);}
+            if !same && run["chat_input"] == true && let Some(peer) = dm_peer
+                && let Some(contact) = contacts::origin(c, b, run, peer, scope)? {
+                doc["contact"] = contact;
+            }
             c.execute("INSERT INTO chat_outgoing(subject,scope,op,doc) VALUES(?,?,?,?)",params![b.subject,scope,op,doc.to_string()])?;
             Ok(doc)
         })
@@ -127,6 +132,7 @@ impl Store {
                 if saved!=done.to_string(){return Err(StoreError::Conflict("Chat operation has a different receipt".into()))}
                 return Ok(())
             }
+            contacts::confirm(c, b, doc, receipt)?;
             for peer in doc["peers"].as_array().ok_or(StoreError::NotFound)?{
                 link(c,&b.subject,scope,field(doc,"audience")?,&peer.to_string(),msg,field(doc,"mid")?,&doc["answers"])?;
             }

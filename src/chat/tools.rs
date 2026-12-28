@@ -281,9 +281,19 @@ pub(crate) async fn tool(
                 "DM peer and conversation disagree"
             );
         }
-        let plan =
-            app.db
-                .prepare_chat_send(&b, run, &scope, &audience(&info), call_id, &peers, args)?;
+        let dm_peer = (info["kind"] == "dm" && peers.len() == 1 && peers[0]["issuer"] == g.issuer)
+            .then(|| peers[0]["subject"].as_str())
+            .flatten();
+        let plan = app.db.prepare_chat_send(
+            &b,
+            run,
+            &scope,
+            &audience(&info),
+            call_id,
+            &peers,
+            args,
+            dm_peer,
+        )?;
         for name in ["new_topic", "continue_from", "expected_answers"] {
             input.as_object_mut().unwrap().remove(name);
         }

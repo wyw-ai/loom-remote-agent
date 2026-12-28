@@ -51,8 +51,48 @@ async function run() {
       await msg.pressSequentially('确认回归测试结果。');
       await msg.press('Enter');
       await page.locator('.lc-bubble').filter({hasText:'确认回归测试结果'}).waitFor();
+      // The originating DM gets no visible reply. Its receipt must still
+      // arrive on an empty history poll without switching conversations.
+      const peer = page.locator('.lc-contact-peer').filter({hasText:'小红'});
+      await peer.waitFor({timeout:50000});
+      await msg.fill('待补充的私聊草稿');
+      await peer.click();
+      const viewer = page.locator('dialog.lc-inspector');
+      await viewer.locator('.lc-at-contact .lc-bubble').filter({hasText:'小红，请私下检查变更 42。'}).waitFor();
+      assert.equal(await viewer.locator('.lc-at-contact').count(),1);
+      await viewer.locator('.lc-stamp').first().waitFor();
+      assert.equal(await viewer.locator('textarea,[contenteditable=true],.lc-send').count(),0);
+      // Wait for the reply in the receipt view first. The heading must open
+      // at that newer message even though the receipt still points at #1.
+      const reply = viewer.locator('.lc-line-msg .lc-bubble').filter({hasText:'变更 42 已通过'});
+      const deadline = Date.now()+30000;
+      while (!await reply.count() && Date.now()<deadline) {
+        await viewer.getByRole('button',{name:'刷新消息',exact:true}).click();
+        await viewer.locator('.lc-watch-feed:not([aria-busy])').waitFor();
+        if (!await reply.count()) await new Promise(resolve=>setTimeout(resolve,400));
+      }
+      assert.equal(await reply.count(),1);
+      await viewer.getByRole('button',{name:'关闭聊天',exact:true}).first().click();
+      await viewer.waitFor({state:'detached'});
+      assert.equal(await msg.inputValue(),'待补充的私聊草稿');
+      const toggle=page.locator('.lc-peers-toggle');
+      const option=page.locator('.lc-peer-option').filter({hasText:'小红'});
+      await toggle.hover();
+      await option.waitFor();
+      assert.equal(await page.locator('.lc-peer-option').count(),1);
+      await option.click();
+      const newest=viewer.locator('.lc-line-msg:last-of-type');
+      await newest.locator('.lc-bubble').filter({hasText:'变更 42 已通过'}).waitFor();
+      assert.equal(await newest.locator('.lc-byline strong').innerText(),'小红');
+      assert.equal(await viewer.locator('textarea,[contenteditable=true],.lc-send').count(),0);
+      await viewer.locator('.lc-watch-back').filter({hasText:'最新消息'}).click();
+      await viewer.getByRole('button',{name:'关闭聊天',exact:true}).first().click();
+      await viewer.waitFor({state:'detached'});
+      assert.equal(await msg.inputValue(),'待补充的私聊草稿');
+      assert.equal(await page.locator('.lc-bubble').filter({hasText:'变更 42'}).count(),0);
       await page.locator('[data-kind=群聊] .lc-open').click();
       await page.locator('.lc-line-msg').nth(6).waitFor();
+      assert.equal(await toggle.isVisible(),false);
       assert.equal(await msg.inputValue(),'稍后补充发布说明。');
       await msg.clear();
       const recents=page.locator('#chat-recents');
@@ -65,7 +105,7 @@ async function run() {
         await page.evaluate(()=>Promise.all(document.getAnimations().filter(a=>a.effect.getTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{}))));
         await page.screenshot({path:process.env.CHAT_LAB_SCREENSHOT});
       }
-      console.log('PASS WebUI opened DM from avatar, sent delegation and resumed original group.');
+      console.log('PASS WebUI inspected the receipt and latest peer reply separately, preserving both drafts.');
       return;
     }
     for (const name of agents) {

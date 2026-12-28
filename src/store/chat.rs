@@ -1,5 +1,6 @@
 use super::*;
 use crate::chat::{Binding, Progress};
+mod contacts;
 mod outgoing;
 #[cfg(test)]
 #[path = "chat/tests.rs"]
@@ -147,6 +148,7 @@ impl Store {
                 // A later activation must not resurrect pre-revocation links,
                 // the old reception or an unconfirmed outgoing assignment.
                 c.execute("DELETE FROM chat_links WHERE subject=?", [&b.subject])?;
+                c.execute("DELETE FROM chat_contacts WHERE subject=? OR peer=?", [&b.subject,&b.subject])?;
                 c.execute("UPDATE chat_matters SET audience='closed:' || mid, reception=0 WHERE subject=?", [&b.subject])?;
                 c.execute("DELETE FROM chat_outgoing WHERE subject=? AND json_extract(doc,'$.message') IS NULL", [&b.subject])?;
             }

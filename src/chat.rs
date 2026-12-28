@@ -1,4 +1,5 @@
 //! Host side of the official Chat plugin. Only the host can choose the acting subject.
+mod contacts;
 mod inbox;
 mod tools;
 use crate::{App, config::Identity};
@@ -300,7 +301,7 @@ pub(crate) async fn api(app: &App, who: &Identity, method: &str, body: &Value) -
             agents.push(json!({"agent_id":id,"name":a["name"].as_str().unwrap_or(id),"actor":g.actor(&b),"policy":b.policy["default"],"scopes":b.policy["scopes"],"self_manage":b.policy["self_manage"],"expected_replies":b.policy["expected_replies"]==true}));
         }
         return Ok(
-            json!({"enabled":true,"agents":agents,"me":g.actor(&me),"scopes":g.scopes(&me).await?}),
+            json!({"enabled":true,"can_inspect":who.admin,"agents":agents,"me":g.actor(&me),"scopes":g.scopes(&me).await?}),
         );
     }
     if method != "POST" {
@@ -312,6 +313,23 @@ pub(crate) async fn api(app: &App, who: &Identity, method: &str, body: &Value) -
     );
     let action = strval(body, "action")?;
     let args = &body["arguments"];
+    if matches!(action, "inspect_contact" | "contact_peers") {
+        ensure!(
+            who.admin,
+            "contact inspection requires the owner administrator"
+        );
+        if action == "contact_peers" {
+            return g.contact_peers(app, &me, args).await;
+        }
+        return g.inspect_contact(app, &me, args).await;
+    }
+    if action == "read_history" && args.get("activity_from").is_some() {
+        ensure!(
+            who.admin,
+            "contact inspection requires the owner administrator"
+        );
+        return g.history_with_contacts(app, &me, args).await;
+    }
     if action == "set_policy" {
         let id = strval(args, "agent_id")?;
         app.catalog

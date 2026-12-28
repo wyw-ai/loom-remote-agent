@@ -31,5 +31,12 @@ CREATE TABLE IF NOT EXISTS chat_outgoing(
     subject TEXT NOT NULL,scope TEXT NOT NULL,op TEXT NOT NULL,doc TEXT NOT NULL,
     PRIMARY KEY(subject,op));
 CREATE INDEX IF NOT EXISTS chat_outgoing_scope ON chat_outgoing(subject,scope);
+-- A contact only exists after a successful send. Its scope and message body
+-- remain in Chat. The lookup key never grants access to a conversation.
+CREATE TABLE IF NOT EXISTS chat_contacts(
+    ref TEXT PRIMARY KEY, subject TEXT NOT NULL, peer TEXT NOT NULL, op TEXT NOT NULL,
+    origin TEXT NOT NULL, source_position BIGINT NOT NULL, source_revision TEXT NOT NULL,
+    target_position BIGINT NOT NULL, sent_at TEXT NOT NULL, UNIQUE(subject,op));
+CREATE INDEX IF NOT EXISTS chat_contacts_page ON chat_contacts(origin,source_position);
 CREATE TABLE IF NOT EXISTS chat_rule_failures(
     subject TEXT PRIMARY KEY,revision TEXT NOT NULL,errors INTEGER NOT NULL);

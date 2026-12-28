@@ -389,7 +389,7 @@ async fn handle(
                         next.last_trigger = Some(mid.to_string());
                         event = Some(
                             json!({"type":"chat.message_received","source":"chat","message_id":mid,"occasion_key":["chat",g.issuer,scope],"reason":why,"content":prompt,
-                            "scope_id":scope,"receiver":actor,"author":msg["author"],"audience":aud,"truncated":long,"answer_to_self":related.is_object(),
+                            "scope_id":scope,"position":pos,"audience_revision":info["audience_revision"],"receiver":actor,"author":msg["author"],"audience":aud,"truncated":long,"answer_to_self":related.is_object(),
                             "text":if long {""}else{msg["content"].as_str().unwrap_or("")},
                             "reply_to_message_id":msg["reply_to_message_id"],"continuation_of":msg["continuation_of"]}),
                         );

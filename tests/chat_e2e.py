@@ -4,6 +4,7 @@ No external model is needed or contacted.
 """
 import argparse
 from contextlib import ExitStack
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -25,6 +26,8 @@ from harness import Instance, ROOT
 DELEGATE = "请你私聊「小红」，确认回归测试结果。"
 PRIVATE_REQUEST = "小红，请私下检查变更 42。"
 PRIVATE_REPLY = "变更 42 已通过，详情只留在私聊。"
+INCOMING = "请你私聊「小明」，提醒他留好回滚镜像。"
+INCOMING_NOTE = "小明，记得保留回滚镜像。"
 
 
 def tool(name, **args):
@@ -34,21 +37,23 @@ def tool(name, **args):
 
 
 def answer(messages, available):
+    text = next(m["content"] for m in reversed(messages) if m["role"] == "user")
+    recipient = "小明" if INCOMING in text else "小红"
     if messages[-1]["role"] == "tool":
         reply = messages[-1]
         name = next(call["function"]["name"] for m in reversed(messages)
                     for call in m.get("tool_calls") or [] if call["id"] == reply["tool_call_id"])
         if name == "search_tools":
             assert "chat_list_contacts" in available
-            return tool("chat_list_contacts", query="小红")
+            return tool("chat_list_contacts", query=recipient)
         if name == "chat_list_contacts":
             contact, = json.loads(reply["content"])["contacts"]
-            assert contact["name"] == "小红"
-            return tool("chat_send_message", to=contact["actor"], content=PRIVATE_REQUEST)
+            assert contact["name"] == recipient
+            return tool("chat_send_message", to=contact["actor"],
+                        content=PRIVATE_REQUEST if recipient == "小红" else INCOMING_NOTE)
         assert name == "chat_send_message"
         return {"role": "assistant", "content": "已发送。"}
     # Read the actual delivery, never fetch participants out of band.
-    text = next(m["content"] for m in reversed(messages) if m["role"] == "user")
     for i, ch in enumerate(text):
         if ch != "{":
             continue
@@ -62,12 +67,16 @@ def answer(messages, available):
         raise AssertionError("missing Chat context")
     actors = {m.get("name"): m["actor"] for m in data["members"]}
     trigger = next(m for m in data["messages"] if m["message_id"] == data["trigger"])
-    if trigger["content"] == DELEGATE:
+    if trigger["content"] in (DELEGATE, INCOMING):
         # The other Agent isn't in this DM. Its address must be discovered.
-        assert len(actors) == 2 and data["self"] == actors["小明"] and "小红" not in actors
+        sender = "小明" if trigger["content"] == DELEGATE else "小夏"
+        assert len(actors) == 2 and data["self"] == actors[sender] and recipient not in actors
         if "chat_list_contacts" in available:
-            return tool("chat_list_contacts", query="小红")
+            return tool("chat_list_contacts", query=recipient)
         return tool("search_tools", query="chat_list_contacts")
+    if trigger["content"] == INCOMING_NOTE:
+        assert trigger["author"] == actors["小夏"] and data["self"] == actors["小明"]
+        return {"role": "assistant", "content": "已收到，不再回复。"}
     if trigger["content"] in (PRIVATE_REQUEST, PRIVATE_REPLY):
         assert set(actors) == {"小明", "小红"}
         if trigger["content"] == PRIVATE_REQUEST:
@@ -105,11 +114,16 @@ class Model(BaseHTTPRequestHandler):
 
 def exercise(stack, root, cfg):
     token = secrets.token_hex(24)
+    reader = secrets.token_hex(24)
+    other_admin = secrets.token_hex(24)
     server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Model))
     server.token = secrets.token_hex(24)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     stack.callback(server.shutdown)
-    env = dict(LOOM_AUTH_JSON=json.dumps({token: {"owner": "tester", "admin": True, "approve": True}}),
+    auth = {token: {"owner": "tester", "admin": True, "approve": True},
+            reader: {"owner": "tester"},
+            other_admin: {"owner": "tester", "admin": True, "subject": "outside"}}
+    env = dict(LOOM_AUTH_JSON=json.dumps(auth),
                LOOM_NAMESPACE=cfg["realm"], LOOM_DATABASE_URL=cfg["database_url"], LOOM_EVENT_BUS="redis",
                LOOM_REDIS_URL=cfg["redis_url"], LOOM_REDIS_STREAM=cfg["redis_stream"],
                LOOM_CHAT_JSON=json.dumps({k: cfg[k] for k in ("url", "instance_ref", "issuer", "channel",
@@ -152,10 +166,10 @@ def exercise(stack, root, cfg):
                 return records
         return eventually(advanced)
 
-    def action(name, scope_id=scope, **args):
+    def action(name, scope_id=scope, *, bearer=token, **args):
         if scope_id is not None:
             args["scope_id"] = scope_id
-        return beta.api("POST", "chat", {"action": name, "arguments": args}, token=token)
+        return beta.api("POST", "chat", {"action": name, "arguments": args}, token=bearer)
 
     start = cursor(3)
     assert len({r["session"] for r in start.values()}) == 2
@@ -178,13 +192,14 @@ def exercise(stack, root, cfg):
     assert len(history) == 7 and [m["author"] for m in history[4:]] == [m["author"] for m in initial]
     print("PASS: WebUI, two Agents, silence, failover, retry deduplication and Session reuse.")
 
-    subprocess.run(["node", Path(__file__).with_name("chat_live.cjs"), "--handoff"], check=True, timeout=70,
+    subprocess.run(["node", Path(__file__).with_name("chat_live.cjs"), "--handoff"], check=True, timeout=140,
                    env=dict(browser_env, CHAT_LAB_URL=beta.base, CHAT_LAB_TOKEN=token))
     dm, = [s["scope_id"] for s in beta.api("GET", "chat", token=token)["scopes"] if s["kind"] == "dm"]
 
     def replied():
         rows = [(sid, subject, json.loads(doc)) for sid, subject, doc in conn.execute(
-            "SELECT scope, subject, state FROM chat_routes WHERE scope NOT IN (%s,%s)", (scope, dm))]
+            "SELECT scope, subject, state FROM chat_routes WHERE scope NOT IN (%s,%s) ORDER BY subject",
+            (scope, dm))]
         if len(rows) == 2 and all(r["seen"] == 2 and r["session"] for _, _, r in rows):
             return rows
 
@@ -212,7 +227,102 @@ def exercise(stack, root, cfg):
         assert exc.code in (403, 404, 502)
     else:
         raise AssertionError("human account read the two Agents' private conversation")
-    print("PASS: private delegation, contact discovery, Agent-to-Agent DM and isolated histories.")
+
+    # The originating conversation has a receipt only, never a copy of the peer DM.
+    page = action("read_history", dm, after=0, limit=50, activity_from=1)
+    contact, = page["contacts"]
+    assert contact["from"] == people["小明"] and contact["to"] == people["小红"]
+    assert contact["source_position"] == page["messages"][0]["position"] == 1
+    assert datetime.fromisoformat(contact["created_at"].replace("Z", "+00:00")).tzinfo
+    assert PRIVATE_REQUEST not in json.dumps(page, ensure_ascii=False)
+    assert PRIVATE_REPLY not in json.dumps(page, ensure_ascii=False)
+    assert not action("read_history", scope, after=0, limit=50, activity_from=1).get("contacts")
+
+    # Open via the owner-only receipt, verify the actual message position and both authors.
+    path = [contact["id"]]
+    window = action("inspect_contact", dm, path=path)
+    assert window["from"] == people["小明"] and window["to"] == people["小红"]
+    assert window["anchor_position"] == window["messages"][0]["position"] == 1
+    assert [(m["author"], m["content"]) for m in window["messages"]] == [
+        (people["小明"], PRIVATE_REQUEST), (people["小红"], PRIVATE_REPLY)]
+    assert not window["has_more"] and not window.get("contacts")
+    second = action("inspect_contact", dm, path=path, after=1, limit=1)
+    assert second["messages"] == window["messages"][1:] and second["anchor_position"] == 1
+    assert not action("inspect_contact", dm, path=path, after=2)["messages"]
+    assert beta.api("GET", "chat", token=token)["can_inspect"]
+    assert not beta.api("GET", "chat", token=reader)["can_inspect"]
+
+    # A title link represents the pair, not the sender of the last message.
+    # Here 小红 replied last and the original receipt is on 小明's side only.
+    def check_peers(root_dm, current, peer):
+        directory = action("contact_peers", root_dm)
+        entry, = directory["peers"]
+        assert set(entry) == {"id", "from", "to", "created_at"}
+        assert entry["id"] == peer_scope
+        assert (entry["from"], entry["to"]) == (people[current], people[peer])
+        assert entry["created_at"] == window["messages"][-1]["created_at"]
+        assert PRIVATE_REQUEST not in json.dumps(directory, ensure_ascii=False)
+        assert PRIVATE_REPLY not in json.dumps(directory, ensure_ascii=False)
+        latest = action("inspect_contact", root_dm, peer_scope=entry["id"], path=[])
+        assert (latest["from"], latest["to"]) == (entry["from"], entry["to"])
+        assert latest["messages"] == window["messages"] and not latest["has_more"]
+        assert latest["anchor_position"] == latest["messages"][-1]["position"] == 2
+        tail = action("inspect_contact", root_dm, peer_scope=entry["id"], path=[], limit=1)
+        assert tail["messages"] == latest["messages"][-1:] and tail["anchor_position"] == 2
+
+    check_peers(dm, "小明", "小红")
+
+    # The reader has the same human binding but lacks admin rights. A different
+    # admin under the same owner has no membership in the originating conversation.
+    def denied(name, origin, bearer=token, **args):
+        try:
+            action(name, origin, bearer=bearer, **args)
+        except HTTPError as exc:
+            assert exc.code in (400, 403, 404, 502)
+        else:
+            raise AssertionError(f"{name} accepted an invalid source, path or viewer")
+
+    assert action("read_history", dm, bearer=reader)["messages"] == page["messages"]
+    for bearer, origin in ((reader, dm), (other_admin, dm), (token, scope)):
+        denied("inspect_contact", origin, bearer, path=path)
+        denied("contact_peers", origin, bearer)
+        denied("inspect_contact", origin, bearer, peer_scope=peer_scope, path=[])
+    for route in (["missing"], path + path, []):
+        denied("inspect_contact", dm, path=route)
+    for target in (dm, scope, "missing"):
+        denied("inspect_contact", dm, peer_scope=target, path=[])
+    assert {s["scope_id"] for s in beta.api("GET", "chat", token=token)["scopes"]} == {scope, dm}
+    assert action("read_history", dm)["messages"] == page["messages"]
+    assert replied() == private
+
+    # An empty human DM with the other Agent should expose the same peer
+    # history in the reverse orientation without requiring another receipt.
+    reverse_dm = action("open_dm", scope_id=None, peer=people["小红"])["scope_id"]
+    check_peers(reverse_dm, "小红", "小明")
+    assert not action("read_history", reverse_dm)["messages"]
+    assert replied() == private
+    # A third Agent initiates a separate, one-way conversation. 小明 has
+    # never sent to 小夏. The title should expose both contacts, the timeline
+    # should still expose only the original send to 小红.
+    beta.api("POST", "agents", {"id": "xia", "name": "小夏", "model": "test"}, token=token)
+    xia, = [a["actor"] for a in beta.api("GET", "chat", token=token)["agents"] if a["name"] == "小夏"]
+    other_dm = action("open_dm", scope_id=None, peer=xia)["scope_id"]
+    assert not action("contact_peers", other_dm)["peers"]
+    action("send_message", other_dm, content=INCOMING)
+
+    def two_peers():
+        entries = action("contact_peers", dm)["peers"]
+        return entries if len(entries) == 2 else None
+
+    new, old = eventually(two_peers, timeout=35)
+    assert [new["to"], old["to"]] == [xia, people["小红"]]
+    assert old["id"] == peer_scope and old["from"] == new["from"] == people["小明"]
+    incoming = action("inspect_contact", dm, peer_scope=new["id"], path=[])
+    message, = incoming["messages"]
+    assert message["author"] == xia and message["content"] == INCOMING_NOTE
+    denied("inspect_contact", reverse_dm, peer_scope=new["id"], path=[])
+    assert action("read_history", dm, activity_from=1)["contacts"] == [contact]
+    print("PASS: private delegation, three Agents, inbound and outbound peer DMs, anchor positions and isolation.")
 
 
 if __name__ == "__main__":

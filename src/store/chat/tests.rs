@@ -32,6 +32,72 @@ fn claimed(db: &Store, b: &Binding, scope: &str, topic: &str) -> Result<String> 
 }
 
 #[test]
+fn contacts_require_a_confirmed_dm_and_active_local_peers() -> Result<()> {
+    let (db, b) = lab()?;
+    let peer = db.chat_binding("lab", "u", "a:checker")?;
+    db.chat_bound(&peer, true)?;
+    let mut trigger = msg("start", "C", "please ask");
+    trigger["scope_id"] = "room".into();
+    trigger["position"] = 12.into();
+    trigger["audience_revision"] = "membership".into();
+    let (d, event) = accept(&db, &b, "room", trigger)?;
+    let run = json!({"id":"job","matter_id":d["matter_id"],"session_id":d["session_id"],
+        "chat_input":true,"chat_event_id":event["id"]});
+    let send = |scope: &str, op: &str, dm: Option<&str>| {
+        db.prepare_chat_send(
+            &b,
+            &run,
+            scope,
+            "v1",
+            op,
+            &[json!("checker")],
+            &json!({}),
+            dm,
+        )
+    };
+    let list = || db.chat_contacts("lab", "u", "room", (12, 12), None);
+    let group = send("group", "mention", None)?;
+    db.finish_chat_send(
+        &b,
+        &group,
+        &json!({"scope_id":"group","message_id":"g","position":2}),
+    )?;
+    let plan = send("private", "ask", Some(&peer.subject))?;
+    assert!(list()?.is_empty());
+    let ack = json!({"scope_id":"private","message_id":"reply","position":31});
+    let pending = db.pending_chat_sends(&b, "private")?;
+    db.finish_chat_send(&b, &pending[0], &ack)?;
+    db.finish_chat_send(&b, &plan, &ack)?;
+    let rows = list()?;
+    assert_eq!(rows.len(), 1);
+    let contact = &rows[0];
+    assert_eq!(contact["target_position"], 31);
+    assert_eq!(contact["revision"], "membership");
+    let reference = contact["id"].as_str();
+    assert!(reference.is_some());
+    assert!(
+        db.chat_contacts("lab", "u", "wrong", (1, 20), reference)?
+            .is_empty()
+    );
+    assert!(
+        db.chat_contacts("other", "u", "room", (1, 20), reference)?
+            .is_empty()
+    );
+    assert!(
+        db.chat_contacts("lab", "another", "room", (1, 20), reference)?
+            .is_empty()
+    );
+    assert!(
+        db.chat_contacts("lab", "u", "room", (13, 20), None)?
+            .is_empty()
+    );
+    db.chat_bound(&peer, false)?;
+    db.chat_bound(&peer, true)?;
+    assert!(list()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn chat_defaults_require_host_creation_and_leave_explicit_selections_alone() -> Result<()> {
     let (db, b) = lab()?;
     let receive = |scope| db.tx(|c| routing::reception(c, &b, scope, "v1"));
@@ -197,7 +263,7 @@ fn receipt_after_handoff_resolves_once_to_current_session_and_can_be_revoked() -
     })?;
     let mid = field(&m, "matter_id")?;
     let run = json!({"id":"r","matter_id":mid,"session_id":m["session_id"]});
-    let plan = db.prepare_chat_send(&b, &run, "dm", "v1", "op", &[json!("C")], &json!({}))?;
+    let plan = db.prepare_chat_send(&b, &run, "dm", "v1", "op", &[json!("C")], &json!({}), None)?;
     assert_eq!(db.pending_chat_sends(&b, "dm")?, vec![plan.clone()]);
     let updated = db.handoff_matter(
         "u",
@@ -261,7 +327,7 @@ fn chat_split_has_one_responder_and_an_inflight_send_cannot_be_stolen() -> Resul
         assert_eq!(db.chat_can_reply(&source)?, retain);
         assert_eq!(db.chat_can_reply(&run(&first))?, !retain);
         let send = |r: &Value, op: &str| {
-            db.prepare_chat_send(&b, r, "dm", "v1", op, &[json!("C")], &json!({}))
+            db.prepare_chat_send(&b, r, "dm", "v1", op, &[json!("C")], &json!({}), None)
         };
         let (writer, other) = if retain { (&d, &first) } else { (&first, &d) };
         assert!(send(&run(other), "blocked").is_err());
