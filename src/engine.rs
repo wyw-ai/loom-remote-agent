@@ -485,6 +485,11 @@ fn scoped_schemas(directory: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+const LUA_SLEEP_HINT: &str = concat!(
+    "Between polls use if tools.sleep then tools.sleep(1500) end. ",
+    "Each execution has 15000 ms total sleep. Use an integer from 1 to the remaining budget. Longer waits are rejected."
+);
+
 fn projected_schemas(catalog: &[Value], goal: bool, visible: &Value) -> Vec<Value> {
     let mut tools = Vec::new();
     let mut members = Vec::new();
@@ -516,16 +521,17 @@ fn projected_schemas(catalog: &[Value], goal: bool, visible: &Value) -> Vec<Valu
     }
     if !catalog.is_empty() {
         let mut description = concat!(
-            "Run sandboxed Lua. print is unavailable. Use return for values or tables. ",
+            "Run sandboxed Lua. print is unavailable. Use return for tables directly, e.g. return tools.describe('name') or return {items=rows}. Never hand-serialize tables or concatenate optional fields. ",
             "No os, io, require, pcall or JSON library. Use key=value and t['end'] or t['local'] for reserved words. ",
-            "Inspect tools.search('keyword') or tools.describe('name'). Follow each input_schema. ",
+            "Find names with return tools.search('keyword'). Follow each input_schema. ",
             "Check each action separately, even within one app. Copy target when required. Use tools.call('name', {key='value'}) unless this action requires a wrapper, then use tools.call('name', {arguments={key='value'}}). ",
             "For 1-16 independent reads use tools.parallel({{id='read_file',args={path='a'}},{id='read_file',args={path='b'}}}). ",
             "Each id must be the exact tool name from tools.search. No name field. Results follow input order. ",
             "Check each for errors. Guard optional fields with type(v)=='string' or type(v)=='table'. ",
             "For queued work, keep the operation ID and check its status before submitting another change. ",
-            "Between polls use if tools.sleep then tools.sleep(1500) end (1-5000 ms per pause, 15000 ms total). Avoid spin loops and parallel submissions to a shared resource."
+            "Avoid spin loops and parallel submissions to a shared resource. "
         ).to_owned();
+        description.push_str(LUA_SLEEP_HINT);
         if catalog.iter().any(|t| t["source"] == "oi") {
             description.push_str(" Use top-level functions for direct=true results, never tools.call. Return only needed fields of r.structuredContent. For large text pass r.note_ref unchanged to tools.call('read_note', ...) with grep if authorized. Page by cursor or use utf8.offset for text slices. string.sub takes byte indices. No tools.read_note or tools.search_notes method.");
         }
@@ -571,11 +577,13 @@ fn lua_guidance_matches_the_advertised_call_boundary() {
         );
         assert!(!desc.contains("device_apps"));
         assert!(desc.contains("print is unavailable. Use return"));
+        assert!(desc.contains("return tools.describe('name')") && desc.contains("hand-serialize"));
         assert!(desc.contains("read_note") && desc.contains("tools.describe"));
         assert!(desc.contains("tools.search") && desc.contains("type(v)"));
         assert!(desc.contains("id must be the exact tool name"));
         assert!(desc.contains("arguments={key=") && desc.contains("t['end']"));
         assert!(desc.contains("No os") && desc.contains("if tools.sleep then"));
+        assert!(desc.contains("15000 ms total sleep") && desc.contains("remaining budget"));
         assert_eq!(desc.matches("id='read_file'").count(), 2);
         assert_eq!(desc.contains("search_tools"), discovery);
     }

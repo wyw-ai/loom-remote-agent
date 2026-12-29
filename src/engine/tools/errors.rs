@@ -100,7 +100,7 @@ pub(in crate::engine) fn model_result(error: &Value) -> Value {
             "print is unavailable. Use return to send the result, e.g. return {items=rows}. Check earlier tool calls before repeating any change.".into()
         }
         "PROGRAM_ERROR" if message.contains("(global 'os')") || message.contains("tools.sleep ") => {
-            "No os library. To pause between polls use if tools.sleep then tools.sleep(1500) end. Use 1-5000 ms per pause, up to 15000 ms per program. Return the pending ID before the budget runs out. Check existing work before submitting another change.".into()
+            format!("No os library. {} Return the pending ID and resume checking it before submitting another change.", crate::engine::LUA_SLEEP_HINT)
         }
         "PROGRAM_ERROR" if message.contains("nil value") && message.contains("read_note") => {
             "If read_note is in tools.search, use tools.call('read_note', {note_ref=ref}). For the next page pass only note_ref and cursor.".into()
@@ -116,7 +116,7 @@ pub(in crate::engine) fn model_result(error: &Value) -> Value {
                 .iter()
                 .any(|kind| message.contains(*kind)) =>
         {
-            "Check the tool result for error and inspect its fields. Use type(v)=='string' before string operations or type(v)=='table' before indexing. JSON null can be truthy.".into()
+            "Return tables directly, e.g. return tools.describe('name') or return {items=rows}. Avoid concatenating optional fields. Check for errors and use type(v)=='string' before string operations or type(v)=='table' before indexing. JSON null can be truthy.".into()
         }
         "PROGRAM_ERROR" => "Lua execution failed. Check the program and tool arguments.".into(),
         "BINDING_CHANGED" => "Refresh tools and verify the current name and parameters.".into(),
@@ -133,6 +133,10 @@ mod tests {
     fn lua_recovery_hints_describe_the_sandbox_without_exposing_values() {
         for (message, hint) in [
             ("attempt to index a nil value", "type(v)"),
+            (
+                "attempt to concatenate a nil value",
+                "return tools.describe('name')",
+            ),
             ("attempt to index a userdata value", "type(v)"),
             ("string expected, got nil", "type(v)"),
             (
@@ -157,7 +161,7 @@ mod tests {
                 "attempt to index a nil value (global 'os')",
                 "tools.sleep(1500)",
             ),
-            ("tools.sleep expects a number", "1-5000 ms"),
+            ("tools.sleep expects a number", "remaining budget"),
             ("tools.sleep budget exhausted", "15000 ms"),
             ("request failed: \"TOOL_NOT_IN_DIRECTORY\"", "tools.search"),
         ] {
