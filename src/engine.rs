@@ -519,7 +519,7 @@ fn projected_schemas(catalog: &[Value], goal: bool, visible: &Value) -> Vec<Valu
             "Run sandboxed Lua. print is unavailable. Use return for values or tables. ",
             "No os, io, require, pcall or JSON library. Use key=value and t['end'] or t['local'] for reserved words. ",
             "Inspect tools.search('keyword') or tools.describe('name'). Follow each input_schema. ",
-            "Copy target when required. For a required arguments wrapper use tools.call('name', {arguments={key='value'}}), otherwise tools.call('name', {key='value'}). ",
+            "Check each action separately, even within one app. Copy target when required. Use tools.call('name', {key='value'}) unless this action requires a wrapper, then use tools.call('name', {arguments={key='value'}}). ",
             "For 1-16 independent reads use tools.parallel({{id='read_file',args={path='a'}},{id='read_file',args={path='b'}}}). ",
             "Each id must be the exact tool name from tools.search. No name field. Results follow input order. ",
             "Check each for errors. Guard optional fields with type(v)=='string' or type(v)=='table'. ",

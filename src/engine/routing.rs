@@ -57,6 +57,16 @@ fn wrapped(schema: &Value) -> bool {
     conflicts(schema, true)
 }
 
+// Only a closed, explicitly named field set can rule out a business argument
+// called "arguments". The caller has already excluded wrapped schemas.
+fn closed_fields(schema: &Value) -> Option<&serde_json::Map<String, Value>> {
+    let fields = schema["properties"].as_object()?;
+    (schema["type"] == "object"
+        && schema["additionalProperties"] == false
+        && !fields.contains_key("arguments"))
+    .then_some(fields)
+}
+
 impl<'a> Group<'a> {
     pub fn first(&self) -> &'a Value {
         self.members[0]
@@ -85,6 +95,10 @@ impl<'a> Group<'a> {
             format!(
                 "The arguments wrapper is required. Put all app fields inside arguments, even when empty. Only the routing target goes outside. {text}"
             )
+        } else if self.first()["target"].is_string()
+            && closed_fields(&self.first()["input_schema"]).is_some()
+        {
+            format!("Pass fields directly without an arguments wrapper. {text}")
         } else {
             text.to_owned()
         }
@@ -176,10 +190,22 @@ pub(super) fn resolve<'a>(
         .as_object_mut()
         .context("expected an argument object")?;
     values.remove("target");
-    if wrapped(&chosen["input_schema"]) {
+    let schema = &chosen["input_schema"];
+    if wrapped(schema) {
         if values.len() != 1 || !values.get("arguments").is_some_and(Value::is_object) {
             bail!("INVALID_ARGUMENT: place the original tool parameters inside arguments")
         }
+        *args = values.remove("arguments").unwrap();
+    } else if values.len() == 1
+        && let Some(inner @ Value::Object(data)) = values.get("arguments")
+        && let Some(fields) = closed_fields(schema)
+        && !data.is_empty()
+        && data.keys().all(|k| k != "target" && fields.contains_key(k))
+        && jsonschema::validator_for(schema).is_ok_and(|v| v.is_valid(inner))
+    {
+        // A neighbouring action may require a wrapper. Remove one redundant
+        // layer only after choosing the destination, before recording the call.
+        // Normal authorization, validation and approvals use this exact input.
         *args = values.remove("arguments").unwrap();
     }
     s(chosen, "id")
@@ -241,6 +267,51 @@ mod tests {
         let mut survivor = read("b");
         survivor["target_required"] = true.into();
         assert!(resolve(&[survivor], "read_file", &mut args, |_| true).is_err());
+    }
+
+    #[test]
+    fn normalize_only_unambiguous_fields_after_resolving_the_route() {
+        let dir = [read("a"), read("b")];
+        let op = &groups(&dir)[0];
+        assert!(op.description().starts_with("Pass fields directly"));
+        let flat = json!({"path":"x"});
+        let mut args = json!({"target":"b/loom","arguments":flat});
+        assert_eq!(
+            resolve(&dir, "read_file", &mut args, |_| true).unwrap(),
+            "office.b.read"
+        );
+        assert_eq!(args, flat);
+        let mut missing = json!({"arguments":{"path":"x","target":"a/loom"}});
+        assert!(resolve(&dir, "read_file", &mut missing, |_| true).is_err());
+        for original in [
+            missing,
+            json!({"arguments":flat,"path":"y"}),
+            json!({"arguments":{"path":1}}),
+            json!({"arguments":{"path":"x","extra":true}}),
+            json!({"arguments":{"arguments":flat}}),
+        ] {
+            let mut invalid = original.clone();
+            resolve(&dir[..1], "read_file", &mut invalid, |_| true).unwrap();
+            assert_eq!(invalid, original);
+            assert!(!jsonschema::is_valid(&dir[0]["input_schema"], &invalid));
+        }
+    }
+
+    #[test]
+    fn leave_business_arguments_and_open_schemas_unchanged() {
+        let original = json!({"arguments":{"path":"x"}});
+        for schema in [
+            json!({"type":"object","properties":{"path":{},"arguments":{}},"additionalProperties":false}),
+            json!({"type":"object","properties":{"path":{}}}),
+            json!({"type":"object","properties":{"path":{}},"additionalProperties":true}),
+            json!({}),
+        ] {
+            let mut tool = read("a");
+            tool["input_schema"] = schema;
+            let mut args = original.clone();
+            resolve(&[tool], "read_file", &mut args, |_| true).unwrap();
+            assert_eq!(args, original);
+        }
     }
 
     #[test]
