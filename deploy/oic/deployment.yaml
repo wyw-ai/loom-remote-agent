@@ -2,7 +2,7 @@ version: 2
 project: oic
 units:
   host:
-    compose: {file: compose.yaml, service: oic}
+    compose: {file: compose.workspace.yaml, service: oic}
     bindings: {server: oi}
 dependencies:
   oi: {kind: deployment, capabilities: [ois], share: loom.oi/server}

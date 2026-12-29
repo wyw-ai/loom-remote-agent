@@ -59,6 +59,7 @@ class BuildReleaseTests(unittest.TestCase):
                 "deploy/Dockerfile.bin",
                 "deploy/Dockerfile.bin.dockerignore",
                 "scripts/deploy.py",
+                "scripts/standard_oi.py",
                 "deploy/README.md",
             ):
                 self.assertTrue((destination / name).is_file(), name)
@@ -73,6 +74,7 @@ class BuildReleaseTests(unittest.TestCase):
             self.assertFalse((destination / "compose.yaml").exists())
             self.assertFalse((destination / "deploy/Dockerfile.bin").exists())
             self.assertTrue((destination / "scripts/deploy.py").is_file())
+            self.assertTrue((destination / "scripts/standard_oi.py").is_file())
 
 
 if __name__ == "__main__":

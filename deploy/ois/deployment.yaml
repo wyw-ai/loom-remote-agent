@@ -2,7 +2,7 @@ version: 2
 project: ois
 units:
   server:
-    compose: {file: compose.yaml, service: ois}
+    compose: {file: compose.workspace.yaml, service: ois}
     bindings: {storage: db, events: bus}
 dependencies:
   db: {kind: resource, capabilities: [postgres], share: loom.events/store, allocate: true}

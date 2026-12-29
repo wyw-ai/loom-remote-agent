@@ -2,7 +2,7 @@ version: 2
 project: ra
 units:
   web:
-    compose: {file: compose.yaml, service: ra}
+    compose: {file: compose.workspace.yaml, service: ra}
     bindings: {storage: db, events: bus, tools: oi, host: client}
 dependencies:
   db: {kind: resource, capabilities: [postgres], share: loom.events/store, allocate: true}

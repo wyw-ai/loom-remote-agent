@@ -35,7 +35,7 @@ class ManagedPeer(OiPeer):
         if self.path == "/.well-known/loom-oi":
             self.reply({"product": "loom-oi", "protocol": "loom-oi-connect.v1",
                         "instance_id": "local-test"})
-        elif self.path == "/api/v1/consumer/instances" and self.authorized():
+        elif self.path.split("?")[0] == "/api/v1/consumer/instances" and self.authorized():
             self.reply({"instance_id": "local-test", "instances": self.server.catalog})
         else:
             self.reply({}, 403)
@@ -52,6 +52,53 @@ class ManagedPeer(OiPeer):
 
 
 class ManagedWorkspaces(unittest.TestCase):
+    def test_standard_shared_workspace_requires_a_request(self):
+        from test_standard_oi import row, standard_oi, workspace
+
+        peer = ThreadingHTTPServer(("127.0.0.1", 0), ManagedPeer)
+        self.addCleanup(peer.server_close)
+        self.addCleanup(peer.shutdown)
+        peer.calls, peer.models, peer.model_gate = [], [], None
+        peer.search_only = True
+        wid = "ws_" + "1" * 32
+        peer.catalog = [row("code-mode", "inst-c", "execute"),
+                        row("loom-devops", "inst-d", "inspect", "apply"),
+                        workspace(wid), workspace("ws_" + "2" * 32)]
+        threading.Thread(target=peer.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{peer.server_port}"
+        env = standard_oi.environment(
+            origin=base, instance_id="local-test", realm="qa", owner="qa", workspace_id=wid,
+            executor_ref="inst-c", devops_ref="inst-d", consumer_token="fixture-workspace-grant",
+            link_key="local-link", redis_url="redis://127.0.0.1:1", actions=["inspect", "apply"])
+        # The fixture has no external processes. Use RA's HTTP catalog and local model.
+        del env["LOOM_OI_PEERS"]
+        env["LOOM_MODEL_ROUTES"] = json.dumps({"test": {"base_url": base, "model": "test"}})
+        expected, = json.loads(env["LOOM_AGENT_DEFAULTS_JSON"])["qa"]["discover"]
+        with Instance(env) as app:
+            deadline = time.monotonic() + 15
+            while True:
+                try:
+                    agent = app.api("POST", "agents", {"id": "blank", "name": "New"})
+                    break
+                except HTTPError as error:
+                    if error.code != 409 or time.monotonic() > deadline:
+                        raise
+                    error.close()
+                    time.sleep(.15)
+            self.assertEqual(agent["allowed_selection"], agent["default_selection"])
+            initial, = agent["default_selection"]
+            self.assertEqual(set(initial["actions"]), {"inspect", "apply"})
+            sid = app.api("POST", "sessions", {"agent_id": "blank"})["id"]
+            rid = app.send(sid, 'use ["discover_capabilities",{}]')["run_id"]
+            self.assertEqual(app.wait(rid, timeout=15)["status"], "completed")
+            call, = app.api("GET", f"runs/{rid}/tool-calls")
+            project, = [r for r in call["result"]["items"] if r["kind"] == "workspace"]
+            self.assertEqual(expected["ref"], project["ref"])
+            self.assertEqual({a["id"] for a in project["actions"]}, set(expected["actions"]))
+            self.assertTrue(all(a["status"] == "requestable" for a in project["actions"]))
+            self.assertFalse(peer.calls)
+            self.assertEqual(agent, app.api("GET", "agents/blank"))
+
     def test_bootstrap_hotplug_skills_and_revocation(self):
         peer = ThreadingHTTPServer(("127.0.0.1", 0), ManagedPeer)
         self.addCleanup(peer.server_close)

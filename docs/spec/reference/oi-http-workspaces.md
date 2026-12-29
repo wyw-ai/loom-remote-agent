@@ -1,5 +1,16 @@
 # 接入 OIS、管理工作区与装配会话工具
 
+<a id="standard-oi"></a>
+## 首次装配
+
+标准入口先由 OI 复用或启动 DevOps，再由 DevOps 安装 RA。RA 使用安装时提供的私有 `ra-connection.json`，按 OIS 实例号发现并校验消费者目录中的 Code Mode 和 DevOps。只向已确认的服务提交消费者凭证。身份不一致、目录未就绪、授权不足时报告原因，禁止创建替代 OIS 或切换到其他连接。复用已有连接和数据库时不覆盖模型、会话或现有 Agent。
+
+安装程序通过 [standard_oi.py](../../../scripts/standard_oi.py) 生成原生 OI 连接和按所有者划分的 `LOOM_AGENT_DEFAULTS_JSON`。可选的 `initial_apps` 数组逐项指定 `ois_instance_id`、`instance_ref`、`channel`、`app` 和非空 `actions` 操作名列表。仅创建未显式选择能力的标准 Agent 时，将唯一匹配的授权实例和具体操作固定到允许及默认选择。目录尚未同步时重试创建，禁止以其他实例、通配授权或整项授权代替。已有 Agent 不随新配置或新增操作扩权。Code Mode 作为执行通道，无需向 Agent 暴露管理令牌。
+
+标准连接可带 `workspace_id`。安装程序在同一 OIS 消费目录中核验当前主机、通道、管理实例、项目执行实例、绑定修订及已发布成员，用 RA 的项目引用和具体操作生成该所有者的 `discover` 规则。项目缺失、身份冲突或必要能力未就绪时停止装配，不猜项目。省略该字段时维持原有发现范围。共享项目不加入 `personal_workspace`、默认或允许选择，也不为整个连接开启发现。
+
+验收时只向 `POST /api/agents` 提交 `id` 和 `name`。在跟随默认选择的空白会话中，`discover_capabilities` 应将共享工作区的文件、技能和 Shell 操作标为 `requestable`。批准 `request_access` 仅影响当前 Run。由 Agent 发现 DevOps、预览、应用并核对安装，重启后核对实例、业务数据和已有设备无变化。再验证显式空选择、其他账户、无效实例和操作减少均不会意外获得授权。
+
 ## Agent 操作应用商店
 
 应用商店由 DevOps OIApp 经现有工具发现与目标路由提供。先用当前会话选定的实例查询 `inspect(view="store")`，按 `cursor` 翻页。根据用户用途和环境选择条目，使用完整的源和条目标识。出现同名设备、不同来源或多个可能改变的环境时先明确范围。
@@ -7,6 +18,8 @@
 通过 `options(intent="install")` 取得候选，在同一实例预览并核对步骤。只有套件且用户同意跳过缺项时才提交 `changes.allow_partial=true`。提交后保留操作号，继续查询到终态。遇到 `no_change` 直接说明复用，遇到 `partial` 列出跳过项。终态不明先回查，避免重复安装。详见 DevOps 的 `docs(doc="store")`。
 
 按[搜索结果](#tool-exposure)选择入口。`direct=true` 的操作只在模型顶层调用，Lua 中找不到该操作是预期行为。若当前目标缺少可用入口，报告具体缺项，不切到其他生产连接。验收分别核对模型发现的签名、实际 ToolCall、DevOps 操作终态和设备回读。预览成功或外部代转都不能证明 Agent 已完成安装。
+
+Code Mode 的 Lua 通过 `return` 返回值或表。运行时没有 `print`，工具说明和对应的程序错误都应给出返回方式。若先前的子调用可能已经产生变更，先查回执再决定是否重试。
 
 > **实例目录协议。** 按 [OI 实例发布](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/service.md#instance-publication)发现能力。RA 用[同一选择](#app-selection)生成本轮 Env，去掉 Service。下文按此目标说明装配流程。现有部署仍依赖 Service，差异及存量字段见[上线版核对](#service-baseline)。
 
@@ -21,7 +34,7 @@
 
 **准备一次。** 站点用官方 Workspace 发布项目，目录策略为 `per_subject` 且 `subject_kind=agent`。OIS 只接受授权 Core 签发者，RA 传稳定的账户与 Agent 身份，OIC 在首次文件操作时分配目录。Code Mode 的执行器由对应 OIS 连接授权。部署者另行发布桌面工作区，根目录由设备用户确认。不能用 Host 名推断桌面路径。安装 Workspace Bundle 1.3 时对独立目录显式传入 `--set directory_mode=per_subject --set subject_kind=agent --set apps=filesystem --set read_only=false` 并指定全新的专用根目录。默认共享工作区不能充当独立目录。配对时为该实例批准当前 RA 部署的主体签发权限。站点仅配置了普通 OIS 连接、没有主体授权时，RA 不能凭模板宣称已经建立私有环境。
 
-没有显式选择的标准模板优先使用站点指定的个人工作区，否则仅在已经允许且符合条件的项目唯一时选入。默认选用可用的文件与技能操作，不从目录策略推导 Shell 权限。显式 `allowed_selection`、`default_selection`（包括空数组）优先。指定的项目不可用或有歧义时不选共享目录。现有 Agent 保留配置。个人工作区、可发现设备均通过同一个授权实例目录投影。
+没有显式选择的标准模板优先使用站点指定的个人工作区。若站点已指定 `initial_apps`，仅在显式指定 `personal_workspace` 时追加个人工作区。两者都没有指定时，仅在已经允许且符合条件的项目唯一时选入。默认选用可用的文件与技能操作，不从目录策略推导 Shell 权限。显式 `allowed_selection`、`default_selection`（包括空数组）优先。指定的项目不可用或有歧义时不选共享目录。现有 Agent 保留配置。个人工作区、可发现设备均通过同一个授权实例目录投影。
 
 部署可用 `LOOM_AGENT_DEFAULTS_JSON` 按账户配置。下列占位值换成该账户管理员从 `GET /api/agents/{id}/capabilities?all=true` 看到的完整 ref。编排方不得使用显示名或列表顺序代替 ref。
 
@@ -37,7 +50,7 @@
 
 `discover_connections` 默认为空，非空时必须同时启用 [`require_approval`](#oi-call-review)。只将指定连接上已通过认证、可供该账户使用的普通应用列为 `requestable`。其他连接、设备管理、工作区、Code Mode 及单独凭据的转发目标不因此可见。已明确指定 `discover` 的 ref 只新增其列出的 action。原本允许访问的能力保留原有范围。发现只返回应用、目标与权限元信息，不把工具直接加入 Run。管理员通过 `request_access` 批准后，只有当前 Run 的指定操作可用，每次派发均另行审批。更改连接范围后，旧的临时授权不能继续使用。
 
-**一次推理。** 跟随 Agent 默认选择的 Session 首轮在 `discover_capabilities` 的描述中给出至多 12 个可见设备的名称和系统。只读本地已同步目录，不在用户发言时轮询设备，不把所有操作签名装入模型。基础工具继续由宿主、模板、插件和账户工具上限共同决定。默认不包含管理员、发布和设备安装权限。
+**一次推理。** 跟随 Agent 默认选择的 Session 首轮在 `discover_capabilities` 的描述中给出至多 12 个可见设备的名称和系统。只读本地已同步目录，不在用户发言时轮询设备，不把所有操作签名装入模型。基础工具继续由宿主、模板、插件和账户工具上限共同决定。模板本身不授予管理员、发布和设备安装权限。标准 OI 中 DevOps 可执行的操作取决于安装时提供的实例授权。
 
 | 阶段 | 约束 |
 | --- | --- |

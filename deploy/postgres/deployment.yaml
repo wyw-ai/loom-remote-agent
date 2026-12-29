@@ -2,7 +2,7 @@ version: 2
 project: postgres
 units:
   database:
-    compose: {file: compose.yaml, service: db}
+    compose: {file: compose.workspace.yaml, service: db}
 provides:
   database: {unit: database, capabilities: [postgres]}
 maintenance: {on_failure: rollback}

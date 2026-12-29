@@ -1,5 +1,7 @@
 # Loom Remote Agent 规范
 
+[从空机安装或复用 OI](goals/oi-http-workspaces.md#standard-oi) · [首次装配契约](reference/oi-http-workspaces.md#standard-oi)
+
 [Agent 操作应用商店](goals/oi-http-workspaces.md) · [接口与验收](reference/oi-http-workspaces.md)
 
 [应用部署与共享依赖](reference/application-deployment.md)

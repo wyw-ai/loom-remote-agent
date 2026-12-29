@@ -100,7 +100,7 @@ flowchart TB
 
 ## 部署组合和首次初始化
 
-**组件由各自项目交付，组合由 RA 发行程序编排。** OI 保持[独立部署能力](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/architecture/system.md#deployment)。手动部署可运行平台安装脚本，自动部署使用 `docker compose up -d`。两者使用相同的组件版本、初始化输入与验收规则。Core 随进程加载，无单独服务。安装脚本不进入 RA Server 或应用 Bundle。
+**标准安装由 OI 启动 DevOps，再通过应用商店安装 RA。** 单独克隆本仓，运行 `docker compose up -d`，直接使用与 OI 共享的引导入口和持久卷。已有标准 OI 可直接安装 RA，按[首次装配](../reference/oi-http-workspaces.md#standard-oi)检查和复用原连接。独立发行程序仍可编排工作区组合或复用已有 OIS。Core 随进程加载，无单独服务。安装脚本不进入 RA Server 或应用 Bundle。
 
 | 选择 | 发行程序负责 | 操作者负责 |
 | --- | --- | --- |

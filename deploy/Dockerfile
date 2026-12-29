@@ -17,4 +17,5 @@ FROM python:3.13-slim-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates bash && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /dist/ /opt/loom/
 COPY loom-remote-agent/scripts/deploy.py /opt/deploy.py
+COPY loom-remote-agent/scripts/standard_oi.py /opt/standard_oi.py
 ENTRYPOINT ["python","-u","/opt/deploy.py"]

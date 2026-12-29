@@ -3,3 +3,4 @@
 !scripts/
 scripts/*
 !scripts/deploy.py
+!scripts/standard_oi.py

@@ -13,9 +13,20 @@ const FIXED_SCOPE: &str = "This Session has a fixed selection. Only active actio
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Policy {
     personal_workspace: Option<String>,
+    initial_apps: Vec<InitialApp>,
     discover: Vec<Value>,
     discover_connections: BTreeSet<String>,
     require_approval: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InitialApp {
+    ois_instance_id: String,
+    instance_ref: String,
+    app: String,
+    channel: String,
+    actions: Vec<String>,
 }
 
 pub(super) fn policies() -> R<BTreeMap<String, Policy>> {
@@ -38,6 +49,23 @@ fn parse_policies(raw: &str) -> R<BTreeMap<String, Policy>> {
             return Err("invalid: empty Agent defaults key".into());
         }
         oi_workspace::validate_choices(&json!(policy.discover))?;
+        let mut targets = BTreeSet::new();
+        for app in &policy.initial_apps {
+            id(&app.ois_instance_id)?;
+            id(&app.instance_ref)?;
+            id(&app.app)?;
+            id(&app.channel)?;
+            let mut actions = BTreeSet::new();
+            if app.actions.is_empty()
+                || !targets.insert((&app.ois_instance_id, &app.instance_ref))
+                || app
+                    .actions
+                    .iter()
+                    .any(|v| id(v).is_err() || !actions.insert(v))
+            {
+                return Err("invalid: duplicate initial app or missing/invalid actions".into());
+            }
+        }
         for connection in &policy.discover_connections {
             id(connection)?;
             if !policy.require_approval {
@@ -199,20 +227,77 @@ impl Catalog {
                 }))
     }
 
+    fn initial_app(&self, a: &Value, rows: &Value, app: &InitialApp) -> R<Value> {
+        let mut selection = None;
+        for row in array(rows).filter(|r| {
+            r["kind"] == "app"
+                && r["management"] == false
+                && r["ready"] == true
+                && r["instance_ref"] == app.instance_ref
+                && r["channel"] == app.channel
+                && r["app"] == app.app
+        }) {
+            let settings = self.get("settings", string(row, "instance")?)?;
+            if settings["ois_instance_id"] != app.ois_instance_id
+                || settings["workspace_owner"] != a["owner"]
+            {
+                continue;
+            }
+            if selection.is_some() {
+                return Err("conflict: initial OI application has ambiguous connections".into());
+            }
+            // Public operation names resolve to the concrete selection member IDs.
+            // Never turn a missing member into an unrestricted instance selection.
+            let mut ids = Vec::new();
+            for name in &app.actions {
+                let mut hits = array(&row["actions"]).filter(|op| op["name"] == *name);
+                let Some(op) = hits.next() else {
+                    return Err(format!("conflict: initial OI action unavailable: {name}"));
+                };
+                if hits.next().is_some() {
+                    return Err(format!("conflict: ambiguous initial OI action: {name}"));
+                }
+                ids.push(op["id"].clone());
+            }
+            selection = Some(json!({"ref":row["ref"],"actions":ids}));
+        }
+        selection.ok_or_else(|| {
+            format!(
+                "conflict: initial OI application {} not ready, check the connection and retry",
+                app.app
+            )
+        })
+    }
+
     pub(super) fn apply_first_use(&self, a: &mut Value) -> R<()> {
         if !standard(a)
             || a.get("default_selection").is_some()
             || a.get("allowed_selection").is_some()
-            || !self.workspace_enabled()
         {
             return Ok(());
         }
-        let configured = self
-            .first_use
-            .get(string(a, "owner")?)
-            .and_then(|p| p.personal_workspace.as_deref());
-        let rows = self.capability_rows(a, configured.is_some())?;
-        if configured.is_some() {
+        let policy = self.first_use.get(string(a, "owner")?);
+        let configured = policy.and_then(|p| p.personal_workspace.as_deref());
+        let apps = policy
+            .map(|p| p.initial_apps.as_slice())
+            .unwrap_or_default();
+        let workspace = self.workspace_enabled() && (apps.is_empty() || configured.is_some());
+        if !workspace && apps.is_empty() {
+            return Ok(());
+        }
+        let rows = self.capability_rows(a, configured.is_some() || !apps.is_empty())?;
+        let mut initial = apps
+            .iter()
+            .map(|app| self.initial_app(a, &rows, app))
+            .collect::<R<Vec<_>>>()?;
+        if !initial.is_empty() {
+            a["allowed_selection"] = json!(initial);
+            a["default_selection"] = json!(initial);
+        }
+        if !workspace {
+            return Ok(());
+        }
+        if configured.is_some() && initial.is_empty() {
             // A missing or misconfigured personal workspace must not unlock arbitrary
             // shared projects via a site's legacy automatic admission policy.
             a["allowed_selection"] = json!([]);
@@ -247,9 +332,9 @@ impl Catalog {
         if actions.is_empty() {
             return Ok(());
         }
-        let personal = json!([{"ref":row["ref"],"actions":actions}]);
-        a["allowed_selection"] = personal.clone();
-        a["default_selection"] = personal;
+        initial.push(json!({"ref":row["ref"],"actions":actions}));
+        a["allowed_selection"] = json!(initial);
+        a["default_selection"] = json!(initial);
         Ok(())
     }
 
@@ -726,6 +811,24 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_apps_require_unique_pinned_actions() {
+        let mut app = json!({"ois_instance_id":"ois_1","instance_ref":"inst-1","channel":"desk","app":"docs","actions":["read"]});
+        let ok =
+            |apps: Value| parse_policies(&json!({"qa":{"initial_apps":apps}}).to_string()).is_ok();
+        assert!(ok(json!([app])));
+        assert!(!ok(json!([app, app])));
+        for actions in [
+            json!([]),
+            json!(["*"]),
+            json!(["read", "read"]),
+            json!([""]),
+        ] {
+            app["actions"] = actions;
+            assert!(!ok(json!([app])));
+        }
+    }
 
     #[test]
     fn discovery_is_opt_in_per_connection_and_requires_review() {

@@ -2,7 +2,7 @@ version: 2
 project: redis
 units:
   cache:
-    compose: {file: compose.yaml, service: redis}
+    compose: {file: compose.workspace.yaml, service: redis}
 provides:
   events: {unit: cache, capabilities: [redis]}
 maintenance: {on_failure: rollback}

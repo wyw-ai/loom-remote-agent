@@ -84,7 +84,7 @@ fn oi_fixture() -> (tempfile::TempDir, Catalog) {
         .save(
             "settings",
             "office",
-            json!({"transport":"oi-http"}),
+            json!({"transport":"oi-http","ois_instance_id":"ois_1","workspace_owner":"qa"}),
             None,
             None,
         )
@@ -102,6 +102,49 @@ fn oi_fixture() -> (tempfile::TempDir, Catalog) {
         c.save("toolset",&set,json!({"source":"oi","id":set,"instance":"office","ready":true,"members":members,"settings_revision":settings["revision"]}),None,None).unwrap();
     }
     (home, c)
+}
+
+#[test]
+fn initial_apps_pin_one_account_and_leave_explicit_and_existing_agents_alone() {
+    let (_home, mut c) = oi_fixture();
+    let old = c.create_agent("qa", false, json!({"id":"old"})).unwrap();
+    let configure = |c: &mut Catalog, owner: &str, ois: &str, app: &str, action: &str| {
+        c.first_use = Arc::new(serde_json::from_value(json!({owner:{
+            "initial_apps":[{"ois_instance_id":ois,"instance_ref":app,"app":app,"channel":"desk","actions":[action]}]
+        }})).unwrap());
+    };
+    configure(&mut c, "qa", "ois_1", "docs", "read");
+    let fresh = c
+        .create_agent("qa", false, json!({"id":"fresh","name":"New"}))
+        .unwrap();
+    assert_eq!(fresh["default_selection"], fresh["allowed_selection"]);
+    assert_eq!(array(&fresh["allowed_selection"]).count(), 1);
+    assert_eq!(fresh["allowed_selection"][0]["actions"], json!(["read"]));
+    let rows = c.capabilities_for("qa", false, "fresh", false).unwrap();
+    assert_eq!(rows[0]["app"], "docs");
+    assert_eq!(array(&rows[0]["actions"]).count(), 1);
+    assert_eq!(c.get_agent("qa", false, "old").unwrap(), old);
+    let explicit = c
+        .create_agent("qa", true, json!({"id":"empty","allowed_selection":[]}))
+        .unwrap();
+    assert_eq!(explicit["allowed_selection"], json!([]));
+    let other = c
+        .create_agent("bob", false, json!({"id":"different"}))
+        .unwrap();
+    assert!(!other["default_selection"].is_array());
+    for (owner, ois, app, action) in [
+        ("qa", "ois_2", "docs", "read"),
+        ("qa", "ois_1", "docs", "removed"),
+        ("qa", "ois_1", "manage", "read"),
+        ("bob", "ois_1", "docs", "read"),
+    ] {
+        configure(&mut c, owner, ois, app, action);
+        let error = c
+            .create_agent(owner, false, json!({"id":"unbound"}))
+            .unwrap_err();
+        assert!(error.starts_with("conflict: initial OI"), "{error}");
+        assert!(c.get_agent(owner, false, "unbound").is_err());
+    }
 }
 
 #[test]
