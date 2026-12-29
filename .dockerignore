@@ -1,0 +1,14 @@
+**
+!deploy/seed/
+!Cargo.lock
+!Cargo.toml
+!src
+!vendor
+!docs/spec/reference
+!scripts/standard_oi.py
+**/target
+**/.git
+**/.env
+**/__pycache__
+**/*.token
+**/node_modules
