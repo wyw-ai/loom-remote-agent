@@ -100,9 +100,8 @@ fn publish(
             .filter(|t| !crate::catalog::Catalog::direct_only(t) && !discovery::native_app(t)),
     ) {
         let name = &group.name;
-        let t = group.first();
         tools.push(
-            json!({"name":name,"description":t["description"],"input_schema":group.parameters()}),
+            json!({"name":name,"description":group.description(),"input_schema":group.parameters()}),
         );
         let mut choices = json!({});
         let mut forward = vec![];
@@ -436,6 +435,49 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("exact note_ref"));
         assert!(!err.to_string().contains(&bad));
+    }
+
+    #[test]
+    fn wrapped_members_advertise_the_same_shape_for_search_delegation_and_direct_use() {
+        let mut tool = json!({
+            "id":"desk.private.render","source":"oi","model_name":"render_page",
+            "target":"desk/editor","description":"Render a page.","direct":false,
+            "input_schema":{"type":"object","properties":{"target":{"type":"string"},"page":{"type":"integer"}}}
+        });
+        let dir = std::slice::from_ref(&tool);
+        let (descriptors, _) = publish(dir, &Default::default());
+        let desc = &descriptors[0];
+        let page = discovery::search_page(
+            dir,
+            dir,
+            &json!({"query":"render_page"}),
+            usize::MAX,
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!(desc["description"], page["items"][0]["description"]);
+        assert_eq!(desc["input_schema"], page["items"][0]["parameters"]);
+        assert!(
+            desc["description"]
+                .as_str()
+                .unwrap()
+                .starts_with("The arguments wrapper is required")
+        );
+        assert_eq!(desc["input_schema"]["required"], json!(["arguments"]));
+        assert!(!desc.to_string().contains("private"));
+        let mut flat = json!({"page":2});
+        let error = routing::resolve(dir, "render_page", &mut flat, |_| true).unwrap_err();
+        assert!(error.to_string().starts_with("INVALID_ARGUMENT:"));
+        let mut args = json!({"arguments":{"page":2,"target":"sheet"}});
+        assert_eq!(
+            routing::resolve(dir, "render_page", &mut args, |_| true).unwrap(),
+            "desk.private.render"
+        );
+        assert_eq!(args, json!({"page":2,"target":"sheet"}));
+        tool["direct"] = true.into();
+        let functions = crate::engine::schemas(&[tool], false);
+        assert_eq!(functions[0]["function"]["description"], desc["description"]);
+        assert_eq!(functions[0]["function"]["parameters"], desc["input_schema"]);
     }
 
     #[test]

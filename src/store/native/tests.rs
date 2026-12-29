@@ -419,6 +419,43 @@ async fn signed_executor_can_delegate_only_the_advertised_nonlocal_names() {
     assert_eq!(pending.len(), 2);
     assert_eq!(pending[0]["payload"]["action"], "west.project.read");
     assert_eq!(pending[1]["payload"]["action"], "project_read");
+    for (frame, reason, code) in [
+        (
+            &pending[0],
+            "INVALID_ARGUMENT: use arguments",
+            "INVALID_ARGUMENT",
+        ),
+        (
+            &pending[1],
+            "forbidden: member was revoked",
+            "DELEGATE_DENIED",
+        ),
+    ] {
+        store
+            .finish_child(&work, frame, Err(reason.to_string()))
+            .unwrap();
+        store
+            .read(|c| {
+                let (_, Some(reply)) = store
+                    .journal
+                    .lookup(
+                        c,
+                        &ep.realm,
+                        &ep.endpoint,
+                        &ep.peer,
+                        "delegate",
+                        frame.field("request_id"),
+                    )
+                    .unwrap()
+                    .unwrap()
+                else {
+                    panic!("expected delegate receipt")
+                };
+                assert_eq!(reply["payload"]["error"]["code"], code);
+                Ok(())
+            })
+            .unwrap();
+    }
 }
 
 #[tokio::test]

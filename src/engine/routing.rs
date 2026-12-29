@@ -74,7 +74,20 @@ impl<'a> Group<'a> {
     }
 
     pub fn wrapped(&self) -> bool {
-        wrapped(&self.first()["input_schema"])
+        self.first()["target"].is_string() && wrapped(&self.first()["input_schema"])
+    }
+
+    /// The app's own examples describe its input before RA adds a destination.
+    /// Put the call shape ahead of lengthy operation docs on every surface.
+    pub fn description(&self) -> String {
+        let text = self.first()["description"].as_str().unwrap_or_default();
+        if self.wrapped() {
+            format!(
+                "The arguments wrapper is required. Put all app fields inside arguments, even when empty. Only the routing target goes outside. {text}"
+            )
+        } else {
+            text.to_owned()
+        }
     }
 
     pub fn parameters(&self) -> Value {

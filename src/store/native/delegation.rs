@@ -1,29 +1,35 @@
 use super::*;
 
+const DENIED: &str = "invalid or expired delegation";
+const INVALID_TARGET: &str = "INVALID_TARGET: choose a listed routing target";
+
 // Match the executor's frozen offer, not the broader Run directory. A callback
 // must never replay a destination already delegated to the OIS fast path.
-fn callback_allowed(original: &Value, request: &Value) -> bool {
+fn callback_rejection(original: &Value, request: &Value) -> Option<&'static str> {
     let Some(name) = request["action"].as_str() else {
-        return false;
+        return Some(DENIED);
     };
     let Some(desc) = original["tools"]
         .as_array()
         .and_then(|ts| ts.iter().find(|t| t["name"] == name))
     else {
-        return false;
+        return Some(DENIED);
     };
     let selection = &request["arguments"]["target"];
-    if let Some(binding) = original["local_bindings"].get(name) {
-        return binding["forward"]
-            .as_array()
-            .is_some_and(|choices| choices.contains(selection));
-    }
     if request["arguments"].get("target").is_some()
         && let Some(choices) = desc["input_schema"]["properties"]["target"]["enum"].as_array()
+        && !choices.contains(selection)
     {
-        return choices.contains(selection);
+        return Some(INVALID_TARGET);
     }
-    true
+    if let Some(binding) = original["local_bindings"].get(name)
+        && !binding["forward"]
+            .as_array()
+            .is_some_and(|choices| choices.contains(selection))
+    {
+        return Some(DENIED);
+    }
+    None
 }
 
 impl Store {
@@ -130,18 +136,42 @@ impl Store {
         let p = &e["payload"];
         let parent = p["parent_request_id"].as_str().unwrap_or("");
         let child = p["child_id"].as_str().unwrap_or("");
-        let valid = if let Some((original, reply)) = ep.existing(c, j, parent).map_err(map_err)? {
-            !e.expired()&&!original.expired()&&e["schema_version"]==1&&e["routing_key"].is_null()
-            && callback_allowed(&original["payload"], p)
-            && !child.is_empty()&&p["action"].is_string()&&p["arguments"].is_object()
-            && !reply.is_some_and(|r|r.final_status()) && serde_json::from_value::<Publication>(ep.executor.clone()).is_ok_and(|b|b.matches(&original["payload"]))
-            && c.query_row("SELECT EXISTS(SELECT 1 FROM objects WHERE id=? AND kind='tool_call' AND json_extract(doc,'$.tool_id')='code_exec' AND json_extract(doc,'$.status') NOT IN ('completed','failed','cancelled'))",[parent],|r|r.get::<_,bool>(0))?
-            && c.query_row("SELECT count(*) FROM oi_delegates WHERE parent_id=?",[parent],|r|r.get::<_,i64>(0))?<64
-        } else {
-            false
+        let Some((original, reply)) = ep.existing(c, j, parent).map_err(map_err)? else {
+            return self.finish_child_in(c, e, Err(DENIED.into()));
         };
-        if !valid||c.execute("INSERT INTO oi_delegates(parent_id,child_id,body) VALUES(?,?,?) ON CONFLICT DO NOTHING",params![parent,child,e.to_string()])?==0{
-            self.finish_child_in(c,e,Err("invalid or expired delegation".into()))?;
+        let valid = !e.expired()
+            && !original.expired()
+            && e["schema_version"] == 1
+            && e["routing_key"].is_null()
+            && !child.is_empty()
+            && p["action"].is_string()
+            && p["arguments"].is_object()
+            && !reply.is_some_and(|r| r.final_status())
+            && serde_json::from_value::<Publication>(ep.executor.clone())
+                .is_ok_and(|b| b.matches(&original["payload"]))
+            && c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM objects WHERE id=? AND kind='tool_call'
+                 AND json_extract(doc,'$.tool_id')='code_exec'
+                 AND json_extract(doc,'$.status') NOT IN ('completed','failed','cancelled'))",
+                [parent],
+                |r| r.get::<_, bool>(0),
+            )?
+            && c.query_row(
+                "SELECT count(*) FROM oi_delegates WHERE parent_id=?",
+                [parent],
+                |r| r.get::<_, i64>(0),
+            )? < 64;
+        if !valid {
+            return self.finish_child_in(c, e, Err(DENIED.into()));
+        }
+        if let Some(reason) = callback_rejection(&original["payload"], p) {
+            return self.finish_child_in(c, e, Err(reason.into()));
+        }
+        if c.execute(
+            "INSERT INTO oi_delegates(parent_id,child_id,body) VALUES(?,?,?) ON CONFLICT DO NOTHING",
+            params![parent, child, e.to_string()],
+        )? == 0 {
+            self.finish_child_in(c, e, Err(DENIED.into()))?;
         }
         Ok(())
     }
@@ -167,6 +197,7 @@ impl Store {
                 let code = match reason.split_once(':').map(|(code, _)| code) {
                     Some("TARGET_REQUIRED") => "TARGET_REQUIRED",
                     Some("INVALID_TARGET") => "INVALID_TARGET",
+                    Some("INVALID_ARGUMENT") => "INVALID_ARGUMENT",
                     _ => "DELEGATE_DENIED",
                 };
                 ("rejected", loom_oic_sdk::reject(id, code, &reason))
@@ -384,10 +415,12 @@ fn https_result_requires_a_local_executor_and_matching_source() {
 fn delegated_callback_respects_target_snapshot() {
     let mut offer = json!({"tools":[{"name":"read_file","input_schema":{"properties":{"target":{"enum":["a","b"]}}}}]});
     let call = |target: &str| json!({"action":"read_file","arguments":{"target":target}});
-    assert!(!callback_allowed(&offer, &call("c")));
-    assert!(callback_allowed(&offer, &call("a")));
+    assert_eq!(callback_rejection(&offer, &call("c")), Some(INVALID_TARGET));
+    assert_eq!(callback_rejection(&offer, &call("a")), None);
     offer["local_bindings"] = json!({"read_file":{"choices":{"a":{}},"forward":["b"]}});
-    assert!(!callback_allowed(&offer, &call("a")));
-    assert!(callback_allowed(&offer, &call("b")));
-    assert!(!callback_allowed(&offer, &call("c")));
+    assert_eq!(callback_rejection(&offer, &call("a")), Some(DENIED));
+    assert_eq!(callback_rejection(&offer, &call("b")), None);
+    assert_eq!(callback_rejection(&offer, &call("c")), Some(INVALID_TARGET));
+    let unknown = json!({"action":"secret","arguments":{"target":"c"}});
+    assert_eq!(callback_rejection(&offer, &unknown), Some(DENIED));
 }

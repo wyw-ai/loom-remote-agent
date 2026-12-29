@@ -481,13 +481,7 @@ fn schemas(catalog: &[Value], goal: bool) -> Vec<Value> {
 fn scoped_schemas(directory: &[Value]) -> Vec<Value> {
     routing::groups(directory)
         .into_iter()
-        .map(|group| {
-            function(
-                &group.name,
-                group.first()["description"].as_str().unwrap_or(""),
-                group.parameters(),
-            )
-        })
+        .map(|group| function(&group.name, &group.description(), group.parameters()))
         .collect()
 }
 
@@ -504,7 +498,7 @@ fn projected_schemas(catalog: &[Value], goal: bool, visible: &Value) -> Vec<Valu
         if tool["direct"] == true || discovery::native_app(tool) {
             tools.push(function(
                 &group.name,
-                tool["description"].as_str().unwrap_or(""),
+                &group.description(),
                 group.parameters(),
             ));
         } else if tool["source"] != "oi" {
@@ -521,7 +515,17 @@ fn projected_schemas(catalog: &[Value], goal: bool, visible: &Value) -> Vec<Valu
         tools.push(discovery::refresh_schema());
     }
     if !catalog.is_empty() {
-        let mut description = "Run Lua. print is unavailable. Use return to send values or tables. Inspect delegated tools with tools.search('keyword') or tools.describe('name'). Use the exact name and copy target from its schema when required. return tools.call('name', {key='value'}). For 1-16 independent calls use tools.parallel({{id='read_file',args={path='a'}},{id='read_file',args={path='b'}}}). Each id must be the exact tool name from tools.search, repeated for repeated calls. No label or name field. Results follow input order. Check each for errors. Guard optional fields with type(v)=='string' or type(v)=='table' before use. No pcall or JSON library.".to_owned();
+        let mut description = concat!(
+            "Run sandboxed Lua. print is unavailable. Use return for values or tables. ",
+            "No os, io, require, pcall or JSON library. Use key=value and t['end'] or t['local'] for reserved words. ",
+            "Inspect tools.search('keyword') or tools.describe('name'). Follow each input_schema. ",
+            "Copy target when required. For a required arguments wrapper use tools.call('name', {arguments={key='value'}}), otherwise tools.call('name', {key='value'}). ",
+            "For 1-16 independent reads use tools.parallel({{id='read_file',args={path='a'}},{id='read_file',args={path='b'}}}). ",
+            "Each id must be the exact tool name from tools.search. No name field. Results follow input order. ",
+            "Check each for errors. Guard optional fields with type(v)=='string' or type(v)=='table'. ",
+            "For queued work, keep the operation ID and check its status before submitting another change. ",
+            "Between polls use if tools.sleep then tools.sleep(1500) end (1-5000 ms per pause, 15000 ms total). Avoid spin loops and parallel submissions to a shared resource."
+        ).to_owned();
         if catalog.iter().any(|t| t["source"] == "oi") {
             description.push_str(" Use top-level functions for direct=true results, never tools.call. Return only needed fields of r.structuredContent. For large text pass r.note_ref unchanged to tools.call('read_note', ...) with grep if authorized. Page by cursor or use utf8.offset for text slices. string.sub takes byte indices. No tools.read_note or tools.search_notes method.");
         }
@@ -570,6 +574,8 @@ fn lua_guidance_matches_the_advertised_call_boundary() {
         assert!(desc.contains("read_note") && desc.contains("tools.describe"));
         assert!(desc.contains("tools.search") && desc.contains("type(v)"));
         assert!(desc.contains("id must be the exact tool name"));
+        assert!(desc.contains("arguments={key=") && desc.contains("t['end']"));
+        assert!(desc.contains("No os") && desc.contains("if tools.sleep then"));
         assert_eq!(desc.matches("id='read_file'").count(), 2);
         assert_eq!(desc.contains("search_tools"), discovery);
     }

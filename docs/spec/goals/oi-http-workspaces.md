@@ -96,6 +96,12 @@
 
 同一操作沿用一个工具名，多个可用目标用 `target` 区分。文件、终端和 Skills 的 11 个标准工具在齐备且获准时默认可直接调用，也可经 Code Mode 调用。可选仅用 Code Mode。工作区扩展成员和独立 App 操作默认按需搜索，Skill 正文按需读取。用户能从预览和调用记录核对每个工具对应的实例与适用项目。Agent 可调用内置 `refresh_context({"scopes":["tools"]})`，在同一 Run 的下一次 ModelCall 发现已获准、已选用的新工具。[刷新规则](../reference/oi-http-workspaces.md#refresh-tools) · [选择与生效时机](../reference/oi-http-workspaces.md#app-selection) · [工具命名与调用](../reference/oi-http-workspaces.md#tool-exposure)
 
+### 应用调用和异步任务
+
+Agent 查看任意应用的操作时，能直接从说明和签名判断业务参数是否要装入 `arguments`。通过顶层函数、工具搜索和 Lua 查看同一操作时，参数层级一致。用含业务 `target` 的任意应用验证，传错层级时应能按 `INVALID_ARGUMENT` 改正。撤权后应停止重试，不能依据参数错误误判缺少授权。
+
+任务已受理时应使用原操作号检查结果。互相争用的操作依次提交，忙碌时保留原任务。短时等待遵守执行器的时间和取消限制。调用记录保留真实失败和恢复过程，不能通过丢弃失败回执减少统计次数。
+
 ### 同一会话混用多条 OIS 连接
 
 让 Agent 读取两台 Host 上同名、内容不同的文件，并列出第一台的目录。两台都以普通 App 提供读取，第一台还提供列目录，与 Code Mode 共用同一 OIS 原生连接。第二台只与 RA 配对。Agent 无需了解连接配置，也无需为第一台额外开启结果共享。

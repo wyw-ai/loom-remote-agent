@@ -57,17 +57,29 @@ pub(in crate::engine) fn model_result(error: &Value) -> Value {
     };
     let message = error["message"].as_str().unwrap_or_default();
     let code = if code == "PROGRAM_ERROR" {
-        ["TOOL_NOT_IN_DIRECTORY", "TARGET_REQUIRED", "INVALID_TARGET"]
-            .into_iter()
-            .find(|c| message.starts_with(&format!("request failed: \"{c}\"")))
-            .unwrap_or(code)
+        [
+            "TOOL_NOT_IN_DIRECTORY",
+            "TARGET_REQUIRED",
+            "INVALID_TARGET",
+            "INVALID_ARGUMENT",
+            "DELEGATE_DENIED",
+            "BUSY",
+        ]
+        .into_iter()
+        .find(|c| message.starts_with(&format!("request failed: \"{c}\"")))
+        .unwrap_or(code)
     } else {
         code
     };
     let hint = match code {
-        "INVALID_TARGET"|"TARGET_REQUIRED"=>"Choose an exact target from the tool schema. Ask if the destination is unclear.".into(),
+        "INVALID_TARGET"|"TARGET_REQUIRED"=>"Choose an exact routing target from the tool schema. Ask if the destination is unclear. When arguments is required, the app's own target belongs inside arguments.".into(),
+        "DELEGATE_DENIED" => "Stop retrying this delegation. Check the current authorization and available operations. If the result is optional, continue with the evidence already obtained. Otherwise report what is missing.".into(),
+        "BUSY" => "Another operation is in progress. Check its status first. Serialize requests for the same resource and avoid repeating a submitted change.".into(),
         "TOOL_NOT_IN_DIRECTORY" => {
             "Do not retry this call in Lua. For direct=true, call the exact name as a top-level function on the next request. If unsure, use top-level search_tools when offered. For Lua tools, check the exact name with tools.search or tools.describe before using tools.call or tools.parallel. Check the Session selection if needed.".into()
+        }
+        "INVALID_ARGUMENT" if error["code"] == "PROGRAM_ERROR" => {
+            "Check tools.describe(name).input_schema before calling again. If arguments is required, use {arguments={key='value'}} with all app fields inside, even for {arguments={}}. Only the routing target goes outside.".into()
         }
         "INVALID_ARGUMENT" | "INVALID_ARGUMENTS" => range(message).unwrap_or_else(|| {
             "Check parameter names, types and limits against the tool schema.".into()
@@ -76,7 +88,7 @@ pub(in crate::engine) fn model_result(error: &Value) -> Value {
             "Pass one array of {id=tool_name,args={}} to tools.parallel. Copy the exact name from tools.search into id for every call. Repeated IDs are allowed.".into()
         }
         "PROGRAM_ERROR" if message.starts_with("syntax error:") => {
-            "Use Lua, e.g. local rows = tools.search('keyword') then return rows. Use key=value in tables.".into()
+            "Use Lua, e.g. local rows = tools.search('keyword') return rows. Use key=value in tables. Use t['end'] or {['end']=value} for reserved words.".into()
         }
         "PROGRAM_ERROR" if message.starts_with("request failed: \"FORBIDDEN\"") => {
             "FORBIDDEN. Verify the delegated tool name and permissions before retrying.".into()
@@ -86,6 +98,9 @@ pub(in crate::engine) fn model_result(error: &Value) -> Value {
         }
         "PROGRAM_ERROR" if message.contains("(global 'print')") => {
             "print is unavailable. Use return to send the result, e.g. return {items=rows}. Check earlier tool calls before repeating any change.".into()
+        }
+        "PROGRAM_ERROR" if message.contains("(global 'os')") || message.contains("tools.sleep ") => {
+            "No os library. To pause between polls use if tools.sleep then tools.sleep(1500) end. Use 1-5000 ms per pause, up to 15000 ms per program. Return the pending ID before the budget runs out. Check existing work before submitting another change.".into()
         }
         "PROGRAM_ERROR" if message.contains("nil value") && message.contains("read_note") => {
             "If read_note is in tools.search, use tools.call('read_note', {note_ref=ref}). For the next page pass only note_ref and cursor.".into()
@@ -137,6 +152,13 @@ mod tests {
                 "tools.call('read_note'",
             ),
             ("deserialize error: invalid type: byte array", "utf8.offset"),
+            ("syntax error: private input", "t['end']"),
+            (
+                "attempt to index a nil value (global 'os')",
+                "tools.sleep(1500)",
+            ),
+            ("tools.sleep expects a number", "1-5000 ms"),
+            ("tools.sleep budget exhausted", "15000 ms"),
             ("request failed: \"TOOL_NOT_IN_DIRECTORY\"", "tools.search"),
         ] {
             let value = model_result(&json!({
@@ -145,6 +167,23 @@ mod tests {
             let guidance = value["error"]["message"].as_str().unwrap();
             assert!(guidance.contains(hint));
             assert!(!guidance.contains("private"));
+        }
+    }
+
+    #[test]
+    fn delegate_rejections_keep_the_actionable_code_without_private_details() {
+        for (code, hint) in [
+            ("INVALID_ARGUMENT", "arguments={"),
+            ("INVALID_TARGET", "routing target"),
+            ("TARGET_REQUIRED", "routing target"),
+            ("DELEGATE_DENIED", "Stop retrying"),
+            ("BUSY", "Serialize"),
+        ] {
+            let error = json!({"code":"PROGRAM_ERROR","message":format!("request failed: \"{code}\". private details")});
+            let out = model_result(&error);
+            assert_eq!(out["error"]["code"], code);
+            assert!(out["error"]["message"].as_str().unwrap().contains(hint));
+            assert!(!out.to_string().contains("private"));
         }
     }
 

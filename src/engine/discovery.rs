@@ -699,14 +699,14 @@ pub(super) fn search_page(
         for (family, tool) in ranked {
             let name = &family.name;
             let item = if progressive && native_app(tool) {
-                json!({"name":name,"direct":true,"description":tool["description"],"available":"next_request"})
+                json!({"name":name,"direct":true,"description":family.description(),"available":"next_request"})
             } else if progressive && deferred(tool) {
                 json!({"name":name,"toolset":tool["toolset"],"direct":true,
                     "description":tool["description"],"available":"next_request"})
             } else {
                 let multiple = counts.get(&tool["model_name"]).copied().unwrap_or(0) > 1;
                 let params = family.project_parameters(multiple);
-                let mut item = json!({"name":name,"direct":tool["direct"]==true || native_app(tool),"description":tool["description"],
+                let mut item = json!({"name":name,"direct":tool["direct"]==true || native_app(tool),"description":family.description(),
                     "parameters":params});
                 if tool["source"] != "oi" {
                     item["toolset"] = tool["toolset"].clone();

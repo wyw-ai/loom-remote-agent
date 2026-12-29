@@ -331,6 +331,8 @@ return tools.call("read_file", {target="desk-b/loom", path="README.md"})
 
 RA 解析目标时用 `TARGET_REQUIRED` 提示必填项缺失，用 `INVALID_TARGET` 提示目标无效。`target` 属于 RA 调用层。RA 先按名称与目标解析并核权，再移除外层目标，将业务参数交给原绑定。业务本身有 `target`，或签名对整个参数对象有约束而不能直接增加字段时，按返回的签名把**全部**原参数放入 `arguments`。不得混用两种形状。即使外层目标可省，包装形式中的 `arguments` 仍须提供。
 
+需要包装时，工具说明开头会提示这一层。顶层签名和 `search_tools` 中的 `parameters`、Lua 的 `tools.describe(name).input_schema` 遵循同一规则。Lua 中空业务参数也要传 `{arguments={}}`。缺失包装或混用层级会得到 `INVALID_ARGUMENT`，模型应核对当前工具签名并更正。目标与冻结目录不符会得到 `INVALID_TARGET`。对于 `DELEGATE_DENIED`，停止重复委托，核对当前授权及可用操作。失败不授予任何新的调用范围。
+
 例如，调用 `browser_click` 时，外层 `target` 指定浏览器实例，`arguments.target` 是来自该实例页面快照的控件引用。浏览器只收到 `arguments` 内的对象。
 
 ```json
