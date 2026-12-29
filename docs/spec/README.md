@@ -4,7 +4,7 @@
 
 [应用部署与共享依赖](reference/application-deployment.md)
 
-RA 的主干构建、DevOps 签收与滚动更新见[更新目标](goals/project.md#server-update)和[构建、版本追溯及交付](reference/server-build.md)。
+RA 的主干构建、DevOps 签收与滚动更新见[更新目标](goals/project.md#server-update)和[构建、版本追溯及交付](reference/server-build.md)。Agent 操作文件、服务和 Registry 时，参见[不同交付目标的验收](reference/server-build.md#delivery)。
 
 从[项目目标与职责边界](goals/project.md)开始。Remote Agent 管理 Agent、对话、推理和上下文，保留管理自身状态和上下文的内置工具，外部执行统一经 OI 接入。开发时按[运行架构](architecture/runtime.md)、[双向接入](architecture/oi-integration.md)和各项现行契约核对。
 

@@ -67,7 +67,7 @@ pub(in crate::engine) fn model_result(error: &Value) -> Value {
     let hint = match code {
         "INVALID_TARGET"|"TARGET_REQUIRED"=>"Choose an exact target from the tool schema. Ask if the destination is unclear.".into(),
         "TOOL_NOT_IN_DIRECTORY" => {
-            "Tool unavailable in this directory. In tools.parallel each id must be the exact tool name, even for repeated calls. In Lua use tools.search('keyword') or tools.describe('name'). Call search_tools only at top level if offered. Check the Session selection if needed.".into()
+            "Do not retry this call in Lua. For direct=true, call the exact name as a top-level function on the next request. If unsure, use top-level search_tools when offered. For Lua tools, check the exact name with tools.search or tools.describe before using tools.call or tools.parallel. Check the Session selection if needed.".into()
         }
         "INVALID_ARGUMENT" | "INVALID_ARGUMENTS" => range(message).unwrap_or_else(|| {
             "Check parameter names, types and limits against the tool schema.".into()
@@ -149,6 +149,9 @@ mod tests {
         ] {
             let out = model_result(&error);
             assert_eq!(out["error"]["code"], "TOOL_NOT_IN_DIRECTORY");
+            let message = out["error"]["message"].as_str().unwrap();
+            assert!(message.contains("Do not retry this call in Lua"));
+            assert!(message.contains("direct=true") && message.contains("top-level function"));
             assert!(
                 out["error"]["message"]
                     .as_str()

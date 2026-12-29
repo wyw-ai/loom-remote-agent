@@ -722,9 +722,14 @@ pub(super) fn search_page(
     }
     let total = hits.len();
     let candidates = hits.into_iter().skip(search.offset).take(search.limit);
-    let page = |items: Vec<Value>, next: usize| {
+    let page = |items: Vec<Value>, next: usize, direct: bool| {
         let more = next < total;
         let mut result = json!({"items":items,"has_more":more,"next_offset":more.then_some(next)});
+        if direct {
+            result["direct_call"] = json!(
+                "For direct=true, call the exact name as a top-level function on the next request. Never pass it to code_exec, Lua or tools.call."
+            );
+        }
         if related {
             result["related"] = true.into();
         }
@@ -735,9 +740,11 @@ pub(super) fn search_page(
     let mut items = Vec::new();
     let mut raw = 0;
     let mut wire = 0;
+    let mut has_direct = false;
     for item in candidates {
         let next = search.offset + items.len() + 1;
-        let envelope = page(vec![], next).to_string();
+        let direct = has_direct || item["direct"] == true;
+        let envelope = page(vec![], next, direct).to_string();
         let text = item.to_string();
         let comma = usize::from(!items.is_empty());
         raw += text.len() + comma;
@@ -748,10 +755,11 @@ pub(super) fn search_page(
         {
             break;
         }
+        has_direct = direct;
         items.push(item);
     }
     let next = search.offset + items.len();
-    Ok(page(items, next))
+    Ok(page(items, next, has_direct))
 }
 
 #[cfg(test)]
@@ -1002,6 +1010,26 @@ mod tests {
     }
 
     #[test]
+    fn direct_call_guidance_follows_only_visible_page_and_counts_towards_budget() {
+        let dir = vec![
+            tool("office.docs.alpha", "docs_alpha", false),
+            tool("office.docs.beta", "docs_beta", true),
+        ];
+        let args = json!({"query":"docs"});
+        let full = search(&dir, &dir, &args).unwrap();
+        assert_eq!(full["items"][0]["direct"], false);
+        assert_eq!(full["items"][1]["direct"], true);
+        let hint = full["direct_call"].as_str().unwrap();
+        assert!(hint.contains("top-level function") && hint.contains("next request"));
+        let budget = full.to_string().len() - 1;
+        let first = search_page(&dir, &dir, &args, budget, usize::MAX).unwrap();
+        assert_eq!(first["next_offset"], 1);
+        assert!(first.get("direct_call").is_none());
+        let second = search(&dir, &dir, &json!({"query":"docs","offset":1})).unwrap();
+        assert_eq!(second["direct_call"], hint);
+    }
+
+    #[test]
     fn paging_keeps_called_signatures_without_promoting_unoffered_names() {
         let mut dir: Vec<_> = (0..24)
             .map(|n| {
@@ -1176,6 +1204,12 @@ mod tests {
         assert_eq!(failed, Value::Null);
         let found = search(&directory, &live, &json!({"query":"reports_inspect"})).unwrap();
         assert_eq!(found["items"][0]["available"], "next_request");
+        assert!(
+            found["direct_call"]
+                .as_str()
+                .unwrap()
+                .contains("direct=true")
+        );
         assert!(found["items"][0].get("toolset").is_none());
         let ids = disclose(&directory, &Value::Null, &Value::Null, &found);
         let next = executable_schemas(false, &directory, false, &ids);

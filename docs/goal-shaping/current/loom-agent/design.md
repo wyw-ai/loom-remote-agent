@@ -4,6 +4,8 @@ Loom Remote Agent（RA）管理 Agent、Session、Run、投递和每轮模型输
 
 [项目规范](../../../spec/README.md)区分目标、实现和待联验内容。[首轮归档](../../archive/loom-agent/2026-11-23-initial/overview.md)仅用于追溯早期方案。
 
+Agent 从用户要得到的结果出发，经 OI 查询来源、构建、制品、Release 及其去向。部署到环境、提供文件下载和向 Registry 分发分别验收，不能从构建成功推断已上线或已安装。见[交付与验收](../../../spec/reference/server-build.md#delivery)。
+
 ## 统一接入目标
 
 RA 内嵌 Loom Core 管理通用事件与插件机制，自身保留运行状态、模型与上下文、投递和扩展点的定义。旧 HOME 中的事件、订阅进度、在途工具和既有 Lua 插件需能接续。未接入 OIS 时仍能进行纯文本对话。

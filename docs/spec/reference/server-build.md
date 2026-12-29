@@ -2,6 +2,16 @@
 
 [更新目标](../goals/project.md#server-update) · [CI 工作流](../../../.github/workflows/server-build.yml) · [构建程序](../../../ci/build.py)
 
+<a id="delivery"></a>
+## Agent 查询和交付
+
+RA 同时是可部署的服务和 DevOps 的调用方。能力从 OI 发现，动作、入参和可选值以目标 DevOps 的契约为准。RA 不维护第二套应用目录、版本号或分发状态。
+
+- 从应用查构建来源与结果，通过 `inspect` 查询 `artifacts`、`releases` 和 `dependencies`。制品以摘要和平台核对，Release 固定选用的制品和依赖。应用当前运行版本、下载可见性、Registry 推荐及设备实装版本各自回读。上游 GitHub Release 和站点的 Release 分开标识。
+- 用 `options` 找到符合用户目的的操作，按候选的 `ref` 做 `preview`，核对具体目标、版本和影响范围后才 `apply`。断线时以原 `operation_id` 调用 `get_operation`，保留其归属环境与会话。结果不明时先核对实际去向，不重复发布。
+- PIE 只要求构建时保留私有文件。明确要求开放下载才对指定 Release 执行 `distribute`，目标为 `download`。撤回后核对原公开链接失效且私有文件仍在。RA 发布走指定环境的服务部署，回读运行版本、健康和回滚来源。
+- filesystem 更新须核对 `registry` 分发范围、平台和依赖它的 Bundle。Workspace Bundle 的新 Release 要能追溯每个成员的具体摘要，先核对影响再变更推荐。除非另行指定设备安装，不触发已有设备更新。
+
 ## 构建与追溯
 
 服务程序和配置分开交付。RA 的 Linux amd64 单制品为 `loom-harness`。包含嵌入程序的 WebUI 资源。插件契约与数据迁移仍需按各自版本规则处理。在隔离目录将本仓与 `wyw-ai/loom-core` 平级检出，均使用干净的 Git 工作树。Core 的提交固定在构建程序和工作流中，升级依赖时同步更新两个位置。使用 Python 3.10 以上和 Rust 1.96.1、x86_64-unknown-linux-musl 标准库、musl-tools 和 C 编译工具。依赖由 Cargo.lock 锁定。
