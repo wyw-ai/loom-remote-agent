@@ -33,8 +33,8 @@ RUN mkdir -p /dist/oi/scripts && cp /src/loom-oi/deploy/seed/bootstrap.py /src/l
     sed -i 's/\r$//' /dist/oi/scripts/*.py /dist/ra/scripts/*.py
 WORKDIR /src
 RUN mkdir loom-devops-use && cd loom-devops-use && git init -q . && \
-    (for attempt in 1 2 3; do git -c http.version=HTTP/1.1 fetch -q --depth=1 --no-tags https://github.com/wyw-ai/loom-devops-use.git 5f812c7c03acedb44c8bdc9b681edce55df424df && exit 0; sleep 3; done; exit 1) && \
-    test "$(git rev-parse FETCH_HEAD)" = 5f812c7c03acedb44c8bdc9b681edce55df424df && git checkout -q --detach FETCH_HEAD && rm -rf .git
+    (for attempt in 1 2 3; do git -c http.version=HTTP/1.1 fetch -q --depth=1 --no-tags https://github.com/wyw-ai/loom-devops-use.git b46ce4cfc9a84ecabc812415fbea73000dddb901 && exit 0; sleep 3; done; exit 1) && \
+    test "$(git rev-parse FETCH_HEAD)" = b46ce4cfc9a84ecabc812415fbea73000dddb901 && git checkout -q --detach FETCH_HEAD && rm -rf .git
 WORKDIR /src/loom-devops-use
 RUN test -f host/standard.py && test -f app/app.yaml
 
@@ -43,7 +43,9 @@ RUN test -f host/standard.py && test -f app/app.yaml
 RUN mkdir -p /dist/seed/loom-oi/deploy && cp -a /src/loom-core /dist/seed/loom-core && \
     cd /src/loom-oi && tar --exclude=target --exclude=.git -cf - apps deploy/registry | tar -xf - -C /dist/seed/loom-oi && \
     cp -a /dist/oi/bundle/apps/registry/. /dist/seed/loom-oi/apps/registry/ && \
-    python3 -c 'import json,pathlib; [(pathlib.Path("/dist/seed")/r["repository"].split("/")[-1]/".revision").write_text(r["commit"]) for r in json.load(open("/src/loom-devops-use/catalog/seed.json")) if r.get("included")]'
+    printf '%s' 684941cba6c2178a0c99c9930a9eb0e1b2ec114d > /dist/seed/loom-core/.revision && \
+    printf '%s' 873a4e6e0d535a2a655d9d8d0e8328433f548170 > /dist/seed/loom-oi/.revision && \
+    python3 -c 'import json,pathlib; assert all((pathlib.Path("/dist/seed")/r["repository"].split("/")[-1]/".revision").read_text()==r["commit"] for r in json.load(open("/src/loom-devops-use/catalog/seed.json")) if r.get("included")), "source pin mismatch"'
 
 FROM rust:1-bookworm
 WORKDIR /opt/devops
@@ -56,9 +58,8 @@ RUN ldconfig && python -m pip install --no-cache-dir --only-binary=:all: -r requ
     command -v openssl && command -v bash && command -v cc && node --version
 COPY --from=builder /src/loom-devops-use/ ./
 COPY --from=builder /dist/ /opt/
-COPY --from=builder /usr/local/cargo/registry/ /opt/cargo/registry/
-RUN chgrp -R 10001 /opt/oi /opt/ra /opt/devops /opt/seed && chmod -R g+rX /opt/oi /opt/ra /opt/devops /opt/seed && \
-    chown -R 10001:10001 /opt/cargo
+COPY --from=builder --chown=10001:10001 /usr/local/cargo/registry/ /opt/cargo/registry/
+RUN chgrp -R 10001 /opt/oi /opt/ra /opt/devops /opt/seed && chmod -R g+rX /opt/oi /opt/ra /opt/devops /opt/seed
 ENV CARGO_HOME=/opt/cargo
 USER 10001:10001
 ENTRYPOINT ["python", "-B", "/opt/oi/scripts/bootstrap.py"]
