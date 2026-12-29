@@ -28,6 +28,8 @@ sha256sum -c SHA256SUMS
 
 ## 自动交付
 
-仅 `main` 推送或对 `main` 手动触发工作流时，生成 Actions 制品 `server-linux-amd64-<完整提交>`。通过构建校验后，发布 `loom-ci-<完整提交>` GitHub Release 与向站点交付候选各自独立。
+Linux 单制品构建在原生库建立符号索引前，按成员名统一不同批次的归档顺序。手动对功能分支执行工作流时，两台独立的 runner 构建同一提交，逐字节比对二进制、来源清单与校验文件。功能分支只保留 Actions 附件。
+
+推送到 `main` 或手动运行主干工作流时，生成一份 Actions 制品 `server-linux-amd64-<完整提交>`。先发布 `loom-ci-<完整提交>` GitHub Release，若已有同名 Release，需逐字节核对三份文件。任一文件不同都会阻止交付，原 Release 不被覆盖。带 `[artifacts-only]` 的主干推送也跳过站点交付。
 
 仓库变量 LOOM_SERVER_DELIVERY 为 true 且 LOOM_SERVER_HOST 已配置时，仅 `refs/heads/main` 可通过独立作业向 DevOps 交付候选。该作业使用仅本次有效的 GitHub OIDC 身份，站点独立核对工作流身份、分支、提交与制品。生产部署凭据不进入构建流程。摘要只能验证内容，来源也需核准。DevOps 仅接收本仓主干工作流的 `loom-harness`，检查更新只比较已签收的候选和当前运行版。首次换源要明确选择主干候选并保留原 Release。获准后走预览、发布和逐副本健康检查，断线后按原操作号查进度。失败时可选先前可用的 Release 回滚，无需重新构建或升级客户端。站点保留实际运行版本的来源，不能以分支当前指向代替历史记录。
