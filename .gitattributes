@@ -1,0 +1,8 @@
+# Keep the local and pinned Linux builds byte-equivalent on every checkout.
+Cargo.lock text=auto eol=lf
+Cargo.toml text=auto eol=lf
+src/** text=auto eol=lf
+vendor/** text=auto eol=lf
+docs/spec/reference/** text=auto eol=lf
+scripts/standard_oi.py text=auto eol=lf
+deploy/seed/** text=auto eol=lf

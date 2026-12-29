@@ -333,26 +333,30 @@ def server_config(root, realm, url, tls, pg, exports):
 
 
 def initialize(
-    state, workspace, url, *, compose=False, reuse=False, management=None, home=False
+    state, workspace, url, *, compose=False, reuse=False, management=None, home=False,
+    connection=None,
 ):
     ra, oic, ois = (state / k for k in ("ra", "oic", "ois"))
+    oi = connection or os.environ
     mode = {
         "reuse": reuse,
         "compose": compose,
-        "owner": os.environ.get("LOOM_OI_LOCAL_OWNER", "local"),
-        "origin": os.environ.get("LOOM_OI_LOCAL_URL", "").rstrip("/") if reuse else url,
+        "owner": oi.get("LOOM_OI_LOCAL_OWNER", "local"),
+        "origin": oi.get("LOOM_OI_LOCAL_URL", "").rstrip("/") if reuse else url,
         "workspace": None if reuse else str(workspace),
         "storage": "postgres"
         if os.getenv("LOOM_DATABASE_URL") or (compose and not reuse)
         else "sqlite",
     }
+    if connection:
+        mode["standard_oi"] = connection["LOOM_OI_LOCAL_INSTANCE_ID"]
     if config(ra, "profile.json", mode) != mode:
         raise RuntimeError(
             "Deployment profile changed. Restore the original parameters or choose a new state directory."
         )
     namespace = provision(ra / "namespace", "loom-" + secrets.token_hex(7))
     token = secret(ra, "admin-token")
-    owner = os.environ.get("LOOM_OI_LOCAL_OWNER", "local")
+    owner = mode["owner"]
     ra_env = {
         "LOOM_NAMESPACE": namespace,
         "LOOM_HOME": str(ra / "home"),
@@ -652,7 +656,7 @@ def host(stack, root, bundle, env):
     return proc
 
 
-def client(stack, root, bundle, env, bind, reuse):
+def client(stack, root, bundle, env, bind, reuse, verified=False):
     url = env["LOOM_OI_LOCAL_URL"].rstrip("/")
     ca = env.get("LOOM_OI_CA_FILE")
     parsed = urlsplit(url)
@@ -697,20 +701,24 @@ def client(stack, root, bundle, env, bind, reuse):
             raise RuntimeError("Unexpected OIS catalog")
         return [s for s in result["instances"] if s.get("ready", True)]
 
-    deadline = time.monotonic() + (2 if reuse else 30)
-    while True:
-        catalog = check()
-        executor = any(
-            s.get("app") == "code-mode" and any(a.get("source") == EXECUTE for a in s["actions"])
-            for s in catalog
-        )
-        workspace = any(
-            "loom.workspace.v1" in s.get("metadata", {}).get("capabilities", [])
-            for s in catalog
-        )
-        if (executor and workspace) or time.monotonic() > deadline:
-            break
-        time.sleep(0.3)
+    # Standard installations already checked the pinned executor, app and all
+    # authorized actions using the paginated consumer catalog.
+    executor, workspace = verified, "not requested"
+    if not verified:
+        deadline = time.monotonic() + (2 if reuse else 30)
+        while True:
+            catalog = check()
+            executor = any(
+                s.get("app") == "code-mode" and any(a.get("source") == EXECUTE for a in s["actions"])
+                for s in catalog
+            )
+            workspace = any(
+                "loom.workspace.v1" in s.get("metadata", {}).get("capabilities", [])
+                for s in catalog
+            )
+            if (executor and workspace) or time.monotonic() > deadline:
+                break
+            time.sleep(0.3)
     if executor and not reuse:
         peer["executor"]["instance_ref"] = next(
             row["id"] for row in catalog if row.get("app") == "code-mode"
@@ -750,8 +758,17 @@ def client(stack, root, bundle, env, bind, reuse):
     )
     token = (root / "admin-token").read_text().strip()
     if not (root / "initialized").exists():
-        if not api(base, "/api/agents", token):
-            api(base, "/api/agents", token, {"id": "assistant", "name": "Loom"})
+        def agent_ready():
+            if api(base, "/api/agents", token):
+                return True
+            try:
+                return api(base, "/api/agents", token, {"id": "assistant", "name": "Loom"})
+            except HTTPError as error:
+                if error.code == 409 and verified:
+                    error.close()
+                    return False
+                raise
+        wait(agent_ready, "initial Agent and OI catalog")
         provision(root / "initialized", "1")
     print(
         "WebUI", base + "/webui/", "Admin token file", root / "admin-token", flush=True
@@ -773,6 +790,12 @@ def main():
     p.add_argument("--bundle", type=Path)
     p.add_argument("--workspace", type=Path)
     p.add_argument("--reuse-oi", action="store_true")
+    p.add_argument(
+        "--standard-oi",
+        type=Path,
+        metavar="ra-connection.json",
+        help="Verify an existing standard OI installation and launch only RA",
+    )
     p.add_argument(
         "--ra-management",
         type=Path,
@@ -805,7 +828,22 @@ def launch(args, stack):
     bundle = args.bundle.resolve() if args.bundle else None
     compose = args.role != "native"
     workspace = (args.workspace or state / "projects").resolve()
-    if args.reuse_oi:
+    paired = {}
+    if getattr(args, "standard_oi", None):
+        if args.reuse_oi or os.getenv("LOOM_OI_PEERS") or os.getenv("LOOM_AGENT_DEFAULTS_JSON"):
+            raise ValueError("Use only one OI pairing and Agent defaults source")
+        if args.role not in ("native", "ra"):
+            raise ValueError("--standard-oi launches only RA")
+        if __package__:
+            from .standard_oi import from_file
+        else:
+            from standard_oi import from_file
+        paired = from_file(args.standard_oi, os.environ.get("LOOM_OI_LOCAL_OWNER", "local"))
+        if any(name in os.environ and os.environ[name] != value
+               for name, value in paired.items() if name.startswith("LOOM_OI_")):
+            raise ValueError("Existing OI settings conflict with the supplied connection")
+    reuse = args.reuse_oi or bool(paired)
+    if reuse:
         if args.role not in ("native", "ra"):
             raise ValueError("Only RA can be launched against an existing OIS")
         required = (
@@ -813,14 +851,14 @@ def launch(args, stack):
             "LOOM_OI_LOCAL_INSTANCE_ID",
             "LOOM_OI_LOCAL_WORKSPACE_TOKEN",
         )
-        missing = [name for name in required if not os.environ.get(name)]
+        missing = [name for name in required if not (paired or os.environ).get(name)]
         if missing:
             raise ValueError("Missing OIS pairing settings: " + ", ".join(missing))
     elif not compose and not os.getenv("LOOM_REDIS_URL"):
         raise ValueError(
             "Set LOOM_REDIS_URL for a native installation, or use Docker Compose to provision Redis"
         )
-    if args.role in ("init", "native") or args.reuse_oi:
+    if args.role in ("init", "native") or reuse:
         url = "https://ois:25220" if compose else f"http://127.0.0.1:{args.ois_port}"
         file = getattr(args, "ra_management", None)
         text = os.getenv("LOOM_RA_MANAGEMENT")
@@ -830,7 +868,7 @@ def launch(args, stack):
         home = home == "1" or getattr(args, "ra_home", False)
         if file and text:
             raise ValueError("Use one RA management policy source")
-        if args.reuse_oi and (home or file or text):
+        if reuse and (home or file or text):
             raise ValueError("Configure publications on the existing OIS instead")
         policy = file.read_text(encoding="utf-8-sig") if file else text
         management = (
@@ -843,7 +881,8 @@ def launch(args, stack):
             workspace,
             url,
             compose=compose,
-            reuse=args.reuse_oi,
+            reuse=reuse,
+            connection=paired,
             management=management,
             home=home,
         )
@@ -854,6 +893,8 @@ def launch(args, stack):
 
     def environment(role):
         env = dict(os.environ)
+        if role == "ra":
+            env.update(paired)
         if role != "ra":
             # Keep credentials for models and other services out of the host
             # process tree, even if the operator uses custom secret names.
@@ -890,9 +931,9 @@ def launch(args, stack):
                 if k.upper() in names or k.startswith("LC_")
             }
         env.update(json.loads((state / role / "env.json").read_text(encoding="utf-8")))
-        if args.reuse_oi and env.get("LOOM_REDIS_URL"):
+        if reuse and env.get("LOOM_REDIS_URL"):
             env.setdefault("LOOM_REDIS_STREAM", f"loom:{env['LOOM_NAMESPACE']}:events")
-        if not compose and not args.reuse_oi:
+        if not compose and not reuse:
             redis = os.environ["LOOM_REDIS_URL"]
             if role == "ois":
                 env["OI_REDIS"] = os.getenv("OIS_REDIS_URL", redis)
@@ -903,7 +944,7 @@ def launch(args, stack):
         return env
 
     running = []
-    if args.role == "ois" or (not compose and not args.reuse_oi):
+    if args.role == "ois" or (not compose and not reuse):
         root = state / "ois"
         running.append(
             start(
@@ -918,12 +959,13 @@ def launch(args, stack):
                 environment("ois"),
             )
         )
-    if args.role == "oic" or (not compose and not args.reuse_oi):
+    if args.role == "oic" or (not compose and not reuse):
         running.append(host(stack, state / "oic", bundle, environment("oic")))
     if args.role in ("ra", "native"):
         running.append(
             client(
-                stack, state / "ra", bundle, environment("ra"), args.bind, args.reuse_oi
+                stack, state / "ra", bundle, environment("ra"), args.bind, reuse,
+                verified=bool(paired),
             )
         )
     return running

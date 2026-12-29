@@ -84,6 +84,9 @@ pub(in crate::engine) fn model_result(error: &Value) -> Value {
         "PROGRAM_ERROR" if message.contains("invalid type: byte array") => {
             "Return valid UTF-8. string.sub cuts bytes and can split a character. For characters 1 through 500 of s use: local i,j=utf8.offset(s,1),utf8.offset(s,501) return i and s:sub(i,j and j-1 or -1) or ''. Or page the source by cursor.".into()
         }
+        "PROGRAM_ERROR" if message.contains("(global 'print')") => {
+            "print is unavailable. Use return to send the result, e.g. return {items=rows}. Check earlier tool calls before repeating any change.".into()
+        }
         "PROGRAM_ERROR" if message.contains("nil value") && message.contains("read_note") => {
             "If read_note is in tools.search, use tools.call('read_note', {note_ref=ref}). For the next page pass only note_ref and cursor.".into()
         }
@@ -117,6 +120,10 @@ mod tests {
             ("attempt to index a nil value", "type(v)"),
             ("attempt to index a userdata value", "type(v)"),
             ("string expected, got nil", "type(v)"),
+            (
+                "attempt to call a nil value (global 'print')",
+                "print is unavailable. Use return",
+            ),
             (
                 "attempt to call a nil value (global 'pcall')",
                 "pcall is unavailable",

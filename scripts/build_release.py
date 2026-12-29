@@ -111,7 +111,7 @@ def package(destination, reuse, target_os=None):
     target_os = target_os or HOST_OS
     for folder in ("scripts", "deploy"):
         (destination / folder).mkdir(exist_ok=True)
-    for name in ("scripts/deploy.py", "deploy/README.md"):
+    for name in ("scripts/deploy.py", "scripts/standard_oi.py", "deploy/README.md"):
         shutil.copy2(RA / name, destination / name)
     if target_os != "linux":
         return
@@ -120,7 +120,10 @@ def package(destination, reuse, target_os=None):
     for name in (
         ("compose.reuse.yaml",) if reuse else ("compose.yaml", "compose.reuse.yaml")
     ):
-        text = (RA / name).read_text(encoding="utf-8")
+        # A binary distribution already contains RA and OI. The repository's
+        # root Compose bootstraps from source and must not recurse here.
+        src = "compose.workspace.yaml" if name == "compose.yaml" else name
+        text = (RA / src).read_text(encoding="utf-8")
         text = text.replace("${LOOM_CONTEXT:-..}", ".").replace(
             "${LOOM_DOCKERFILE:-loom-remote-agent/deploy/Dockerfile}",
             "deploy/Dockerfile.bin",

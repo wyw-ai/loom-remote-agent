@@ -1,6 +1,36 @@
 # 启动 Remote Agent 与 OI
 
-这份发行脚本负责初始化和启动。RA Server 管理 Agent、对话和上下文，OIS 管理授权与路由，独立 OIC 运行工作区和 Code Mode。Core 随各进程加载。
+## 单仓快速启动
+
+在装有 Docker Compose 的空机器上，只克隆本仓并执行以下命令。首次构建会获取官方固定提交、工具链镜像和软件依赖。需要 DeepSeek 时先在当前终端私下提供 `DEEPSEEK_API_KEY`。模型凭据仅在运行时使用。
+
+```sh
+docker compose up -d
+docker compose ps
+docker compose logs --tail=30 devops
+```
+
+OI 准备 PostgreSQL、Redis、OIS、OIC、工作区和 Code Mode，DevOps 接管这些基础服务后安装本仓构建的 RA。管理台默认位于 [DevOps](http://127.0.0.1:8850/)，RA 位于 [WebUI](http://127.0.0.1:7331/webui/)。如有端口冲突可设置 `LOOM_DEVOPS_PORT` 和 `LOOM_WEB_PORT`。在私密终端分别查看两个登录令牌，请勿粘贴到聊天或日志中。
+
+```sh
+docker compose exec devops cat /state/devops/console.token
+docker compose exec devops cat /state/devops/ra.token
+```
+
+同一 Docker 主机的标准 OI 和 RA 入口共用 `loom-seed` 项目。重复启动应沿用同一项目和卷，不要删除卷或同时启动多个引导过程。已有标准 OI 可在现有 DevOps 的应用商店安装 Remote Agent。新建标准 Agent 自动选用本次确认的 DevOps 操作，已配置的 Agent 保持原选择。
+
+如果标准 OI 在连接文件中提供了 `workspace_id`，安装账号的 Agent 可以在普通会话里发现该共享工作区。文件、技能和 Shell 操作按任务申请，批准后只对本次运行有效。没有该字段时继续沿用原来的工作区配置。安装程序不会把其他项目加入发现范围。
+
+进入空白会话后可直接让 Agent 安装 Loom 全家桶。安装范围取决于该环境已登记的交付包。基础镜像提供 OI、DevOps、数据库、Redis 和 RA，其他应用需要可用的交付包与部署输入。首次启动前可将 `LOOM_DELIVERY` 设为管理员确认过的本机交付目录绝对路径。Compose 只读挂载该目录，重复启动时保留相同目录和版本。详见 [OI 的标准安装与交付约定](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/application-deployment.md#standard)。遇到缺项时应先检查预览中的具体原因，再决定是否仅安装可用部分。
+
+原生发行包要复用同机标准 OI，可先校验受保护的连接文件，再只启动 RA。需要 Python 3.10 或更新版本，Linux 下连接文件权限设为 `0600`。已有 DevOps 托管的 RA 由原管理面维护，避免重复启动。
+
+```sh
+python scripts/standard_oi.py --connection /private/oi/ra-connection.json
+python scripts/deploy.py --state ./local-ra --bundle ./release --standard-oi /private/oi/ra-connection.json
+```
+
+RA 复用 OIS 消费身份和原生执行通道，按[首次装配契约](../docs/spec/reference/oi-http-workspaces.md#standard-oi)检查指定的 DevOps 与 Code Mode。文件中不需要 OIS 管理员凭据。RA 状态可以用独立 SQLite，也可以按下文连接 PostgreSQL。
 
 ## 受管部署的目标边界
 
@@ -8,11 +38,12 @@ RA 保留本页的独立发行入口、就绪检查和[副本接管](../docs/spe
 
 维护 Agent 按授权复现问题、修复代码或请求部署。工作区写入、生产发布和目标 Service 调用分别授权。发布受理后保存操作标识，发起 Session 断开时由目标执行者继续已核准的步骤。重连后先查原结果。验收时中断发起请求的 RA 副本，核对同一操作、其余副本、Session 接续和工作区访问，再单独验证发布失败后的恢复。
 
-## 自动部署
+## 独立工作区组合
 
-源码构建时将 `loom-remote-agent`、`loom-core` 和 `loom-oi` 放在同一父目录下，从 `loom-remote-agent` 执行。使用 Linux 预构建发行包时，从包含 `compose.yaml`、`scripts` 和 `release` 的发行目录执行同一命令。
+已有工作区组合要保留原有的 `loom-remote-agent` 项目和持久卷。源码构建时将 `loom-remote-agent`、`loom-core` 和 `loom-oi` 放在同一父目录下，在本仓根目录执行下列命令。下文独立组合命令均沿用该终端的 `COMPOSE_FILE`。使用 Linux 预构建发行包时，在包含 `compose.yaml`、`scripts` 和 `release` 的发行目录执行，跳过第一行。
 
 ```sh
+export COMPOSE_FILE=compose.workspace.yaml
 docker compose up -d --build
 docker compose ps
 docker compose logs --tail=30 ra
