@@ -21,7 +21,11 @@ docker compose exec devops cat /state/devops/ra.token
 
 如果标准 OI 在连接文件中提供了 `workspace_id`，安装账号的 Agent 可以在普通会话里发现该共享工作区。文件、技能和 Shell 操作按任务申请，批准后只对本次运行有效。没有该字段时继续沿用原来的工作区配置。安装程序不会把其他项目加入发现范围。
 
-进入空白会话后可直接让 Agent 安装 Loom 全家桶。标准安装会登记本机执行器、构建和运行位置。DevOps 读取已核准仓库的固定提交，按部署清单复用现有服务并为应用分配数据。公开来源支持匿名读取。私有来源需要 GitHub App 授权或已连接的 github-use。授权后重启本机 DevOps 再预览。额外交付包是可选项。首次启动前可将 `LOOM_DELIVERY` 设为管理员确认过的本机交付目录绝对路径。Compose 只读挂载该目录，重复启动时保留相同目录和版本。详见 [OI 的标准安装与交付约定](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/application-deployment.md#standard)。遇到缺项时应先检查预览中的具体原因，再决定是否仅安装可用部分。
+进入空白会话后可直接让 Agent 安装「Loom 全家桶」。官方套件包含 PostgreSQL、Redis、OIS、OIC、Registry、RA、Chat 和 DevOps，全部支持匿名读取。标准安装会登记本机执行器、构建和运行位置。DevOps 按部署清单复用已就绪的服务，为缺少的应用分配资源并安装。
+
+如需私有应用，先在 DevOps「设置 → GitHub App 绑定」授权读取软件源仓库和所需的应用仓库，再到「设置 → 软件源管理」添加软件源地址。绑定 GitHub 不会自动订阅私有源。添加后可让 Agent 按来源选择应用或套件，官方套件的成员保持不变。预览提示缺少权限时，核对具体仓库的读取授权后重新预览。
+
+额外交付包是可选项。首次启动前可将 `LOOM_DELIVERY` 设为管理员确认过的本机交付目录绝对路径。Compose 只读挂载该目录，重复启动时保留相同目录和版本。详见 [OI 的标准安装与交付约定](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/application-deployment.md#standard)。
 
 原生发行包要复用同机标准 OI，可先校验受保护的连接文件，再只启动 RA。需要 Python 3.10 或更新版本，Linux 下连接文件权限设为 `0600`。已有 DevOps 托管的 RA 由原管理面维护，避免重复启动。
 
