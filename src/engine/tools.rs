@@ -112,7 +112,7 @@ fn result_of(call: &Value) -> Value {
         {
             return json!({"error":"approval denied","reason":reason,"retryable":false});
         }
-        errors::model_result(&call["error"])
+        errors::call_failure(call)
     } else {
         call["result"].clone()
     }

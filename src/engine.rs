@@ -527,13 +527,14 @@ fn projected_schemas(catalog: &[Value], goal: bool, visible: &Value) -> Vec<Valu
             "Check each action separately, even within one app. Copy target when required. Use tools.call('name', {key='value'}) unless this action requires a wrapper, then use tools.call('name', {arguments={key='value'}}). ",
             "For 1-16 independent reads use tools.parallel({{id='read_file',args={path='a'}},{id='read_file',args={path='b'}}}). ",
             "Each id must be the exact tool name from tools.search. No name field. Results follow input order. ",
-            "Check each for errors. Guard optional fields with type(v)=='string' or type(v)=='table'. ",
+            "Check each reply first: if r.error then return r.error end. Guard optional fields with type(v)=='string' or type(v)=='table'. ",
+            "Use only requested options supported by this target. On rejection, inspect its schema before retrying. Keep the first successful receipt instead of repeating a write to inspect it. ",
             "For queued work, keep the operation ID and check its status before submitting another change. ",
             "Avoid spin loops and parallel submissions to a shared resource. "
         ).to_owned();
         description.push_str(LUA_SLEEP_HINT);
         if catalog.iter().any(|t| t["source"] == "oi") {
-            description.push_str(" Use top-level functions for direct=true results, never tools.call. Return only needed fields of r.structuredContent. For large text pass r.note_ref unchanged to tools.call('read_note', ...) with grep if authorized. Page by cursor or use utf8.offset for text slices. string.sub takes byte indices. No tools.read_note or tools.search_notes method.");
+            description.push_str(" Use top-level functions for direct=true results, never tools.call. Return needed fields of r.structuredContent if present, otherwise return r. For large text pass r.note_ref unchanged to tools.call('read_note', ...) with grep if authorized. Continue with only note_ref and the exact cursor string. Use utf8.offset for text slices. string.sub takes byte indices. Note tools also use tools.call, never tools.read_note or tools.write_note.");
         }
         if discoverable || progressive {
             description.push_str(

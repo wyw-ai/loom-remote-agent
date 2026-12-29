@@ -21,6 +21,10 @@ $env:LOOM_AUTH_JSON = @{ ($env:LOOM_TEST_TOKEN) = @{ owner = 'local' } } | Conve
 cargo run --locked
 ```
 
+### Linux 制品复验
+
+在功能分支手动运行 `Build Linux server`，两台独立的 runner 分别构建同一提交，并逐字节比较 `loom-harness`、`source.json` 与 `SHA256SUMS`。功能分支只生成 CI 附件。主干沿用单次构建，完成不可变发布校验后才向已配置的站点交付。构建固定 Rust、Core 提交与 Cargo 依赖，在原生库建立索引前统一成员顺序，避免文件系统枚举顺序改变链接结果。
+
 ### 事件总线与部署
 
 | 部署方式 | 如何配置 |
@@ -91,6 +95,8 @@ Lua 插件在 `loom.register_tool({...})` 的同一张工具声明表中设置 `
 ### 接入 Loom OI
 
 原生配对后，HTTP 用于发现、配对和目录。工具调用和工作区管理通过内嵌 OIC SDK 与 Core 的定向命令和回执传输。尚未建立原生绑定时的 HTTP 路径见[调用边界](docs/spec/architecture/oi-integration.md)。已发出的原生请求不会因超时改走 HTTP。需要运行 Lua 程序时，在获准的 OIC 上部署 Code Mode，执行器的权限、Service 清单和宿主内置工具分别控制。已有直连 MCP 工具需要通过 OIS Service 接入。
+
+工具应在每个实例的输入 schema 中声明实际可选值。若实例临时收窄范围，可在 `INVALID_ARGUMENT` 的 `details` 中返回 `{"field":"mode","constraint":"enum","allowed":["fast"]}`。RA 只将与该动作公开字段、枚举相符的短选项显示给模型，完整错误保留在原始调用记录。Code Mode 中先检查 `r.error`，保留首次成功的回执，避免为了查看结果而重复写入。
 
 管理员登录后，工作台会查找 **RA 所在机器** 的 OIS，发现后点「一键连接」。其他地址从「OI 连接 → 连接 Loom OI」输入 URL。公开的 Service 可以直接发现。受保护的 Service 由 OIS 管理员在 OIS 授权页核对验证码、选择范围。连接完成后，点普通 Service 的「连接到 Agent」绑定工具集。旧连接沿用原配置。自定义本机端口可为 RA 设置 `LOOM_OI_LOCAL_URL`。[连接、发现及授权接口](docs/spec/reference/oi-http-workspaces.md#首次接入与多个-ois)
 

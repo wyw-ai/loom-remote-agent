@@ -1,10 +1,37 @@
 use jsonschema::ValidationError;
 use serde_json::{Value, json};
 
+// Only repeat short, public schema choices. Large directories (e.g. targets)
+// must be inspected on demand, never copied into every failure.
+fn choices(options: &Value) -> Option<String> {
+    let values = options.as_array()?;
+    if values.is_empty()
+        || values.len() > 12
+        || !values.iter().all(|v| {
+            v.is_boolean()
+                || v.is_number()
+                || v.as_str().is_some_and(|s| {
+                    !s.is_empty()
+                        && s.len() <= 48
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_-./".contains(&b))
+                })
+        })
+    {
+        return None;
+    }
+    let text = options.to_string();
+    (text.len() <= 256).then_some(text)
+}
+
 /// Use the public schema location, never the rejected value or unrecognised keys.
 pub(super) fn argument_failure(error: &ValidationError<'_>) -> String {
     use jsonschema::error::ValidationErrorKind::*;
     let reason = match &error.kind {
+        Enum { options } => choices(options).map_or_else(
+            || "check the allowed values in the tool schema".into(),
+            |values| format!("use one of {values} (case sensitive)"),
+        ),
         Maximum { .. }
         | Minimum { .. }
         | ExclusiveMaximum { .. }
@@ -21,6 +48,66 @@ pub(super) fn argument_failure(error: &ValidationError<'_>) -> String {
         "INVALID_ARGUMENT: arguments do not match tool schema at {}: {reason}",
         error.schema_path
     )
+}
+
+/// A worker may narrow a constraint at runtime. Match every hint against
+/// this call's exact public descriptor, including during delegated replay.
+/// Never forward arbitrary messages, values, or diagnostic paths.
+pub(super) fn call_failure(call: &Value) -> Value {
+    let error = &call["error"];
+    let mut result = model_result(error);
+    if !matches!(
+        error["code"].as_str(),
+        Some("INVALID_ARGUMENT" | "INVALID_ARGUMENTS")
+    ) {
+        return result;
+    }
+    let details = &error["details"];
+    let Some(name) = details["field"].as_str().filter(|name| {
+        !name.is_empty()
+            && name.len() <= 64
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    }) else {
+        return result;
+    };
+    let Some(field) = call["directory"]
+        .as_array()
+        .and_then(|d| d.iter().find(|t| t["id"] == call["tool_id"]))
+        .and_then(|t| t["input_schema"]["properties"].get(name))
+        .filter(|f| f.is_object())
+    else {
+        return result;
+    };
+    let message = match details["constraint"].as_str() {
+        Some("required") => format!("Supply the required field {name}."),
+        Some("enum") => {
+            let array = field["type"] == "array";
+            let allowed = &details["allowed"];
+            let declared = if array {
+                &field["items"]["enum"]
+            } else {
+                &field["enum"]
+            };
+            let (Some(text), Some(values)) = (choices(allowed), declared.as_array()) else {
+                return result;
+            };
+            if !allowed
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| values.contains(v))
+            {
+                return result;
+            }
+            let label = if array { " items" } else { "" };
+            format!("For {name}{label} this instance accepts only {text} (case sensitive).")
+        }
+        _ => return result,
+    };
+    result["error"]["message"] = message.into();
+    result
 }
 
 // Only these short, structured validation messages can be reconstructed
@@ -105,6 +192,12 @@ pub(in crate::engine) fn model_result(error: &Value) -> Value {
         "PROGRAM_ERROR" if message.contains("nil value") && message.contains("read_note") => {
             "If read_note is in tools.search, use tools.call('read_note', {note_ref=ref}). For the next page pass only note_ref and cursor.".into()
         }
+        "PROGRAM_ERROR" if message.contains("nil value") && message.contains("write_note") => {
+            "If write_note is in tools.search, use tools.call('write_note', {description='...', body='...'}).".into()
+        }
+        "PROGRAM_ERROR" if message.contains("nil value") && message.contains("structuredContent") => {
+            "Check r.error first. Return r.error on failure, or r.note_ref for a large result. Only index r.structuredContent when it is a table.".into()
+        }
         "PROGRAM_ERROR" if message.contains("(global 'pcall')") => {
             "pcall is unavailable. Check type(v) before indexing. Use tools.parallel for independent calls and inspect each result for errors.".into()
         }
@@ -128,6 +221,33 @@ pub(in crate::engine) fn model_result(error: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enum_hints_are_bounded_and_scoped_to_the_call() {
+        let schema = json!({"type":"object","properties":{"modes":{"type":"array","items":{"enum":["fast","full"]}}}});
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        let input = json!({"modes":["private-input"]});
+        let reason = argument_failure(&validator.validate(&input).unwrap_err());
+        assert!(reason.contains("modes") && reason.contains("fast") && !reason.contains("private"));
+        let mut call = json!({"tool_id":"export","directory":[{"id":"export","input_schema":schema}],
+            "error":{"code":"INVALID_ARGUMENT","message":"private stack",
+                "details":{"field":"modes","constraint":"enum","allowed":["fast"],"token":"private"}}});
+        let hint = call_failure(&call).to_string();
+        assert!(
+            hint.contains("modes")
+                && hint.contains("fast")
+                && !hint.contains("full")
+                && !hint.contains("private")
+        );
+        for invalid in [json!(["private"]), json!({"private":1}), json!([])] {
+            call["error"]["details"]["allowed"] = invalid;
+            assert_eq!(call_failure(&call), model_result(&call["error"]));
+        }
+        call["error"]["details"] = json!({"field":"unknown","constraint":"required"});
+        assert!(!call_failure(&call).to_string().contains("unknown"));
+        assert!(choices(&json!(vec!["item"; 13])).is_none());
+        assert!(choices(&json!(["free text\n"])).is_none());
+    }
 
     #[test]
     fn lua_recovery_hints_describe_the_sandbox_without_exposing_values() {

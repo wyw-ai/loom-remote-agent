@@ -27,11 +27,17 @@ def build(staging, commit):
     binary = staging / ARTIFACT
     target = "x86_64-unknown-linux-musl"
     cache = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+    # cc-rs appends object batches before indexing each target-side archive.
+    # Normalize across batches, without altering host tools or the Cargo registry.
+    archiver = staging / "ordered-ar"
+    shutil.copyfile(ROOT / "ci/ordered_ar.py", archiver)
+    archiver.chmod(0o755)
     subprocess.run(
         ["cargo", "build", "--locked", "--release", "--target", target, "--bin", ARTIFACT,
          "--target-dir", cache],
         check=True, cwd=ROOT,
         env=dict(os.environ, LOOM_BUILD_COMMIT=commit, LOOM_CORE_COMMIT=CORE,
+                 AR_x86_64_unknown_linux_musl=str(archiver),
                  CARGO_PROFILE_RELEASE_STRIP="symbols"),
     )
     shutil.copy2(cache / target / "release" / ARTIFACT, binary)
