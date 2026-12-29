@@ -273,6 +273,8 @@ One 可以从经历、当前认知和 Matter 提出待确认的问题。RA 不�
 
 ## 工具命名、发现与去重
 
+当 `search_tools` 当前页包含 `direct=true` 的操作时，页级 `direct_call` 提醒模型在下次请求直接调用该 `name` 对应的顶层函数。该提示计入分页预算。遇到 `TOOL_NOT_IN_DIRECTORY`，应先核对入口，避免在 Lua 中重复调用。只有 Code Mode 目录中的成员才通过 `tools.call` 或 `tools.parallel` 执行。提示不改变授权和会话选择。
+
 RA 在同一份授权目录上生成模型工具名和可选目标。原生函数、`search_tools`、Lua 的 `tools.search`、`tools.describe`、`tools.call`、`tools.parallel` 以及刷新与安装回执共用这套名称和签名。WebUI 和审计可以进一步核对绑定。
 
 1. **分辨来源。** 只有同一 OIS、Host、通道、App 实例、底层 Action、执行范围且有效权限等价的成员才合并。执行范围包含工作区及其实际绑定。凭据、身份或参数限制带来不同权限时分别保留，不能把权限取并集。无法证明等价时分别保留。相同包名、路径、成员名或参数签名都不足以去重。
