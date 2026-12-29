@@ -9,6 +9,7 @@ use std::time::Duration;
 
 mod compaction;
 mod discovery;
+mod lua_hints;
 mod model_request;
 #[cfg(test)]
 mod recovery_tests;
@@ -521,9 +522,10 @@ fn projected_schemas(catalog: &[Value], goal: bool, visible: &Value) -> Vec<Valu
     }
     if !catalog.is_empty() {
         let mut description = concat!(
-            "Run sandboxed Lua. print is unavailable. Use return for tables directly, e.g. return tools.describe('name') or return {items=rows}. Never hand-serialize tables or concatenate optional fields. ",
-            "No os, io, require, pcall or JSON library. Use key=value and t['end'] or t['local'] for reserved words. ",
-            "Find names with return tools.search('keyword'). Follow each input_schema. ",
+            "Run sandboxed Lua 5.4. Use local and synchronous calls. No JavaScript const, await or ??. ",
+            "Use key=value in tables. For reserved keys use {['until']=v}, args['until']=v and t['end']. ",
+            "No os, io, require, pcall or JSON library. print is unavailable. Use return for tables directly, e.g. return {items=rows}. Never hand-serialize tables or concatenate optional fields. ",
+            "Find names with return tools.search('keyword'). For a short list keep name and description. Before calling, return tools.describe('name') if needed and supply every input_schema.required field, including nested fields. ",
             "Check each action separately, even within one app. Copy target when required. Use tools.call('name', {key='value'}) unless this action requires a wrapper, then use tools.call('name', {arguments={key='value'}}). ",
             "For 1-16 independent reads use tools.parallel({{id='read_file',args={path='a'}},{id='read_file',args={path='b'}}}). ",
             "Each id must be the exact tool name from tools.search. No name field. Results follow input order. ",
@@ -583,6 +585,9 @@ fn lua_guidance_matches_the_advertised_call_boundary() {
         assert!(desc.contains("tools.search") && desc.contains("type(v)"));
         assert!(desc.contains("id must be the exact tool name"));
         assert!(desc.contains("arguments={key=") && desc.contains("t['end']"));
+        assert!(desc.contains("Lua 5.4") && desc.contains("No JavaScript"));
+        assert!(desc.contains("{['until']=v}") && desc.contains("args['until']=v"));
+        assert!(desc.contains("name and description") && desc.contains("input_schema.required"));
         assert!(desc.contains("No os") && desc.contains("if tools.sleep then"));
         assert!(desc.contains("15000 ms total sleep") && desc.contains("remaining budget"));
         assert_eq!(desc.matches("id='read_file'").count(), 2);

@@ -17,6 +17,12 @@
 | `control` | 对 `run_id` 执行 `stop` 或 `continue`，继续可给 `input`。用 `refresh_catalog` 和连接实例 ID `target` 刷新候选目录。 |
 | `track` | 用 `operation_id` 或 `run_id` 核对结果。用 `view=runs` 或 `events` 查可见范围内的记录。本机直接调用可传 `wait=true`，等待时释放 worker，最多等 90 秒后返回当前状态。处理中继续查询原操作，避免重复交办。 |
 
+### 交办结果核对
+
+本机全量 Agent 跟踪自己交办且已完成的任务时，`delivery_evidence.receipts` 可返回接单方在答复中明确交付的文件和记录。RA 核对交办事件、运行与 OI 调用回执。生产应用用 `delivery.scope=app_exchange` 和 `delivery.verified=true` 确认文件后，回执可包含相对路径、字节数及 SHA-256。路径相对于该应用的交换目录，跨工作区使用需要显式传输。记录只返回已读回且当时为当前版本的引用和修订号。
+
+回执只做有限核对，最多检查最近 48 次完成的 OI 调用，跳过超过 64 KiB 的结果，返回最多 8 项。缺失时无法据此确认交付，不能仅凭答复、程序返回值或其他运行推断成功。跟踪不会附带原调用参数、记录正文或隐含文件。
+
 ### 创建绘图助手并交办
 
 用户说“给我建个绘图助手，让她画一张海报”，本机全量 Agent 可直接预览。以下请求依次传给 `remote_agent_preview`、`remote_agent_apply`、`remote_agent_dispatch`、`remote_agent_track`。替换尖括号为上一步的实际返回值。

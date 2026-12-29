@@ -40,8 +40,11 @@ pub(super) fn argument_failure(error: &ValidationError<'_>) -> String {
         | MinLength { .. }
         | MaxItems { .. }
         | MinItems { .. }
-        | Required { .. }
         | Type { .. } => error.masked().to_string(),
+        Required { .. } => format!(
+            "{}. Check all required fields in this tool's schema, including nested fields.",
+            error.masked()
+        ),
         _ => "check the tool parameters".to_owned(),
     };
     format!(
@@ -149,6 +152,7 @@ pub(in crate::engine) fn model_result(error: &Value) -> Value {
             "TARGET_REQUIRED",
             "INVALID_TARGET",
             "INVALID_ARGUMENT",
+            "INVALID_ARGUMENTS",
             "DELEGATE_DENIED",
             "BUSY",
         ]
@@ -165,8 +169,8 @@ pub(in crate::engine) fn model_result(error: &Value) -> Value {
         "TOOL_NOT_IN_DIRECTORY" => {
             "Do not retry this call in Lua. For direct=true, call the exact name as a top-level function on the next request. If unsure, use top-level search_tools when offered. For Lua tools, check the exact name with tools.search or tools.describe before using tools.call or tools.parallel. Check the Session selection if needed.".into()
         }
-        "INVALID_ARGUMENT" if error["code"] == "PROGRAM_ERROR" => {
-            "Check tools.describe(name).input_schema before calling again. If arguments is required, use {arguments={key='value'}} with all app fields inside, even for {arguments={}}. Only the routing target goes outside.".into()
+        "INVALID_ARGUMENT" | "INVALID_ARGUMENTS" if error["code"] == "PROGRAM_ERROR" => {
+            "Check tools.describe(name).input_schema and supply all required fields before calling again. If arguments is required, use {arguments={key='value'}} with all app fields inside, even for {arguments={}}. Only the routing target goes outside.".into()
         }
         "INVALID_ARGUMENT" | "INVALID_ARGUMENTS" => range(message).unwrap_or_else(|| {
             "Check parameter names, types and limits against the tool schema.".into()
@@ -175,7 +179,7 @@ pub(in crate::engine) fn model_result(error: &Value) -> Value {
             "Pass one array of {id=tool_name,args={}} to tools.parallel. Copy the exact name from tools.search into id for every call. Repeated IDs are allowed.".into()
         }
         "PROGRAM_ERROR" if message.starts_with("syntax error:") => {
-            "Use Lua, e.g. local rows = tools.search('keyword') return rows. Use key=value in tables. Use t['end'] or {['end']=value} for reserved words.".into()
+            crate::engine::lua_hints::syntax_error(message)
         }
         "PROGRAM_ERROR" if message.starts_with("request failed: \"FORBIDDEN\"") => {
             "FORBIDDEN. Verify the delegated tool name and permissions before retrying.".into()
@@ -295,9 +299,41 @@ mod tests {
     }
 
     #[test]
+    fn lua_syntax_failures_offer_only_safe_corrections() {
+        for message in [
+            "syntax error: src/sandbox.rs:288:1: unexpected symbol near 'until'",
+            "syntax error: src/sandbox.rs:288:4: <name> expected near 'until'",
+        ] {
+            let error = json!({"code":"PROGRAM_ERROR","message":format!("{message}\nstack traceback: private")});
+            let out = model_result(&error);
+            assert_eq!(out["error"]["code"], "PROGRAM_ERROR");
+            let hint = out["error"]["message"].as_str().unwrap();
+            assert!(hint.contains("{['until']=v}") && hint.contains("args['until']=v"));
+            assert!(!hint.contains("private") && !hint.contains("sandbox.rs"));
+        }
+        let out = model_result(
+            &json!({"code":"PROGRAM_ERROR","message":"syntax error: near 'private'\nnear 'goto'"}),
+        );
+        let hint = out["error"]["message"].as_str().unwrap();
+        assert!(hint.contains("local rows") && hint.contains("No JavaScript const, await or ??"));
+        assert!(!hint.contains("private") && !hint.contains("goto"));
+    }
+
+    #[test]
+    fn missing_fields_keep_the_failure_and_prompt_a_full_schema_check() {
+        let schema = json!({"type":"object","required":["sources","from","until"]});
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        let args = json!({"limit":5,"tag":"private"});
+        let message = argument_failure(&validator.validate(&args).unwrap_err());
+        assert!(message.starts_with("INVALID_ARGUMENT:") && message.contains("sources"));
+        assert!(message.contains("all required fields") && !message.contains("private"));
+    }
+
+    #[test]
     fn delegate_rejections_keep_the_actionable_code_without_private_details() {
         for (code, hint) in [
             ("INVALID_ARGUMENT", "arguments={"),
+            ("INVALID_ARGUMENTS", "all required fields"),
             ("INVALID_TARGET", "routing target"),
             ("TARGET_REQUIRED", "routing target"),
             ("DELEGATE_DENIED", "Stop retrying"),

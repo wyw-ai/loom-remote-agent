@@ -12,6 +12,7 @@ mod chat;
 mod compaction;
 mod continuation;
 mod delivery;
+mod delivery_evidence;
 mod dispatch;
 mod extensions;
 mod local_bus;

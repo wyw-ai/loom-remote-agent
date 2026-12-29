@@ -100,9 +100,9 @@ fn publish(
             .filter(|t| !crate::catalog::Catalog::direct_only(t) && !discovery::native_app(t)),
     ) {
         let name = &group.name;
-        tools.push(
-            json!({"name":name,"description":group.description(),"input_schema":group.parameters()}),
-        );
+        let schema = group.parameters();
+        let description = lua_hints::description(&schema, group.description(), group.wrapped());
+        tools.push(json!({"name":name,"description":description,"input_schema":schema}));
         let mut choices = json!({});
         let mut forward = vec![];
         for member in &group.members {
@@ -435,6 +435,42 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("exact note_ref"));
         assert!(!err.to_string().contains(&bad));
+    }
+
+    #[test]
+    fn lua_directory_frontloads_required_fields_and_key_syntax_without_changing_schemas() {
+        let mut tool = json!({
+            "id":"private.binding","source":"oi","model_name":"read_range",
+            "target":"desk/editor","description":"Details. ".repeat(160),
+            "input_schema":{"type":"object","properties":{
+                "sources":{"type":"array","items":{"type":"string"}},
+                "from":{"type":"string"},"until":{"type":"string"},"limit":{"type":"integer"}
+            },"required":["sources","from","until"]}
+        });
+        for wrapped in [false, true] {
+            if wrapped {
+                tool["input_schema"]["properties"]["target"] = json!({"type":"string"});
+                tool["target_required"] = json!(true);
+            }
+            let dir = std::slice::from_ref(&tool);
+            let group = &routing::groups(dir)[0];
+            let (descriptors, local) = publish(dir, &Default::default());
+            assert_eq!(local, json!({}));
+            let desc = &descriptors[0];
+            assert_eq!(desc["input_schema"], group.parameters());
+            let prefix = desc["description"]
+                .as_str()
+                .unwrap()
+                .strip_suffix(&group.description())
+                .unwrap();
+            assert!(prefix.starts_with("Lua {['until']=v} or args['until']=v."));
+            assert!(!prefix.contains("limit") && !prefix.contains("private"));
+            if wrapped {
+                assert!(prefix.contains("Required arguments, target, arguments.sources, arguments.from, arguments['until']."));
+            } else {
+                assert!(prefix.contains("Required sources, from, ['until']."));
+            }
+        }
     }
 
     #[test]

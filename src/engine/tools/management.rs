@@ -168,7 +168,7 @@ pub(super) async fn invoke(app: &App, w: &Work, dir: &Value, call: &Value) -> Re
                 }
                 scoped("track", args)
             };
-            let result = read()?;
+            let mut result = read()?;
             if args["wait"] == true
                 && call["parent_id"].is_null()
                 && matches!(
@@ -179,6 +179,11 @@ pub(super) async fn invoke(app: &App, w: &Work, dir: &Value, call: &Value) -> Re
                 && app.db.wait_local_result(w, cid, child)?
             {
                 return Ok(pending(cid));
+            }
+            if full && result["status"] == "completed"
+                && (args["run_id"].is_string() || args["operation_id"].is_string())
+            {
+                app.db.attach_delivery_evidence(owner, aid, &mut result)?;
             }
             return Ok(result);
         }

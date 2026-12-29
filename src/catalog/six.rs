@@ -27,8 +27,8 @@ pub(super) fn descriptor(name: &str) -> Value {
     desc.push_str(match action {
  "inspect"=>" For yourself use target=self. For creating an Agent, go straight to preview; matching, permission and model checks are automatic. For apps use resource=capability, view=apps and query=app name. Here target is an Agent, never an app. For session history use track with view=events and session_id. view=docs searches the management guide.",
  "preview"=>" Create in one preview: {resource:'agent',operation:'create',desired:{name:'Helper',instructions:{owner:'...'},capabilities:['example-app']}}. Both resource and operation are required. Omit target on create. To change yourself use operation=update, target=self and desired.instructions.self. Never invent refs. Choose only what the new agent needs.",
- "dispatch"=>" Use the id returned by apply. If waiting for a result, track the operation before reporting completion.",
- "track"=>" Set wait=true to wait briefly for a result. A pending operation must not be dispatched again.",
+ "dispatch"=>" Use the id returned by apply. Ask the recipient to verify requested outputs and return short receipts (exact paths, sizes, hashes or record references) in the reply. Respect the producing app's storage scope. Track the operation before reporting completion.",
+ "track"=>" Set wait=true and keep tracking the same operation until terminal. For your completed handoffs, check delivery_evidence before making more calls. Use verified file receipts and exact record references. An app exchange path is relative to its producer, not a workspace or shell path.",
  _=>""
  });
     json!({"id":name,"description":desc,"input_schema":schema,"direct":true,"source":"builtin","requires_approval":false,"revision":"1"})
