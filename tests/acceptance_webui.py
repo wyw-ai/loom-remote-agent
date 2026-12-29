@@ -269,7 +269,8 @@ class WebUi(unittest.TestCase):
                 "id": "mixed", "members": ["home.allowed", "home.private"],
             }, token="admin-token")
             loom.api("POST", "agents", {"id": "reader", "tools": []})
-            fixed = {"context.preview", "self.get", "self.capabilities", "self.history"}
+            fixed = {"remote_agent." + action for action in
+                     ["inspect", "preview", "apply", "dispatch", "control", "track"]}
             self.assertEqual({t["id"] for t in loom.api("GET", "agents/reader/tools")}, fixed)
             options = loom.api("GET", "agents/reader/tool-options")
             tools = {t["id"]: t for t in options["tools"]}

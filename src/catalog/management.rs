@@ -13,48 +13,6 @@ const DEFAULTS: &[&str] = &[
 ];
 const EXTRA: &[&str] = &["name", "avatar", "model", "inference", routing::FIELD];
 
-pub(super) fn descriptor(name: &str) -> Value {
-    let patch = json!({"type":"object","minProperties":1,"description":"Only writable fields returned by self_get. Use {instructions:{self:...}} to change your working instructions."});
-    let revision = json!({"type":"string","minLength":1});
-    let cursor = json!({"type":"string"});
-    let (description, properties, required) = match name {
-        "self.get" => (
-            "For configuration questions or changes, read your saved settings, revision and writable fields.",
-            json!({"fields":{"type":"array","items":{"type":"string"}}}),
-            json!([]),
-        ),
-        "self.capabilities" => (
-            "Check grants and active selections for tools, toolsets, workspaces, apps or models when diagnosing access or configuring the agent.",
-            json!({"kind":{"enum":["tool","toolset","workspace","app","model"]},"query":{"type":"string"},"cursor":cursor}),
-            json!([]),
-        ),
-        "self.history" => (
-            "Look up previous configuration changes and revision IDs for this agent.",
-            json!({"cursor":cursor,"limit":{"type":"integer","minimum":1,"maximum":100}}),
-            json!([]),
-        ),
-        "self.update" => (
-            "Change only your own permitted settings. Read self_get first. On conflict reload before merging.",
-            json!({"patch":patch,"expected_revision":revision,"reason":{"type":"string","maxLength":512}}),
-            json!(["patch", "expected_revision"]),
-        ),
-        "self.restore" => (
-            "Restore your writable fields from a prior revision under current permissions.",
-            json!({"revision":revision,"expected_revision":revision}),
-            json!(["revision", "expected_revision"]),
-        ),
-        "context.preview" => (
-            "Preview context or a self_update patch. In the authorized main Matter, compare a routing draft against current policy by supplying routing_cases. No model or delivery.",
-            json!({"patch":patch,"routing_cases":{"type":"array","minItems":1,"maxItems":16,
-                "items":{"type":"object","required":["message","candidates"],
-                "description":"One snapshot with message {source,text}, candidates [{slot:1,exact_ref?,expected_form?,...}], incomplete?, conflict?."}}}),
-            json!([]),
-        ),
-        _ => unreachable!(),
-    };
-    json!({"id":name,"description":description,"input_schema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"direct":true,"source":"builtin","requires_approval":false,"revision":"2"})
-}
-
 // system_prompt is the effective text assembled from the two instruction sources.
 pub(super) fn normalized(mut a: Value) -> R<Value> {
     if !a.is_object() {
@@ -157,6 +115,9 @@ pub(super) fn owner_patch(a: &mut Value, p: &mut Value) -> R<()> {
     Ok(())
 }
 pub(super) fn self_fields(a: &Value) -> Vec<&str> {
+    if modes::full(a) {
+        return modes::FULL_EDIT.to_vec();
+    }
     if a["self_management"]["enabled"] != true {
         return vec![];
     }
@@ -276,6 +237,7 @@ pub(super) fn project(mut raw: Value, fields: &Value) -> Value {
         "instructions",
         "tools",
         "default_selection",
+        "capability_mode",
         "model",
         "inference",
         "avatar",
@@ -368,7 +330,11 @@ impl Catalog {
         };
         models
             .iter()
-            .filter(|id| !a["grants"]["models"].is_array() || includes(&a["grants"]["models"], id))
+            .filter(|id| {
+                modes::full(a)
+                    || !a["grants"]["models"].is_array()
+                    || includes(&a["grants"]["models"], id)
+            })
             .cloned()
             .collect()
     }
@@ -376,15 +342,14 @@ impl Catalog {
         (match self.models.read() {
             Ok(value) => value.contains(route),
             Err(value) => value.into_inner().contains(route),
-        })
-            && match a["grants"].get("models") {
-                Some(list) => includes(list, route),
-                None => {
-                    a["model"] == route
-                        || a["model"]["default"] == route
-                        || includes(&a["model"]["fallbacks"], route)
-                }
+        }) && match a["grants"].get("models") {
+            Some(list) => includes(list, route),
+            None => {
+                a["model"] == route
+                    || a["model"]["default"] == route
+                    || includes(&a["model"]["fallbacks"], route)
             }
+        }
     }
     pub(crate) fn matter_routes(&self, a: &Value) -> Vec<String> {
         let models = match self.models.read() {
@@ -398,7 +363,8 @@ impl Catalog {
             .collect()
     }
     pub(super) fn restore_patch(&self, a: &Value, fields: &[&str], rev: &str) -> R<Value> {
-        let old = normalized(self.version("agent", string(a, "id")?, rev)?)?;
+        let mut old = normalized(self.version("agent", string(a, "id")?, rev)?)?;
+        modes::remove_retired_bindings(&mut old);
         if a["owner"] != old["owner"] {
             return Err("forbidden: different owner".into());
         }
@@ -652,8 +618,10 @@ impl Catalog {
             for row in array(&self.capabilities_for(owner, false, agent, false)?) {
                 if want(string(row, "kind")?) {
                     let mut item = row.clone();
-                    item["bound"] =
-                        json!(array(&a["default_selection"]).any(|d| d["ref"] == row["ref"]));
+                    item["bound"] = json!(
+                        modes::full(a)
+                            || array(&a["default_selection"]).any(|d| d["ref"] == row["ref"])
+                    );
                     item["active"] = json!(array(dir).any(|t| t["capability_ref"] == row["ref"]));
                     items.push(item);
                 }
@@ -662,15 +630,22 @@ impl Catalog {
         page(items, args)
     }
 
-    pub(crate) fn self_call(&self, run: &Value, dir: &Value, call: &Value) -> R<Value> {
+    pub(crate) fn own_resource(
+        &self,
+        run: &Value,
+        dir: &Value,
+        name: &str,
+        args: &Value,
+        request: &str,
+    ) -> R<Value> {
         let owner = string(run, "owner")?;
         let agent = string(run, "agent_id")?;
         let a = self.get_agent(owner, false, agent)?;
-        let name = string(call, "tool_id")?;
-        let args = &call["arguments"];
-        schema(&descriptor(name)["input_schema"], args)?;
+        if args.get("agent_id").is_some_and(|id| id != agent) {
+            return Err("forbidden: target differs from calling agent".into());
+        }
         match name {
-            "self.get" => {
+            "get" => {
                 let mut result = project(a.clone(), &args["fields"]);
                 let fields = fields_for_run(&self.db()?, &a, run)?;
                 if fields.contains(&routing::FIELD)
@@ -693,9 +668,9 @@ impl Catalog {
                 result["run_revision"] = run["agent_snapshot"]["revision"].clone();
                 return Ok(result);
             }
-            "self.capabilities" => return self.capabilities(&a, args, run, dir),
-            "self.history" => return history(&self.db()?, agent, args),
-            "context.preview" => {
+            "capabilities" => return self.capabilities(&a, args, run, dir),
+            "history" => return history(&self.db()?, agent, args),
+            "preview" => {
                 let fields = fields_for_run(&self.db()?, &a, run)?;
                 if !fields.contains(&routing::FIELD) {
                     return Err(
@@ -716,10 +691,19 @@ impl Catalog {
                 }
                 return routing::preview(&a, &draft, &args["routing_cases"]);
             }
-            "self.update" | "self.restore" => {}
+            "preview_restore" => {
+                let fields = fields_for_run(&self.db()?, &a, run)?;
+                if fields.is_empty() {
+                    return Err("forbidden: no writable fields".into());
+                }
+                let revision = string(args, "revision")?;
+                let patch = self.restore_patch(&a, &fields, revision)?;
+                let next = self.self_patch(&a, &patch, &fields, true)?;
+                return Ok(json!({"revision":a["revision"],"restore":revision,"changes":receipt(&next,&patch)}));
+            }
+            "update" | "restore" => {}
             _ => return Err("invalid: unknown self operation".into()),
         }
-        let request = string(call, "id")?;
         let digest = sha(&json!([owner, name, args]));
         let mut db = self.db()?;
         let tx = db
@@ -741,9 +725,9 @@ impl Catalog {
         }
         let expect = string(args, "expected_revision")?;
         if a["revision"] != expect {
-            return Err("conflict: stale revision, reload self.get".into());
+            return Err("conflict: stale revision, inspect the current Agent".into());
         }
-        let restoring = name == "self.restore";
+        let restoring = name == "restore";
         let fields = fields_for_run(&tx, &a, run)?;
         if fields.is_empty() {
             return Err("forbidden: self modification disabled".into());
@@ -755,7 +739,7 @@ impl Catalog {
         };
         let next = self.self_patch(&a, &patch, &fields, restoring)?;
         let path = self.agent_path(agent)?;
-        let mut audit = json!({"source":name,"actor":agent,"request_id":request,"reason":args["reason"],"restored_from":args["revision"]});
+        let mut audit = json!({"source":"remote_agent.apply","operation":name,"actor":agent,"request_id":request,"reason":args["reason"],"restored_from":args["revision"]});
         audit["fields"] = receipt(&a, &patch)["effective"].clone();
         if patch.get("matter").is_some() {
             audit["matter_id"] = run["matter_id"].clone();

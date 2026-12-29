@@ -22,7 +22,9 @@ impl Catalog {
     // Freeze existing implicit access only when an operator or a delegated
     // install actually extends it. Never copy the admin candidate directory.
     pub(super) fn allowed_before_install(&self, agent: &Value) -> R<Value> {
-        if let Some(choices) = agent.get("allowed_selection") {
+        if !modes::full(agent)
+            && let Some(choices) = agent.get("allowed_selection")
+        {
             return Ok(choices.clone());
         }
         let rows =

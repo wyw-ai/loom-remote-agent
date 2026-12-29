@@ -10,6 +10,22 @@ from acceptance_context import Provider, answer, tool
 from harness import Instance
 
 
+def apply_preview(payload):
+    reply = next(m for m in reversed(payload["messages"]) if m["role"] == "tool")
+    plan = json.loads(reply["content"])
+    return tool("remote_agent_apply", {"plan_ref": plan["plan_ref"]})
+
+
+def scripted(*steps):
+    responses = iter(steps)
+
+    def respond(payload):
+        step = next(responses)
+        return step(payload) if callable(step) else step
+
+    return respond
+
+
 class PromptEvents(unittest.TestCase):
     def setUp(self):
         self.provider = Provider()
@@ -30,7 +46,7 @@ class PromptEvents(unittest.TestCase):
                         token=token)
 
     def test_unchanged_system_message_reuses_its_event_across_tool_rounds(self):
-        agent = self.api("POST", "agents", {"id": "reader", "tools": ["self.get"]})
+        agent = self.api("POST", "agents", {"id": "reader", "tools": []})
         base, = self.base_events("reader")
         self.assertEqual(base["content"], agent["system_prompt"])
         self.assertLessEqual(len(base["content"].encode()), 500)
@@ -39,7 +55,7 @@ class PromptEvents(unittest.TestCase):
         for fields in ({}, {"result_schema": {"type": "string"}}):
             with self.subTest(fields=fields):
                 responses = iter([
-                    tool("code_exec", {"code": "return tools.call('self.get', {})"}),
+                    tool("remote_agent_inspect", {"resource": "agent", "target": "self"}),
                     answer('"done"'),
                 ])
                 self.provider.respond = lambda _: next(responses)
@@ -69,14 +85,14 @@ class PromptEvents(unittest.TestCase):
         })
         sid = self.api("POST", "sessions", {"agent_id": a["id"]})["id"]
         patch = {"instructions": {"self": "new method"}, "tools": ["ask_user"]}
-        responses = iter([
-            tool("self_capabilities", {"kind": "tool", "query": "ask_user"}),
-            tool("context_preview", {"patch": patch}),
-            tool("self_update", {"expected_revision": a["revision"], "patch": patch}),
+        self.provider.respond = scripted(
+            tool("remote_agent_inspect", {"resource": "capability", "view": "tools", "query": "ask_user"}),
+            tool("remote_agent_preview", {"resource": "agent", "target": "self",
+                                          "operation": "update", "desired": patch}),
+            apply_preview,
             tool("refresh_context", {"scopes": ["tools"]}),
             answer("saved"), answer("next run"),
-        ])
-        self.provider.respond = lambda _: next(responses)
+        )
         rid = self.app.send(sid, "change how you work")["run_id"]
         self.assertEqual(self.app.wait(rid, timeout=15)["status"], "completed")
         calls = self.api("GET", f"runs/{rid}/tool-calls")
@@ -93,24 +109,25 @@ class PromptEvents(unittest.TestCase):
         self.assertIn("ask_user", [t["function"]["name"] for t in last["tools"]])
 
     def test_explicit_refresh_is_scoped_and_stable_in_the_current_run(self):
-        agent = self.api("POST", "agents", {
+        self.api("POST", "agents", {
             "id": "scoped", "system_prompt": "owner policy", "tools": [],
             "self_management": {"enabled": True, "fields": ["instructions.self"]},
         })
         sid = self.api("POST", "sessions", {"agent_id": "scoped"})["id"]
-        responses = iter([
-            tool("self_update", {"expected_revision": agent["revision"],
-                                  "patch": {"instructions": {"self": "verify the build"}}}),
+        self.provider.respond = scripted(
+            tool("remote_agent_preview", {"resource": "agent", "target": "self", "operation": "update",
+                                          "desired": {"instructions": {"self": "verify the build"}}}),
+            apply_preview,
             tool("refresh_context", {"scopes": ["skills"]}),
             tool("refresh_context", {"scopes": ["instructions"]}),
             tool("refresh_context", {}),
             answer("saved"), answer("next run"),
-        ])
-        self.provider.respond = lambda _: next(responses)
+        )
         rid = self.app.send(sid, "change how you work")["run_id"]
         run = self.app.wait(rid, timeout=20)
         self.assertEqual(run["status"], "completed", run.get("error"))
-        change, skills, first, repeated = self.api("GET", f"runs/{rid}/tool-calls")
+        preview, change, skills, first, repeated = self.api("GET", f"runs/{rid}/tool-calls")
+        self.assertEqual(change["arguments"]["plan_ref"], preview["result"]["plan_ref"])
         self.assertEqual(change["result"]["effective"]["instructions.self"], "next_run_or_refresh")
         self.assertEqual(skills["result"]["skills"]["status"], "no_workspace")
         self.assertNotIn("instructions", skills["result"])
@@ -118,11 +135,11 @@ class PromptEvents(unittest.TestCase):
         self.assertTrue(first["result"]["instructions"]["changed"])
         self.assertFalse(repeated["result"]["instructions"]["changed"])
         self.assertEqual(repeated["result"]["scopes"], ["instructions", "tools", "skills"])
-        before = self.provider.calls[:3]
+        before = self.provider.calls[:4]
         for req in before:
             self.assertEqual([m["content"] for m in req["messages"] if m["role"] == "system"],
                              ["owner policy"])
-        after, again = self.provider.calls[3:]
+        after, again = self.provider.calls[4:]
         for req in (after, again):
             self.assertEqual(req["tools"], before[0]["tools"])
             systems = [m for m in req["messages"] if m["role"] == "system"]
@@ -138,7 +155,7 @@ class PromptEvents(unittest.TestCase):
                           if m["role"] == "system"], ["owner policy\n\nverify the build"])
 
     def test_owner_refresh_during_model_call_coalesces_and_leaves_history_immutable(self):
-        self.api("POST", "agents", {"id": "live", "system_prompt": "", "tools": ["self.get"]})
+        self.api("POST", "agents", {"id": "live", "system_prompt": "", "tools": []})
         sid = self.api("POST", "sessions", {"agent_id": "live"})["id"]
         def save(text):
             item = self.api("PATCH", "agents/live", {"instructions": {"owner": text},
@@ -148,10 +165,10 @@ class PromptEvents(unittest.TestCase):
         def respond(_):
             if len(self.provider.calls) == 1:
                 updates.extend([save("intermediate"), save("current"), save("current")])
-                return tool("self_get", {})
+                return tool("remote_agent_inspect", {"resource": "agent", "target": "self"})
             if len(self.provider.calls) == 2:
                 updates.append(save(""))
-                return tool("self_get", {})
+                return tool("remote_agent_inspect", {"resource": "agent", "target": "self"})
             return answer("done")
         self.provider.respond = respond
         rid = self.app.send(sid, "long task")["run_id"]
@@ -212,7 +229,7 @@ class PromptEvents(unittest.TestCase):
                          {r for name, _, r, _ in waiting if name == "a"})
 
     def test_removed_refresh_name_cannot_trigger_any_refresh(self):
-        self.api("POST", "agents", {"id": "noalias", "tools": ["self.get"]})
+        self.api("POST", "agents", {"id": "noalias", "tools": []})
         sid = self.api("POST", "sessions", {"agent_id": "noalias"})["id"]
         responses = iter([tool("refresh_tools", {}), answer("done")])
         self.provider.respond = lambda _: next(responses)
@@ -226,7 +243,7 @@ class PromptEvents(unittest.TestCase):
         self.assertNotIn("refresh_base_call_id", run)
 
     def test_invalid_scopes_are_rejected_without_modifying_the_agent(self):
-        self.api("POST", "agents", {"id": "reject", "system_prompt": "base", "tools": ["self.get"]})
+        self.api("POST", "agents", {"id": "reject", "system_prompt": "base", "tools": []})
         for patch in ({"instructions": {"owner": "bad"}, "refresh_context": {"scopes": ["tools"]}},
                       {"name": "bad", "refresh_context": {"scopes": ["instructions"]}}):
             with self.assertRaises(HTTPError) as error:
@@ -347,10 +364,10 @@ class PromptEvents(unittest.TestCase):
                      token="admin-token")
         self.api("POST", "plugins", {
             "id": "guide", "package": "guide", "version": "1", "enabled": True,
-            "allowed_agents": ["assistant"],
+            "allowed_agents": ["guide-reader"],
         }, token="admin-token")
-        self.api("POST", "agents", {"id": "assistant", "system_prompt": "original-base"})
-        sid = self.api("POST", "sessions", {"agent_id": "assistant"})["id"]
+        self.api("POST", "agents", {"id": "guide-reader", "system_prompt": "original-base"})
+        sid = self.api("POST", "sessions", {"agent_id": "guide-reader"})["id"]
         responses = iter([
             tool("ask_user", {"question": "Which build?"}),
             answer("new Run completed"),
@@ -362,9 +379,9 @@ class PromptEvents(unittest.TestCase):
         self.assertEqual(waiting["status"], "waiting", waiting.get("error"))
         question, = self.api("GET", f"runs/{old_id}/tool-calls")
 
-        self.api("PATCH", "agents/assistant", {"system_prompt": "updated-base"})
+        self.api("PATCH", "agents/guide-reader", {"system_prompt": "updated-base"})
         self.api("PATCH", "plugins/guide", {"version": "2"}, token="admin-token")
-        original, updated = self.base_events("assistant")
+        original, updated = self.base_events("guide-reader")
         self.app.stop()
         self.app.start()
         new_id = self.app.send(sid, "a separate request")["run_id"]

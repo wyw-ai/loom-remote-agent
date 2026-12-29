@@ -581,8 +581,14 @@
   async function loadProjects(w) {
     const current = w.projectRequest = (w.projectRequest || 0) + 1;
     try {
-      const catalog = await readCatalog(account, w.agent, w.controller.signal);
+      const signal = w.controller.signal;
+      const [catalog, fresh] = await Promise.all([
+        readCatalog(account, w.agent, signal),
+        w.agent.capability_mode === 'full' && !thread ?
+          request(account, 'agents/' + pathId(w.agent.id), {signal}) : null,
+      ]);
       if (workspace !== w || w.projectRequest !== current) return;
+      if (fresh) w.agent = fresh;
       Object.assign(w, catalog);
       renderProjectPicker(w);
     } catch (e) {
@@ -679,8 +685,12 @@
         ['sessions.history', '回顾会话', '请回顾这段会话，总结我们已做的决定和待办事项。'],
         ['search_notes', '查找笔记', '请查找这段会话中已有的笔记，列出它们记录了什么。'],
         ['harness.inspect', '查看宿主配置', '请查看当前宿主的版本，以及我可以使用哪些 Agent 模板。'],
-        ['self.update', '调整 Agent 配置', '我想调整你的配置。请先说明你现在能修改哪些设置，并问我想改什么。'],
+        ['remote_agent.inspect', '查看能力', '你现在能做什么？哪些能力还需要我开通？'],
       ];
+      if (w.agent.capability_mode === 'full' || w.agent.self_management?.enabled)
+        choices.push(['remote_agent.apply', '调整 Agent 配置', '我想调整你的配置。请先说明你现在能修改哪些设置，并问我想改什么。']);
+      if (w.agent.capability_mode === 'full')
+        choices.unshift(['remote_agent.preview', '创建助手', '我想创建一个助手，请帮我根据用途选好模型和工具。']);
       const plugin = w.agent.grants?.plugins?.[0];
       if (plugin) choices.push(['plugins.get', '查看授权插件', '请查看授权插件 ' + plugin + ' 的配置和启用状态。']);
       const contributed = [];
@@ -829,7 +839,7 @@
       await showChat({agentId: agent.id});
       agentList.querySelector('.agent-row[aria-current]')?.scrollIntoView({block:'nearest'});
       if (configureAccess && identity === account && workspace?.agent.id === agent.id)
-        await configureAgent(agent.id, 'workspaces');
+        await configureAgent(agent.id, 'mode');
     } catch (e) {
       if (identity === account) {
         el('new-agent-error').textContent = '创建 Agent 失败。' + e.message;

@@ -593,6 +593,13 @@ fn access_discovery_and_temporary_routes_follow_the_run_only() {
             .is_ok()
     );
     assert!(Catalog::check_access_args(&active, temporary, &json!({})).is_ok());
+    let repeated = json!({"tool_id":"select_capabilities","entry":"direct","batch_size":2,
+        "arguments":{"ref":docs,"actions":["write"]}});
+    let (_, selection, receipt) = c.access_plan(&active, &session, &repeated).unwrap();
+    assert!(selection.is_null());
+    assert_eq!(receipt["unchanged"], true);
+    assert_eq!(receipt["status"], "active");
+    assert!(c.access_plan(&run, &session, &repeated).is_err());
     assert!(Catalog::effective_session(&active, &fixed).is_err());
     assert_eq!(actor, c.get_agent("qa", false, "first").unwrap());
     for (key, bad) in [
@@ -637,4 +644,220 @@ fn approved_file_is_a_new_leaf_and_pins_its_action() {
     let mut stale = t.clone();
     stale["revision"] = "v2".into();
     assert!(Catalog::check_access_args(&run, &stale, &good).is_err());
+}
+
+#[test]
+fn initial_assistant_has_a_single_durable_grant_without_name_magic() {
+    let home = tempfile::tempdir().unwrap();
+    let c = Catalog::open(home.path()).unwrap();
+    c.initialize_assistant("qa").unwrap();
+    c.initialize_assistant("qa").unwrap();
+    let initial = c.get_agent("qa", false, "assistant").unwrap();
+    assert_eq!(initial["name"], "Loom");
+    assert_eq!(initial["capability_mode"], "full");
+    assert_eq!(array(&c.list_agents("qa", false).unwrap()).count(), 1);
+    let normal = c
+        .create_agent("qa", false, json!({"id":"new","name":"Loom"}))
+        .unwrap();
+    assert_eq!(normal["capability_mode"], "standard");
+    assert_eq!(management::self_fields(&normal), ["instructions.self"]);
+    let tools = c.tools("qa", false, "new").unwrap();
+    for key in six::NAMES
+        .iter()
+        .copied()
+        .chain(["set_wakeup", "sessions.history"])
+    {
+        assert!(array(&tools).any(|t| t["id"] == key), "{key}");
+    }
+    assert!(!array(&tools).any(|t| t["id"].as_str().unwrap().starts_with("self.")));
+    let db = crate::store::Store::open(home.path().join("state/loom.db")).unwrap();
+    drop(db);
+    for key in ["assistant", "new"] {
+        c.delete_agent("qa", true, key, &json!({})).unwrap();
+    }
+    let reopened = Catalog::open(home.path()).unwrap();
+    reopened.initialize_assistant("qa").unwrap();
+    assert_eq!(reopened.list_agents("qa", true).unwrap(), json!([]));
+}
+
+#[test]
+fn embedded_owner_keeps_the_host_tool_ceiling_and_its_own_provisioning() {
+    let home = tempfile::tempdir().unwrap();
+    let mut c = Catalog::open(home.path()).unwrap();
+    c.builtin_limits = Arc::new(BTreeMap::from([(
+        "one".to_owned(),
+        BTreeSet::from(["set_wakeup".to_owned(), "remote_agent.inspect".to_owned()]),
+    )]));
+    c.initialize_assistant("one").unwrap();
+    assert_eq!(c.list_agents("one", false).unwrap(), json!([]));
+    for mode in ["standard", "full"] {
+        let a = c
+            .create_agent("one", true, json!({"id":mode,"capability_mode":mode}))
+            .unwrap();
+        let tools = c.selected_tools(&a).unwrap();
+        let visible = array(&tools)
+            .map(|t| t["id"].as_str().unwrap())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            visible,
+            BTreeSet::from(["set_wakeup", "remote_agent.inspect"])
+        );
+    }
+}
+
+#[test]
+fn full_follows_publications_respects_fixed_selections_and_keeps_custom_choices() {
+    let (_home, c) = oi_fixture();
+    for forged in [
+        json!({"id":"rogue","capability_mode":"full"}),
+        json!({"id":"rogue","spec":{"capability_mode":"full"}}),
+        json!({"id":"rogue","capability_mode":"new_mode"}),
+    ] {
+        assert!(c.create_agent("qa", false, forged).is_err());
+    }
+    let old = c
+        .create_agent(
+            "qa",
+            true,
+            json!({"id":"worker","allowed_selection":[],"default_selection":[]}),
+        )
+        .unwrap();
+    let enable = json!({"capability_mode":"full"});
+    assert!(
+        c.patch_agent("qa", false, "worker", enable.clone())
+            .is_err()
+    );
+    let full = c.patch_agent("qa", true, "worker", enable).unwrap();
+    assert_eq!(full["allowed_selection"], old["allowed_selection"]);
+    assert!(
+        c.patch_agent("qa", false, "worker", json!({"description":"operator"}))
+            .is_ok()
+    );
+    let mut session = json!({"id":"s","agent_id":"worker","selection":[]});
+    let snapshot = c.freeze_selection(&full, &session).unwrap();
+    let contains = |record: &Value, id: &str| array(&record["oi_bindings"]).any(|t| t["id"] == id);
+    assert!(contains(&snapshot, "office.docs.read"));
+    assert!(!contains(&snapshot, "office.manage.read"));
+    assert_eq!(
+        snapshot["selection"],
+        c.agent_details("qa", false, "worker").unwrap()["effective_default_selection"]
+    );
+    let mut admission = snapshot.clone();
+    admission["agent_id"] = "worker".into();
+    admission["agent_snapshot"] = full.clone();
+    assert_eq!(
+        Catalog::effective_session(&admission, &session).unwrap()["selection"],
+        snapshot["selection"]
+    );
+    let mut doc = c.get("tool", "office.docs.read").unwrap();
+    doc["id"] = "office.docs.new".into();
+    doc["binding"]["member"] = "new".into();
+    doc["binding"]["source"]["action"] = "new".into();
+    c.save("tool", "office.docs.new", doc, None, None).unwrap();
+    let mut set = c.get("toolset", "office.docs").unwrap();
+    set["members"]
+        .as_array_mut()
+        .unwrap()
+        .push("office.docs.new".into());
+    c.save("toolset", "office.docs", set, None, None).unwrap();
+    assert!(!contains(&snapshot, "office.docs.new"));
+    assert!(contains(
+        &c.freeze_selection(&full, &session).unwrap(),
+        "office.docs.new"
+    ));
+    session["_selection_version"] = "explicit".into();
+    let fixed = c.freeze_selection(&full, &session).unwrap();
+    assert_eq!(fixed["oi_bindings"], json!([]));
+    let custom = c
+        .patch_agent("qa", true, "worker", json!({"capability_mode":"custom"}))
+        .unwrap();
+    assert_eq!(custom["allowed_selection"], old["allowed_selection"]);
+    assert_eq!(
+        c.capabilities_for("qa", false, "worker", false).unwrap(),
+        json!([])
+    );
+    assert!(
+        !array(&c.run_tools("qa", false, "worker", &snapshot).unwrap().0)
+            .any(|v| v["source"] == "oi")
+    );
+    let standard = c
+        .patch_agent("qa", true, "worker", json!({"capability_mode":"standard"}))
+        .unwrap();
+    assert_eq!(standard["capability_mode"], "standard");
+    assert_eq!(standard["tools"], modes::standard_tools());
+    assert_eq!(management::self_fields(&standard), ["instructions.self"]);
+}
+
+#[test]
+fn upgrade_preserves_agent_identity_selection_and_history_without_granting_new_authority() {
+    let home = tempfile::tempdir().unwrap();
+    let c = Catalog::open(home.path()).unwrap();
+    let old_agent = json!({
+        "capability_mode":"full","effective_default_selection":["untrusted"],
+        "owner":"qa","id":"assistant","name":"Loom","template":{"id":"standard","source":"loom"},
+        "tools":[{"toolset":"loom.daily"},{"toolset":"loom.self"},{"tool":"self.get"}],
+        "allowed_selection":[],"default_selection":[],"instructions":{"owner":"keep","self":"work"},
+        "grants":{"tools":["self.get","custom.tool"],"operations":["self.update","custom.action"]}
+    });
+    let path = c.agent_path("assistant").unwrap();
+    let old = c
+        .save(
+            "agent",
+            "assistant",
+            management::normalized(old_agent).unwrap(),
+            Some(""),
+            Some(&path),
+        )
+        .unwrap();
+    // Model a database last opened before the catalog capability migration.
+    c.db()
+        .unwrap()
+        .execute(
+            "DELETE FROM catalog_steps WHERE step='capability-modes'",
+            [],
+        )
+        .unwrap();
+    let upgraded = Catalog::open(home.path()).unwrap();
+    upgraded.initialize_assistant("qa").unwrap();
+    let migrated = upgraded.get_agent("qa", false, "assistant").unwrap();
+    assert_eq!(migrated["capability_mode"], "custom");
+    assert!(migrated.get("effective_default_selection").is_none());
+    assert_eq!(migrated["tools"], json!([{"toolset":"loom.daily"}]));
+    assert_eq!(
+        migrated["grants"],
+        json!({"tools":["custom.tool"],"operations":["custom.action"]})
+    );
+    assert_eq!(migrated["system_prompt"], old["system_prompt"]);
+    assert_eq!(migrated["default_selection"], old["default_selection"]);
+    assert!(management::self_fields(&migrated).is_empty());
+    assert!(
+        !array(&upgraded.tools("qa", false, "assistant").unwrap()).any(|t| t["id"] == "set_wakeup")
+    );
+    assert_eq!(
+        upgraded
+            .version("agent", "assistant", old["revision"].as_str().unwrap())
+            .unwrap(),
+        old
+    );
+    let declaration: Value = serde_yaml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(declaration["tools"], migrated["tools"]);
+    assert_eq!(declaration["capability_mode"], "custom");
+    assert!(
+        upgraded
+            .patch_agent(
+                "qa",
+                true,
+                "assistant",
+                json!({"tools":[{"toolset":"loom.self"}]})
+            )
+            .is_err()
+    );
+    drop(upgraded);
+    assert_eq!(
+        Catalog::open(home.path())
+            .unwrap()
+            .get_agent("qa", false, "assistant")
+            .unwrap(),
+        migrated
+    );
 }

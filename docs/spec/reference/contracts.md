@@ -7,7 +7,7 @@
 | 调用方的意图 | 使用的入口 | 结果如何认定 |
 | --- | --- | --- |
 | 定义或查询 Agent、插件与 OIS 连接 | WebUI 使用 RA 授权接口，按各类资源的权限操作 | 读回已生效修订，另核对 OI 的发布、授权和 Session 选择 |
-| 维护同一份 Agent 定义 | 自身用 `loom.self`，跨 Agent 管理使用获准的 `remote-agent` 实例操作。WebUI 使用 RA API，获专门授权时也可使用 [Filesystem · RA HOME](home.md#ra-home) | [管理入口](agent-management.md)复用资源校验，按期望修订写入。版本过期返回冲突，校验失败保留有效定义。 |
+| 维护同一份 Agent 定义 | [本地六个动作](agent-management.md#actions)、对外授权的 `remote-agent` OIApp 或管理台 API | 复用资源校验，按修订提交。版本过期返回冲突，校验失败保留有效定义。 |
 | 按模板创建 Agent | 插件可以声明提供的模板 YAML，也可以声明自己消费的 Agent 配置 schema（候选键 `agent_config_schema`）。创建时由宿主按目标插件实例校验配置、工具绑定及调用者权限 | 生效配置随新 Agent 的修订保存，对应实例通过 `ctx.agent_config` 读取自己的配置。插件实例的 Settings 独立管理。[模板与 Agent 修订](home.md#agent-templates) |
 | 配置插件 | 统一的 `/api/settings/{plugin}` 资源。宿主负责按插件声明校验配置，并把本次生效值交给插件的 `ctx` | 插件以生效版本工作；应能区分配置已提交与运行侧已应用 |
 | 上报、留档或交办 | 上报 Event，再按意图向 Agent 或 Session 定向投递。投递安排支持直接、定时、按条件三种方式，用户可通过 API 配置，也可授权 Agent 管理同一份安排 | 入箱、接收方已处理、Run 已完成是三个可区分的结果。只将资料投给 Session 时可以没有 Run |
@@ -236,14 +236,14 @@ Rust 宿主通过 `PluginProvider` 加载和调用扩展，首版使用 `LuaPlug
 
 ### RA 内置工具与 OI 执行的边界
 
-模型只按目录中的 `snake_case` 名称调用，例如 `ask_user`、`self_get` 和 `device_apps`。管理接口、工具绑定和授权名单仍使用内部 ID。原生声明和受限委托按[同一规则](oi-http-workspaces.md#tool-exposure)解析名称与目标。
+模型只按目录中的 `snake_case` 名称调用，例如 `ask_user`、`remote_agent_inspect` 和 `device_apps`。管理接口、工具绑定和授权名单仍使用内部 ID。原生声明和受限委托按[同一规则](oi-http-workspaces.md#tool-exposure)解析名称与目标。
 
 按操作实际管理的对象划分职责。`direct` 和 Code Mode 描述模型怎样发起调用，不能决定调用在哪里执行或扩大权限。
 
 | 操作 | 执行与授权 |
 | --- | --- |
-| 当前 Agent 的定义、上下文、会话历史、Note 和 Goal | RA 按当前身份和授权提供内置能力。[`loom.self`](agent-management.md#self) 只作用于当前 Agent，维护自身无需连接 OIS。 |
-| 管理其他 Agent、指定会话、运行与共享资源 | Agent 使用按需发布的 [`remote-agent` 实例操作](agent-management.md#actions)。WebUI/API 与内置工具复用 RA 的资源校验。插件管理权不附带宿主文件和进程访问权。 |
+| 当前 Agent 的定义、上下文、会话历史、Note 和 Goal | RA 按当前身份和授权提供内置能力。[自身设置](agent-management.md#self)使用 `target=self`，受自改字段范围约束，无需连接 OIS。 |
+| 管理其他 Agent、指定会话、运行与共享资源 | 同部署以本地六个动作核对所有者和能力模式，跨部署使用获准的 [管理实例](agent-management.md#actions)。插件管理权不附带宿主文件和进程访问权。 |
 | `search_tools` 与 [`refresh_context({"scopes":["tools"]})`](oi-http-workspaces.md#refresh-tools) | 前者检索本轮目录，后者按[刷新范围](agent-management.md#refresh-context)工作。只刷新工具时，由 RA 复核当前 Session 已批准的范围并返回刷新结果。刷新成功后原 Run 从下一次 ModelCall 使用新目录。原生工具、搜索和 Code Mode 同步采用新的签名和目标。刷新不能替代配对、选择实例或审批。[在途调用规则](../architecture/runtime.md#run-tool-refresh) |
 | 文件工具、Shell、外部 MCP 与模型提交的程序 | RA 按原 ToolCall 记录授权及绑定，经 OI 交给目标实现。即便 `code_exec` 是模型的直接入口，程序仍由 [Code Mode OIApp](../architecture/oi-integration.md#code-mode) 执行。若目标是 RA HOME，文件调用也经过 OIS，由 RA 自己提供受限文件契约。 |
 
@@ -356,8 +356,8 @@ Code Mode 的 Lua 执行环境由 OI 提供。压缩设计可对照[归档中的
 | 能力 | 入口 | 应能演示的行为 |
 | --- | --- | --- |
 | 日常查询 | `sessions_history()`、`events_search(scope: current_agent_inbox)`、`write_note`、`search_notes`、`read_note` | 从调用上下文绑定身份，回看当前会话历史或直接收件，并按权限使用 [Note](#notes)。 |
-| 当前 Agent | `loom.self` | 查看自己，按字段授权调整配置、预览、恢复与刷新。 |
-| RA 管理 | `remote-agent` 的获准实例成员 | 按操作和目标独立授权，允许只交办、只查询或开放限定的修改。 |
+| 当前 Agent | `remote_agent_inspect`、`remote_agent_preview`、`remote_agent_apply` | 查询自身，按自改范围试算、修改或恢复。 |
+| RA 管理与交办 | [六个 Action](agent-management.md#actions) | 含 `remote_agent_dispatch`、`remote_agent_control` 和 `remote_agent_track`，按操作和目标核权，可单独授权交办。 |
 | 查实例和读指南 | `harness.inspect`、`harness.docs` | 查询可见版本和匹配的扩展指南。查阅文档独立于安装和启用权限。 |
 | 开发与验证扩展 | 授权的插件开发工具与实例管理操作 | 提交获准的版本，通过真实调用核对实际执行的插件、版本及结果。旧绑定见[迁移规则](agent-management.md#migration)。 |
 | 按需开启工具（候选） | `tool_access.activate`、绑定上的 `activation` | 临时开启只作用于本 Run。`refresh_context({"scopes":["tools"]})` 不开启未选工具集。 |

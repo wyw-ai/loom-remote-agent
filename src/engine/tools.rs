@@ -7,6 +7,7 @@ pub(super) mod errors;
 mod host;
 pub(crate) mod install;
 mod refresh;
+mod management;
 mod skill_refresh;
 use crate::catalog::ToolScope;
 use crate::context::NoteReadOptions;
@@ -569,11 +570,8 @@ async fn invoke(app: &App, w: &Work, dir: &[Value], call: &Value) -> Result<Valu
                 app.db.update_call(w,"tool_call",s(call,"id")?,json!({"status":"awaiting_input","question":s(args,"question")?}))?;
                 Ok(pending(s(call,"id")?))
             }
-            "self.get"|"self.history"|"self.capabilities"|"self.update"|"self.restore"=>Ok(app.catalog.self_call(&w.run,&snapshot,call).map_err(anyhow::Error::msg)?),
+            name if tool["source"]=="builtin" && name.starts_with("remote_agent.")=>management::invoke(app,w,&snapshot,call).await,
             "sessions.history"=>Ok(host::history_for_tool(app.db.history(owner,sid)?)),
-            "context.preview" if args.get("routing_cases").is_some() || args["patch"].get("matter").is_some() =>
-                Ok(app.catalog.self_call(&w.run,&snapshot,call).map_err(anyhow::Error::msg)?),
-            "context.preview"=>super::preview_change(app,owner,sid,agent,args.get("patch")),
             "events.search"=>{
                 if args["scope"]!="current_agent_inbox"{bail!("unsupported event scope")}
                 let deliveries=app.db.list(owner,"delivery",None)?;
@@ -702,7 +700,7 @@ mod alias_tests {
     #[test]
     fn public_names_are_unambiguous_and_raw_ids_are_not_an_alternate_spelling() {
         let dir = [
-            json!({"id":"self.get","direct":true}),
+            json!({"id":"remote_agent.inspect","direct":true}),
             json!({"id":"device_apps","source":"builtin","direct":true}),
             json!({"id":"office.docs.lookup","source":"oi","model_name":"documents_lookup","direct":false}),
         ];
@@ -712,9 +710,9 @@ mod alias_tests {
             })
             .ok()
         };
-        assert_eq!(program("self_get"), Some("self.get"));
+        assert_eq!(program("remote_agent_inspect"), Some("remote_agent.inspect"));
         assert_eq!(program("documents_lookup"), Some("office.docs.lookup"));
-        for old in ["self.get", "self_dget", "office.docs.lookup", "device_apps"] {
+        for old in ["remote_agent.inspect", "self_dget", "office.docs.lookup", "device_apps"] {
             assert_eq!(program(old), None);
         }
     }

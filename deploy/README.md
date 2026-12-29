@@ -112,21 +112,26 @@ python scripts/deploy.py --bundle release --state .loom/deployment --workspace .
 
 脚本在回环地址启动 OIS、OIC 和 RA，使用独立的工作目录和安装记录。`--ois-port` 与 `--bind` 可调整监听地址。首次建好后从 `.loom/deployment/ra/admin-token` 读取管理凭据。按 Ctrl+C 停止脚本本次启动的进程。重跑时使用相同目录、端口、授权和后端，切换部署应选择单独的状态目录。请将状态目录放在仅自己可读写的位置，特别是在 Windows 的共享磁盘上。
 
-## 可选的 Agent 管理与文件维护
+## 本机 Agent 与可选的外部管理
 
-全新联合部署默认不发布 `remote-agent` 和 `ra-home`。Agent 维护自身使用 RA 内置的 `loom.self`，不需要给它开放管理 Service。要让一个 Agent 操作其他 Agent，首次启动时可把以下策略保存为 `management.json`。示例只允许 ID 为 `assistant` 的调用者读取 `research` 并修改其简介。
+全新部署首次启动时，API 进程在只有一个可信管理员所有者时创建 `assistant`（Loom），默认全量。多个管理员所有者并存时用 `LOOM_OI_LOCAL_OWNER` 指定其中一位。使用 `LOOM_ALLOWED_BUILTINS_JSON` 限定工具的嵌入式所有者沿用宿主初始化。已存在 Agent 的部署保持原配置。首次创建和迁移使用数据库标记，重启、增加副本或删除最后一个 Agent 都不会自动再造全量助手。
+
+普通用户新建助手默认标准能力。登录后在 Agent 设置中选择标准、自定义或全量。让 Loom 在本站创建其他助手并交办，无需先给 OIS 发布管理 App。按[绘图助手示例](../docs/spec/reference/agent-management.md#actions)核对助手 ID、实际装配能力和最终结果。
+
+**按需发布。** 联合部署默认不向外发布管理操作。其他应用或另一套 RA 需要经 OIS 调用时，首次启动可把以下策略保存为 `management.json`。实例只允许指定调用者读取 `research` 并修改简介。按实际 ID 替换示例。
 
 ```json
 {
   "caller_agents": ["assistant"],
   "agents": ["research"],
-  "actions": ["get_agent", "update_agent"],
+  "actions": ["inspect", "preview", "apply"],
+  "operations": ["agent.read", "agent.update"],
   "read_fields": ["name", "description"],
   "fields": ["description"]
 }
 ```
 
-手动部署时提供策略文件。Compose 部署改用 `LOOM_RA_MANAGEMENT` 传入 JSON 原文。两种方式任选其一。
+手动部署用策略文件，Compose 用 `LOOM_RA_MANAGEMENT` 传入 JSON 原文，二者任选其一。
 
 ```sh
 python scripts/deploy.py --bundle release --state .loom/deployment --workspace .loom/projects --ra-management management.json
@@ -136,15 +141,18 @@ python scripts/deploy.py --bundle release --state .loom/deployment --workspace .
 LOOM_RA_MANAGEMENT="$(cat management.json)" docker compose up -d --build
 ```
 
-1. 启动脚本将获准的成员逐个绑定到 RA 的 SDK 通道 `ra-main` 和 OIS 的普通 Service。签名密钥只在已配置的两端使用。启用主体透传的 peer 不参与消费端密钥自动分发。
-2. 在 WebUI 创建目标 `research`，使用真实的 Agent ID。给 `assistant` 授权并绑定 `remote-agent`，为新会话选中该 Service。发布策略、Agent 授权和 Session 选择都需要满足。名称、模板和知道工具名都不授予权限。
-3. 让 `assistant` 用 `search_tools` 查找 `remote-agent_get_agent`，经 Code Mode 读取 `research` 的修订。修改简介时调用 `remote-agent_update_agent`，带上 `agent_id`、`expected_revision` 和 `patch.description`。从 WebUI 读回结果，确认没有改动其他字段。代码无需携带调用者身份。
-4. `actions` 和 `caller_agents` 必须显式列出。按需指定 `agents`、可读字段 `read_fields`、可修改字段 `fields`、`plugins`、`packages`、`models`。允许创建后继续管理由同一调用者创建的 Agent，还需开启 `allow_created_agents` 并分别授予所需 Action。可以在 `delegate` 中固定新 Agent 的 `grants`、`allowed_workspaces`、`workspace_policy` 和 `self_management`。例如 `"delegate":{"self_management":{"enabled":true,"fields":["description"]}}` 允许新 Agent 修改自身简介。完整参数见[管理契约](../docs/spec/reference/agent-management.md#actions)。
-5. 联合部署如需发布 `install_plugin`，须同时列出允许的 `packages` 并以 `source_digests[包名][版本]` 锁定已审核的 `source` 对象。摘要为 RA 对该对象序列化后计算的 SHA-256 小写十六进制字符串。另在 `plugins` 授予同名实例时，安装会创建禁用的实例。要启用它还需 `update_plugin`、`fields` 中的 `enabled` 和当前实例修订。
+脚本将选定的 `remote-agent` 操作绑定到 SDK 通道 `ra-main` 和 OIS 实例授权。签名密钥只在两端使用，启用主体透传的 peer 不参与消费端密钥自动分发。调用方须已获该实例和相关操作的使用权。通过实例调用 `inspect` 读取 `{"resource":"agent","target":"research"}`，用 `preview` 提交 `{"resource":"agent","operation":"update","target":"research","desired":{"description":"整理研究资料"}}`。核对后仅将返回的 `plan_ref` 交给 `apply`。在管理台读取新修订并检查其他字段未变。
 
-已有维护脚本需要按文件读写 `agents/assistant/agent.yaml` 时，另加 `--ra-home` 或设置 `LOOM_RA_HOME=1`。新部署的独立凭据存放在 `<状态目录>/ois/home-token`，Compose 对应 OIS 容器中的 `/var/loom/ois/home-token`。不要把该凭据交给模型。维护脚本读取 `revision`，写入时提供 `expected_revision`，配置冲突后先重读。该入口不属于项目工作区。
+`caller_agents` 和 `actions` 必填。按需约束 `operations`、`preview_only`、目标、字段、模型、插件和包。允许创建后继续管理由同一调用者创建的助手，还需开启 `allow_created_agents` 并授予实际操作。`delegate` 可固定新助手的 `grants`、`allowed_selection` 与 `self_management`。安装插件时用 `source_digests[包名][版本]` 锁定审批过的来源。详见[授权与修订](../docs/spec/reference/agent-management.md#revisions)。
 
-首次初始化会保存 `ra/exports.json` 及匹配的 `ois/ois.yaml`。重启读取已保存的发布策略，移除启动参数不会撤回授权。已有部署缺少发布策略、两端的受管 Service 或 RA 连接配置不一致时，联合初始化会报错停止。请恢复配套的策略和配置，或用新的状态目录显式初始化。脚本不会从 OIS 反推授权，`ra-home` 只使用独立的 `OI_HOME` 凭据。
+**已有部署升级。** 首次初始化保存 `ra/exports.json` 和配套 OIS 配置，重启沿用已保存策略。旧版联合部署切换前停止该组合的配置写入，备份整个状态目录与数据库并验证可恢复。运行以下命令先检查计划和受影响文件，再应用。脚本核对原授权，逐项转换委托范围，撤下旧的文件维护入口，生成带核验的原始配置备份。配置不一致时先复核，不能从发现的服务猜测授权。
+
+```sh
+python scripts/migrate_management.py --state .loom/deployment
+python scripts/migrate_management.py --state .loom/deployment --apply
+```
+
+新版本首次启动另行迁移 Agent 数据，不会自动提升已有用户的权限。重新核对原助手的所有者、指令、会话选择与已获授权。回滚须配套恢复旧二进制、原配置和切换前的数据库快照。独立 OIS 不由此脚本改写。
 
 变更已部署的范围时同步审查 RA 入口和 OIS 成员、凭据及授权，切换到主体透传前轮换曾由自动配对分发的签名密钥。`--reuse-oi` 不改外部 OIS，须由管理员在双方分别配置后接入。
 
@@ -171,7 +179,15 @@ LOOM_RA_MANAGEMENT="$(cat management.json)" docker compose up -d --build
 
 1. 新建部署会在独立 OIC 安装 Code Mode，再由 Workspace Bundle 创建 `local` 项目。已有部署只读取可见项目。启动输出分别报告目录中的执行器、项目和模型配置。目录可见不代表 Agent 已获授权或执行器可运行。
 2. 登录后选择初始 `assistant`，新建 Session 并选择 `local`。模型可用时，让它通过 Shell 写入一个测试文件，再用文件工具读取。新增第二个项目后，可在同一 Session 分别读取两边的同名文件。
-3. 显式启用 `ra-home` 后，检查时只使用已发布的逻辑路径 `agents/assistant/agent.yaml`。写入须带上读取时的 `expected_revision`。工作区文件和 RA 的配置由不同接口管理。
+3. 用 Loom 查看当前能力，创建标准助手并交办一次。核对同一操作的受理回执、终态和结果。普通项目文件不影响 RA 配置。
 4. 若看不到 Code Mode，请检查 OIC 上的 `code-mode` 实例、`execute` 的发布和委托授权，以及 RA 的原生连接。缺少模型时可先登录并检查目录，再配置模型。默认不会把任意主机的安装权授给初始 Agent。
 
-源仓库中的 `tests/deployment_e2e.py` 验证实际部署、复用、逻辑 HOME、工作区，以及通过 Code Mode 发现、读取、新建和修改 Agent 与拒绝越权写入。指定 `LOOM_DATABASE_URL` 时还会启动独立 HOME 的第二个 RA 进程，核对修改、新建和会话、Run、事件查询结果。`tests/oi_install_browser_e2e.py --native` 使用真实 OIS、OIC、浏览器和两个不同 HOME 验证安装审批、当前 Session 生效、撤权及跨实例继续运行。执行这些测试前使用独立的测试数据库和 Redis。
+源仓库中的 `tests/deployment_e2e.py` 验证实际部署、复用、管理动作、工作区，以及通过 Code Mode 发现、读取、新建和修改 Agent 与拒绝越权写入。指定 `LOOM_DATABASE_URL` 时还会启动独立 HOME 的第二个 RA 进程，核对修改、新建和会话、Run、事件查询结果。`tests/oi_install_browser_e2e.py --native` 使用真实 OIS、OIC、浏览器和两个不同 HOME 验证安装审批、当前 Session 生效、撤权及跨实例继续运行。执行这些测试前使用独立的测试数据库和 Redis。
+
+### 验证共享 PostgreSQL 的首次启动与升级
+
+准备 Python 的 `psycopg`、PostgreSQL 可执行目录和新旧两版 RA。旧版需支持 Session 选择且尚未引入能力模式。测试脚本会自行创建临时数据库和相互独立的 HOME，只监听回环地址。只验证首次启动时可省略 `--old-bin`。
+
+```sh
+python tests/agent_modes_pg_e2e.py --pg-bin /path/to/postgres/bin --bin /path/to/new/loom-harness --old-bin /path/to/old/loom-harness
+```

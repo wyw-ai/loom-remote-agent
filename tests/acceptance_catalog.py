@@ -423,7 +423,10 @@ class CatalogAcceptance(unittest.TestCase):
 
     def bound_tools(self, agent):
         directory = self.api("GET", f"agents/{agent}/tools")
-        fixed = {"self.get", "self.capabilities", "self.history", "context.preview"}
+        fixed = {
+            f"remote_agent.{action}"
+            for action in ("inspect", "preview", "apply", "dispatch", "control", "track")
+        }
         self.assertTrue(fixed.issubset(t["id"] for t in directory))
         return [t for t in directory if t["id"] not in fixed]
 
@@ -449,7 +452,9 @@ class CatalogAcceptance(unittest.TestCase):
         self.agent("referenced")
         sid = self.session("referenced")
         self.admin("DELETE", "agents/referenced", expected=409)
-        self.assertEqual(self.api("GET", "sessions/" + sid)["unselected_toolsets"], [])
+        session = self.api("GET", "sessions/" + sid)
+        self.assertEqual(session["agent_id"], "referenced")
+        self.assertEqual(session["selection"], [])
 
     def test_01_home_templates_and_versions(self):
         ids = {x["id"] for x in self.api("GET", "agent-templates")}
@@ -825,7 +830,7 @@ class CatalogAcceptance(unittest.TestCase):
         _, calls = self.run_tools(
             sid,
             [
-                "return tools.call('self_get',{})",
+                "return tools.call('remote_agent_inspect',{resource='agent',target='self'})",
                 "return tools.call('sessions_history',{})",
                 "return tools.call('events_search',{scope='current_agent_inbox'})",
                 "return tools.call('write_note',{description='example',body='actual note'})",
@@ -836,7 +841,7 @@ class CatalogAcceptance(unittest.TestCase):
         def get(name):
             return next(c for c in calls if c["tool_id"] == name)
 
-        self.assertEqual(get("self.get")["result"]["id"], "daily")
+        self.assertEqual(get("remote_agent.inspect")["result"]["id"], "daily")
         self.assertIn("SESSION_ONLY", json.dumps(get("sessions.history")["result"]))
         self.assertNotIn("DIRECT_ONLY", json.dumps(get("sessions.history")["result"]))
         self.assertEqual([e["id"] for e in get("events.search")["result"]], [e2])
@@ -896,7 +901,7 @@ class CatalogAcceptance(unittest.TestCase):
         self.admin("POST", "mcp/connections/cilog/build/refresh", {})
         base = [
             {"toolset": x}
-            for x in ["loom.daily", "plugins.authoring", "loom.self"]
+            for x in ["loom.daily", "plugins.authoring"]
         ]
         self.agent(
             "author",
@@ -922,8 +927,11 @@ class CatalogAcceptance(unittest.TestCase):
             if c["tool_id"] == "cilog.build.build_report"
         )
         package = """return function(loom) loom.register_tool({id='code',input_schema={type='object',properties={note_ref={type='string'}}},handler=function(ctx,args) return ctx.read_note(args.note_ref):match('E%d+') end}) end"""
-        revision = self.api("GET", "agents/author")["revision"]
-        bind = "return tools.call('self_update',{expected_revision='%s',patch={tools={{toolset='loom.daily'},{toolset='plugins.authoring'},{toolset='loom.self'},{tool='extract.code'}}}})" % revision
+        bind = """local plan = tools.call('remote_agent_preview', {
+          resource='agent', operation='update', target='self',
+          desired={tools={{toolset='loom.daily'},{toolset='plugins.authoring'},{tool='extract.code'}}}
+        })
+        return tools.call('remote_agent_apply', {plan_ref=plan.plan_ref})"""
         _, calls = self.run_tools(
             sid,
             [
@@ -935,7 +943,7 @@ class CatalogAcceptance(unittest.TestCase):
                 bind,
             ],
         )
-        self.assertEqual(next(c for c in calls if c["tool_id"] == "self.update")["result"]["effective"]["tools"], "next_run_or_refresh")
+        self.assertEqual(next(c for c in calls if c["tool_id"] == "remote_agent.apply")["result"]["effective"]["tools"], "next_run_or_refresh")
         _, calls = self.run_tools(
             sid,
             [
@@ -965,7 +973,7 @@ class CatalogAcceptance(unittest.TestCase):
         _, denied = self.run_tools(
             sid,
             [
-                "return tools.call('self_update',{id='stranger',expected_revision='bogus',patch={description='bad'}})",
+                "return tools.call('remote_agent_preview',{resource='agent',operation='update',target='stranger',desired={description='bad'}})",
                 "return tools.call('plugins_set_enabled',{id='cilog',enabled=false})",
                 "return tools.call('plugins_set_enabled',{id='extract',enabled=false})",
             ],
@@ -1504,7 +1512,9 @@ class CatalogAcceptance(unittest.TestCase):
         model_calls = self.api("GET", f"runs/{run['id']}/model-calls")
         self.assertCountEqual(
             [t["function"]["name"] for t in model_calls[0]["tools"]],
-            ["direct_record", "code_exec", "self_get", "self_capabilities", "self_history", "context_preview", "search_tools", "refresh_context"],
+            ["direct_record", "code_exec", "remote_agent_inspect", "remote_agent_preview",
+             "remote_agent_apply", "remote_agent_dispatch", "remote_agent_control", "remote_agent_track",
+             "search_tools", "refresh_context"],
         )
         native, outer, child = calls
         self.assertEqual((native["entry"], native["tool_id"]), ("direct", "direct.record"))

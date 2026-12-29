@@ -120,19 +120,9 @@ fn live_main_binding_required_for_preview_publication_restore_and_history() {
         .unwrap();
     let main = json!({"owner":"owner","agent_id":"observer","matter_id":"life","session_id":m["session_id"],"agent_snapshot":a});
     let call = |run: &Value, name: &str, args: Value, key: &str| {
-        c.self_call(
-            run,
-            &json!([]),
-            &json!({"id":key,"tool_id":name,"arguments":args}),
-        )
+        c.own_resource(run, &json!([]), name, &args, key)
     };
-    let view = call(
-        &main,
-        "self.get",
-        json!({"fields":["matter.routing"]}),
-        "get",
-    )
-    .unwrap();
+    let view = call(&main, "get", json!({"fields":["matter.routing"]}), "get").unwrap();
     assert_eq!(view["matter"]["default_code"], DEFAULT);
     assert_eq!(view["writable_fields"], json!(["matter.routing"]));
     let patch = json!({"matter":{"routing":{"code":r#"return function(ctx)
@@ -157,14 +147,14 @@ fn live_main_binding_required_for_preview_publication_restore_and_history() {
     ] {
         let mut other = main.clone();
         merge(&mut other, &op);
-        assert!(call(&other, "context.preview", proposal.clone(), "preview").is_err());
+        assert!(call(&other, "preview", proposal.clone(), "preview").is_err());
         assert_eq!(
-            call(&other, "self.get", json!({}), "get").unwrap()["writable_fields"],
+            call(&other, "get", json!({}), "get").unwrap()["writable_fields"],
             json!([])
         );
-        assert!(call(&other, "self.update", save.clone(), "attempt").is_err());
+        assert!(call(&other, "update", save.clone(), "attempt").is_err());
     }
-    let preview = call(&main, "context.preview", proposal, "preview").unwrap();
+    let preview = call(&main, "preview", proposal, "preview").unwrap();
     assert_eq!(preview["routing"][0]["current"]["kind"], "receive");
     assert_eq!(preview["routing"][0]["draft"]["slot"], 1);
     assert_eq!(preview["routing"][1]["draft"]["kind"], "receive");
@@ -178,22 +168,22 @@ fn live_main_binding_required_for_preview_publication_restore_and_history() {
         assert!(
             call(
                 &main,
-                "self.update",
+                "update",
                 json!({"patch":invalid,"expected_revision":a["revision"]}),
                 "bad"
             )
             .is_err()
         );
     }
-    let saved = call(&main, "self.update", save.clone(), "publish").unwrap();
+    let saved = call(&main, "update", save.clone(), "publish").unwrap();
     assert_eq!(saved["effective"]["matter.routing"], "next_admission");
-    assert!(call(&main, "self.update", save, "stale").is_err());
+    assert!(call(&main, "update", save, "stale").is_err());
     let current = c.get_agent("owner", false, "observer").unwrap();
     assert_eq!(matter_route(&current, &cases[0]).unwrap()["slot"], 1);
-    let history = call(&main, "self.history", json!({}), "history").unwrap();
+    let history = call(&main, "history", json!({}), "history").unwrap();
     assert_eq!(history["items"][0]["matter_id"], "life");
     let restore = json!({"revision":a["revision"],"expected_revision":saved["revision"]});
-    call(&main, "self.restore", restore, "restore").unwrap();
+    call(&main, "restore", restore, "restore").unwrap();
     let original = c.get_agent("owner", false, "observer").unwrap();
     assert_eq!(original["matter"]["main_id"], "life");
     assert_eq!(
@@ -208,7 +198,7 @@ fn live_main_binding_required_for_preview_publication_restore_and_history() {
     )
     .unwrap();
     assert_eq!(
-        call(&main, "self.get", json!({}), "get").unwrap()["writable_fields"],
+        call(&main, "get", json!({}), "get").unwrap()["writable_fields"],
         json!([])
     );
 }

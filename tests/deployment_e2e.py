@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -48,18 +49,11 @@ def scenario(bundle, root):
             {
                 "caller_agents": ["manager"],
                 "agents": ["research", "assistant"],
-                "actions": [
-                    "create_agent",
-                    "get_agent",
-                    "list_agents",
-                    "update_agent",
-                    "list_sessions",
-                    "get_run",
-                    "list_events",
-                    "list_runs",
-                    "install_plugin",
-                    "get_plugin",
-                    "update_plugin",
+                "actions": ["inspect", "preview", "apply", "dispatch", "control", "track"],
+                "operations": [
+                    "agent.list", "agent.read", "agent.update", "agent.create",
+                    "session.list", "run.list", "run.events", "run.read",
+                    "runtime.plugin", "runtime.install_plugin", "runtime.update_plugin",
                 ],
                 "packages": ["proof-tools"],
                 "plugins": ["proof-tools"],
@@ -82,7 +76,6 @@ def scenario(bundle, root):
         role="native",
         reuse_oi=False,
         ra_management=policy,
-        ra_home=True,
     )
     base = "http://" + args.bind + "/api/"
 
@@ -145,11 +138,9 @@ def scenario(bundle, root):
     def management(peer, project_sid):
         def visible():
             catalog = api("agents/assistant/capabilities?all=true")
-            assert not any(r["app"] == "ra-home" for r in catalog)
             return next((r for r in catalog if r["app"] == "remote-agent" and r["ready"]), None)
 
         remote = eventually(visible)
-        ts = remote["instance"] + "." + remote["instance_ref"]
         assert sorted(r["name"] for r in remote["actions"]) == sorted(json.loads(policy.read_text())["actions"])
         api("agents", {"id": "research", "name": "Research", "description": "before"})
         revision = api("agents/research")["revision"]
@@ -164,50 +155,41 @@ def scenario(bundle, root):
         def check_replica(path):
             return deploy.api(peer, path, (root / "ra/admin-token").read_text())
 
-        found = run_calls(sid, "search_tools", {"query": "remote_agent_list_agents"})
-        assert "remote_agent_list_agents" in str(found[0]["result"]), found[0].get(
-            "error"
-        )
-        assert any(
-            c["tool_id"] == ts + ".list_agents" and "research" in str(c.get("result"))
-            for c in found
-        ), [(c["tool_id"], c.get("error")) for c in found]
-        assert all(
-            not t["function"]["name"].startswith("remote_agent_")
-            for t in model.models[-1]["tools"]
-        )
+        model.search_only = True
+        found = run_calls(sid, "search_tools", {"query": "oi_remote_agent_inspect"})
+        assert "oi_remote_agent_inspect" in str(found[0]["result"]), found[0].get("error")
 
-        def call(session, action, extra=""):
-            code = f"return tools.call('remote_agent_{action}', {{agent_id='research'{extra}}})"
+        def call(session, action, body):
+            # The outer target selects an OIS instance. A remote action's
+            # target selects an Agent/session and lives in its arguments.
+            if action in ("inspect", "preview", "dispatch", "control"):
+                body = "arguments={" + body + "}"
+            code = f"return tools.call('oi_remote_agent_{action}', {{{body}}})"
             calls = run_calls(session, "code_exec", {"code": code})
             assert calls[0]["external_dispatch"]["transport"] == "core"
             return calls
 
-        calls = call(sid, "get_agent")
+        def apply(body):
+            preview = call(sid, "preview", body)
+            ref = re.search(r"plan_[0-9a-f-]+", str(preview[0].get("result")))
+            assert ref, [(c["tool_id"], c.get("error"), str(c.get("result"))[:260]) for c in preview]
+            return call(sid, "apply", f"plan_ref='{ref.group()}'")
+
+        calls = call(sid, "inspect", "resource='agent',target='research'")
         assert "Research" not in str(calls[0].get("result"))
         assert "before" in str(calls[0].get("result")) and revision in str(
             calls[0]["result"]
         ), [(c["tool_id"], c.get("error"), str(c.get("result"))[:260]) for c in calls]
-        edit = f",expected_revision='{revision}',patch={{description='after'}}"
-        call(manager("unauthorized"), "update_agent", edit)
-        call(
-            sid,
-            "update_agent",
-            f",expected_revision='{revision}',patch={{name='denied'}}",
-        )
+        edit = "resource='agent',operation='update',target='research',desired={description='after'}"
+        for who, body in ((manager("unauthorized"), edit), (sid, edit.replace("description", "name"))):
+            assert "plan_ref" not in str(call(who, "preview", body)[0].get("result"))
         assert api("agents/research")["revision"] == revision
-        calls = call(sid, "update_agent", edit)
+        calls = apply(edit)
         research = api("agents/research")
         assert (
             research["description"] == "after" and research["revision"] != revision
         ), [(c["tool_id"], c.get("error"), str(c.get("result"))[:260]) for c in calls]
-        created = run_calls(
-            sid,
-            "code_exec",
-            {
-                "code": "return tools.call('remote_agent_create_agent', {name='Fresh',spec={description='Assigned'}})"
-            },
-        )
+        created = apply("resource='agent',operation='create',desired={name='Fresh',description='Assigned'}")
         fresh = next((a for a in api("agents") if a["name"] == "Fresh"), None)
         assert fresh and fresh["id"] in str(created[0]["result"]), [
             (c["tool_id"], c.get("error")) for c in created
@@ -216,13 +198,7 @@ def scenario(bundle, root):
             "enabled": True,
             "fields": ["description"],
         }
-        read = run_calls(
-            sid,
-            "code_exec",
-            {
-                "code": f"return tools.call('remote_agent_get_agent', {{agent_id='{fresh['id']}'}})"
-            },
-        )
+        read = call(sid, "inspect", f"resource='agent',target='{fresh['id']}'")
         assert "Assigned" in str(read[0]["result"])
         assert check_replica("agents/research")["revision"] == research["revision"]
         assert check_replica("agents/" + fresh["id"])["name"] == "Fresh"
@@ -230,13 +206,12 @@ def scenario(bundle, root):
             r["id"] for r in check_replica("runs") if r["session_id"] == project_sid
         )
         for action, selection, expected in (
-            ("list_sessions", "agent_id='assistant'", project_sid),
-            ("list_runs", f"session_id='{project_sid}'", rid),
-            ("list_events", f"run_id='{rid}'", rid),
-            ("get_run", f"run_id='{rid}'", project_sid),
+            ("inspect", "resource='session',view='list',target='assistant'", project_sid),
+            ("track", f"session_id='{project_sid}'", rid),
+            ("track", f"view='events',run_id='{rid}'", rid),
+            ("track", f"run_id='{rid}'", project_sid),
         ):
-            code = f"return tools.call('remote_agent_{action}', {{{selection}}})"
-            calls = run_calls(sid, "code_exec", {"code": code})
+            calls = call(sid, action, selection)
             assert expected in str(calls[0].get("result")), [
                 (c["tool_id"], c.get("error"), str(c.get("result"))[:260])
                 for c in calls
@@ -245,28 +220,20 @@ def scenario(bundle, root):
         # update is needed to enable the new instance.
         source_table = ",".join(f"{k}={v!r}" for k, v in release.items())
         install = (
-            "return tools.call('remote_agent_install_plugin', {package='proof-tools',version='1',source={"
+            "resource='runtime',operation='install_plugin',desired={package='proof-tools',version='1',source={"
             + source_table
-            + "}})"
+            + "}}"
         )
-        run_calls(
-            sid,
-            "code_exec",
-            {"code": install.replace("function(loom)", "function(other)")},
-        )
+        refused = call(sid, "preview", install.replace("function(loom)", "function(other)"))
+        assert "plan_ref" not in str(refused[0].get("result"))
         assert not any(p["id"] == "proof-tools" for p in check_replica("plugins"))
-        result = run_calls(sid, "code_exec", {"code": install})
+        result = apply(install)
         assert "proof-tools" in str(result[0].get("result")), [
             (c["tool_id"], c.get("error")) for c in result
         ]
         plugin = check_replica("plugins/proof-tools")
         assert plugin["enabled"] is False
-        enable = (
-            "return tools.call('remote_agent_update_plugin', {instance_id='proof-tools',patch={enabled=true},expected_revision='"
-            + plugin["revision"]
-            + "'})"
-        )
-        result = run_calls(sid, "code_exec", {"code": enable})
+        result = apply("resource='runtime',operation='update_plugin',target='proof-tools',desired={enabled=true}")
         assert check_replica("plugins/proof-tools")["enabled"] is True, [
             (c["tool_id"], c.get("error"), str(c.get("result"))[:180]) for c in result
         ]
@@ -279,27 +246,6 @@ def scenario(bundle, root):
             "Scoped Remote Agent instance discovery, Code Mode call and caller/field restrictions verified",
             flush=True,
         )
-
-    def home(action, **kwargs):
-        env = json.loads((root / "ra/env.json").read_text())
-        data = deploy.api(
-            env["LOOM_OI_LOCAL_URL"],
-            "/api/v1/exec",
-            (root / "ois/home-token").read_text(),
-            {
-                "instance_ref": deploy.local_ref("ra-main","ra-home"),
-                "action": action,
-                "arguments": kwargs,
-                "expected_source": {
-                    "channel": "ra-main",
-                    "app": "ra-home",
-                    "action": action,
-                },
-            },
-            expected=(root / "ra/ois-id").read_text(),
-        )
-        assert "result" in data, str(data)[:250]
-        return data["result"]
 
     def reuse_oi():
         current = json.loads((root / "ra/env.json").read_text())
@@ -315,7 +261,6 @@ def scenario(bundle, root):
         secondary.state = other
         secondary.bind = "127.0.0.1:" + str(free_port())
         secondary.reuse_oi = True
-        secondary.ra_home = False
         secondary.ra_management = None
         with patch.dict(os.environ, overrides), ExitStack() as reuse:
             # Isolated RA should use its own SQLite event queue when its
@@ -369,23 +314,7 @@ def scenario(bundle, root):
             deploy.launch(args, stack)
             first = choices(1)
             reuse_oi()
-            path = "agents/assistant/agent.yaml"
-            assert home("list_directory", path=".")["items"] == [path]
-            resource = home("read_file", path=path)
-            edited = resource["content"].replace("name: Loom", "name: Proof")
-            assert edited != resource["content"]
-            revision = home(
-                "write_file",
-                path=path,
-                content=edited,
-                expected_revision=resource["revision"],
-            )["revision"]
-            assert revision != resource["revision"]
-            assert "name: Proof" in home("read_file", path=path)["content"]
-            assert api("agents/assistant")["name"] == "Proof"
-            print(
-                "Logical HOME list, revisioned write and read back verified", flush=True
-            )
+            revision = api("agents/assistant")["revision"]
             (manager,) = api("workspace-managers")
             prefix = (
                 "workspace-managers/"
@@ -457,7 +386,7 @@ def scenario(bundle, root):
             assert previous == (root / "ra/ois-id").read_text()
             assert choices(1) == first
             assert len(api("agents")) == 1
-            assert home("read_file", path=path)["revision"] == revision
+            assert api("agents/assistant")["revision"] == revision
             api(
                 prefix + "start_workspace",
                 {"workspace_id": projects["two"]["workspace_ref"]},

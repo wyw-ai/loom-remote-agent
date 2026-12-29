@@ -15,9 +15,11 @@ mod delivery;
 mod dispatch;
 mod extensions;
 mod local_bus;
+mod local_management;
 pub(crate) mod matter;
 mod models;
 pub(crate) mod native;
+pub(crate) use native::management_schema;
 mod observation;
 pub(crate) mod operation;
 mod overview;
@@ -403,6 +405,9 @@ impl Store {
             CREATE TABLE IF NOT EXISTS run_steps(run_id TEXT NOT NULL,step INTEGER NOT NULL,
                ready_receipt_ms INTEGER,started_ms INTEGER,committed_ms INTEGER,worker TEXT,
                PRIMARY KEY(run_id,step));
+            CREATE TABLE IF NOT EXISTS management_waits(
+              owner TEXT NOT NULL, call_id TEXT PRIMARY KEY, parent_run TEXT NOT NULL,
+              child_run TEXT NOT NULL, due INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS requests(owner TEXT NOT NULL,op TEXT NOT NULL,key TEXT NOT NULL,
               request TEXT NOT NULL,resource TEXT NOT NULL,PRIMARY KEY(owner,op,key));
             CREATE TABLE IF NOT EXISTS wakeups(
@@ -457,6 +462,7 @@ impl Store {
               secret BLOB
             );
         ")?;
+        native::migrate_dispatch_routes(&migration)?;
         migration.commit()?;
         Ok(Self {
             journal,

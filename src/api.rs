@@ -490,6 +490,11 @@ async fn route(
         }
         ("GET", ["management-candidates"]) => {
             let action = q.get("action").ok_or_else(|| bad("missing action"))?;
+            if !matches!(action.as_str(), "inspect" | "preview" | "apply" | "dispatch" | "track" | "control") {
+                return Err(bad("unknown remote-agent action"));
+            }
+            let resource = q.get("resource").map(String::as_str);
+            let operation = q.get("operation").map(String::as_str);
             let target = q
                 .get("agent_id")
                 .or_else(|| q.get("instance_id"))
@@ -504,8 +509,17 @@ async fn route(
                 .unwrap()
             {
                 let id = a["id"].as_str().unwrap();
-                let allowed = if target == Some(id) && action == "update_agent" {
-                    app.catalog.can_edit_self(a, field)
+                let local = if target == Some(id) && resource == Some("agent") {
+                    action == "inspect" || matches!(action.as_str(),"preview"|"apply")
+                        && matches!(operation,Some("update"|"restore"))
+                        && app.catalog.can_edit_self(a, field)
+                } else {
+                    a["capability_mode"] == "full"
+                };
+                let allowed = if local {
+                    app.catalog.tools(o,false,id).ok().is_some_and(|tools| tools.as_array().is_some_and(|rows| {
+                        rows.iter().any(|tool| tool["source"] == "builtin" && tool["id"] == format!("remote_agent.{action}"))
+                    }))
                 } else {
                     app.catalog
                         .preview_selection(a, None, &json!({}))
@@ -514,7 +528,7 @@ async fn route(
                             tools.as_array().is_some_and(|rows| {
                                 rows.iter().any(|tool| {
                                     tool["source"] == "oi"
-                                        && db.can_manage(o, id, action, target, field, tool)
+                                        && db.can_manage(o, id, action, resource, operation, target, field, tool)
                                 })
                             })
                         })
@@ -530,7 +544,7 @@ async fn route(
             .catalog
             .create_agent(o, who.admin, body)
             .map_err(catalog_err),
-        ("GET", ["agents", id]) => app.catalog.get_agent(o, who.admin, id).map_err(catalog_err),
+        ("GET", ["agents", id]) => app.catalog.agent_details(o, who.admin, id).map_err(catalog_err),
         ("POST", ["agents", id, "interpret"]) => interpret::run(app, who, id, body).await,
         ("DELETE", ["agents", id]) => app
             .catalog

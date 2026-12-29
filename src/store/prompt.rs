@@ -264,8 +264,14 @@ mod tests {
         Catalog::open(home.path()).unwrap();
         let store = Store::open(state.join("loom.db")).unwrap();
         let events = store.pending_events(10).unwrap();
-        assert_eq!(events.len(), 1);
+        // Backfill the original prompt before the one-time mode migration.
+        // Changing the mode records an edit, never a second prompt event.
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["type"], "agent.system_prompt_updated");
         assert_eq!(events[0]["agent_revision"], "legacy");
         assert_eq!(events[0]["content"], DEFAULT_SYSTEM_PROMPT);
+        assert_eq!(events[1]["type"], "agent.revision_applied");
+        assert_eq!(events[1]["source_kind"], "capability-modes");
+        assert_eq!(events[1]["previous_revision"], "legacy");
     }
 }

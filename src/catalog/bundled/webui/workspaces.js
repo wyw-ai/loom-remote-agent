@@ -44,7 +44,7 @@ window.LoomWorkspaces = (() => {
     return row;
   }
   const selected = session => ({selection:session.selection || []});
-  const defaults = agent => ({selection:agent.default_selection || []});
+  const defaults = agent => ({selection:agent.effective_default_selection ?? agent.default_selection ?? []});
   const key = value => JSON.stringify(value.selection.map(({ref, actions}) =>
     JSON.stringify([ref, actions ? [...actions].sort() : null])).sort());
   const equal = (a, b) => key(a) === key(b);
@@ -68,7 +68,7 @@ window.LoomWorkspaces = (() => {
     });
   }
 
-  function capabilityPicker({catalog, initial, preferred, allowed, admin, onChange, viewState = {}}) {
+  function capabilityPicker({catalog, initial, preferred, allowed, admin, onChange, viewState = {}, readonly = false}) {
     const agent = allowed !== undefined;
     const columns = agent ? [['allow', '允许'], ['default', '默认']] : [['select', '选用']];
     const primary = byRef(initial.selection);
@@ -82,7 +82,7 @@ window.LoomWorkspaces = (() => {
       item.addEventListener('click', run);
       return item;
     };
-    const explain = node('p', 'cap-guide', agent ?
+    const explain = node('p', 'cap-guide', readonly ? '已勾选的能力默认用于新会话。共享工作区可在会话中单独选择。' : agent ?
       '允许决定可选范围。默认用于新工作会话和聊天中的下一次运行。单独选过的会话保留原选择。' :
       '勾选整项会跟随以后获准的操作。展开可只选指定操作。');
     const toolbar = node('div', 'cap-toolbar');
@@ -108,7 +108,7 @@ window.LoomWorkspaces = (() => {
     summary.classList.add('cap-review');
     summary.title = '查看完整已选范围';
     bar.append(summary);
-    if (!agent) {
+    if (!agent && !readonly) {
       for (const [title, items] of [['恢复默认', presets], ['清空', new Map()]]) {
         bar.append(button(title, () => {
           viewState.touched = true;
@@ -122,6 +122,7 @@ window.LoomWorkspaces = (() => {
     const legend = node('p', 'cap-guide', agent ?
       '整项会跟随以后获准的新操作。逐一勾选的操作保持固定。' :
       '每个项目只开放已授权的操作。');
+    legend.hidden = readonly;
     element.append(explain, toolbar, bar, list, legend);
     const expanded = viewState.expanded ||= new Set();
     const value = () => ({selection:[...primary.values()]});
@@ -169,7 +170,7 @@ window.LoomWorkspaces = (() => {
       box.type = 'checkbox';
       box.checked = selected && !mixed;
       box.indeterminate = mixed;
-      box.disabled = (column === 'allow' && !admin) || (!enabled && (!selected || (action && !item?.actions)));
+      box.disabled = readonly || (column === 'allow' && !admin) || (!enabled && (!selected || (action && !item?.actions)));
       box.dataset.col = column;
       box.dataset.focus = JSON.stringify([column, row.ref, action?.id]);
       const hint = !action && (mixed ? '清空指定操作' : !whole ? '限定为当前可选操作' : '整项');
@@ -320,13 +321,31 @@ window.LoomWorkspaces = (() => {
 
     async function access(agent, read) {
       const actor = getActor(), path = 'agents/' + eid(agent.id);
-      const capabilities = await read(path + '/capabilities' + (actor.admin ? '?all=true' : ''));
+      const adminCatalog = read(path + '/capabilities' + (actor.admin ? '?all=true' : ''));
+      const full = agent.capability_mode === 'full';
+      const [capabilities, current] = await Promise.all([
+        adminCatalog, full ? read(path + '/capabilities') : null,
+      ]);
       const granted = await grantedSelection(agent, read, actor.admin ? undefined : capabilities);
-      const initial = defaults(agent);
-      return capabilityPicker({
+      // The saved choices are the custom draft. Session pickers instead use
+      // the host's dynamic defaults for full access.
+      const initial = {selection:agent.default_selection || []};
+      const draft = capabilityPicker({
         catalog:{capabilities}, initial, preferred:initial,
         allowed:granted, admin:actor.admin,
       });
+      const element = node('div');
+      element.append(draft.element);
+      let actual;
+      return {element, apply:draft.apply, review(readonly) {
+        if (readonly && !actual) {
+          const chosen = defaults(agent);
+          actual = capabilityPicker({catalog:{capabilities:current}, initial:chosen, preferred:chosen, readonly:true});
+          element.append(actual.element);
+        }
+        const active = readonly ? actual.element : draft.element;
+        if (active !== element.firstElementChild) element.replaceChildren(active);
+      }};
     }
 
     const actionPath = (host, action) => 'workspace-managers/' + eid(host.instance) + '/' +
@@ -595,8 +614,11 @@ window.LoomWorkspaces = (() => {
             if (!current()) return;
             if (agent.id !== id || agent.owner !== actor.owner || !agent.revision)
               throw Error('请刷新后核对 Agent 和当前修订。');
-            const granted = await grantedSelection(agent, read);
+            const granted = agent.capability_mode === 'full' ? await read(path + '/capabilities') :
+              await grantedSelection(agent, read);
             if (!current()) return;
+            if (agent.capability_mode === 'full' && !granted.some(item => item.ref === workspace.ref && item.ready))
+              throw Error('工作区尚未向当前账号开放，请核对设备连接和发布状态。');
             // Existing partial access must never turn into a whole-project grant.
             if (!granted.some(item => item.ref === workspace.ref)) {
               const saved = await client.request(path, {method:'PATCH', signal:pageSignal,

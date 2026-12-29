@@ -239,6 +239,7 @@ impl Store {
             return Err(StoreError::Invalid("invalid worker lease".into()));
         }
         self.tx(|c| {
+            super::local_management::resume_due(c)?;
             let picked: Option<(String, String)> = c
                 .query_row(
                     "SELECT run_id,owner FROM workq

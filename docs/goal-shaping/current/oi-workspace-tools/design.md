@@ -12,9 +12,9 @@ OI 独立交付。RA 提供手动安装脚本和 Docker Compose，可组合部�
 
 ## 让 Agent 管理 RA
 
-Agent 查看或调整自己的配置使用 RA 内置 `loom.self`。需要管理其他 Agent、会话、运行或插件时，选择获授的 `remote-agent` 实例或相应 Action，沿用统一的权限、默认选择和按需发现机制。只要交办能力时可以单独开放 `call_agent`。
+本地 Agent 用[六个 Action](../../../spec/reference/agent-management.md#actions)查看、预览、提交、交办、控制和跟踪。标准助手默认维护自写指令，全量助手还能管理同所有者的其他助手。跨部署经 OIS 选择获准的 `remote-agent` 实例，只需交办时可单独发布 `dispatch` 并固定目标。
 
-项目工作区继续管理代码与文件。`ra-home` 只为明确按文件维护配置的场景提供受限视图，和 WebUI、管理工具共用同一份修订。默认不把它装配给模型。改自己的配置不依赖工作区、OIS 或 Shell。[接入与验收](../../../spec/goals/agent-management.md)
+项目工作区负责代码与文件。维护 RA 配置使用管理台或管理动作。助手修改自身不依赖工作区、OIS 或 Shell。全量默认项跟随实际授权的应用及 Agent 独立工作区，显式选择的会话保留原范围。[接入与验收](../../../spec/goals/agent-management.md)
 
 ## 项目与独立 App 实例
 

@@ -409,6 +409,7 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                 for k in ["allowed_selection", "default_selection"] {
                     props[k] = json!({"$ref":"#/components/schemas/Selection"});
                 }
+                props["capability_mode"] = json!({"type":"string","enum":["standard","full","custom"],"description":"Full follows authorized apps dynamically. Only an administrator can enable it."});
                 props["workspace_code_mode_only"] = json!({"type":"boolean"});
                 props["context_plugin"] = json!({"type":["string","null"],"description":"Plugin instance registering loom.context via register_context."});
                 props["grants"]["type"] = json!("object");

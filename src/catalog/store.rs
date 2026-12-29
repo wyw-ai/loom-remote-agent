@@ -272,7 +272,7 @@ impl Catalog {
         )
     }
 
-    fn apply_locked(
+    pub(super) fn apply_locked(
         tx: &Connection,
         kind: &str,
         key: &str,

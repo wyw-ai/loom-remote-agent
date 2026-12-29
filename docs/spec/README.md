@@ -28,7 +28,7 @@ RA 的主干构建、DevOps 签收与滚动更新见[更新目标](goals/project
 | 如何核对迟到的反馈和过往经验在选择前后各出现了哪一版？ | [摆锤与 Aurora 对照](goals/project.md#feedback-tests) · [跨会话取证](architecture/runtime.md#feedback) · [模型请求中材料的位置](reference/contracts.md#host-projection) |
 | 没有来信时，One 如何在主 Session 私下思考，想联系别人时又如何确认发送结果？ | [职责与接续](architecture/runtime.md#private-reflection) · [输入来源与回执](reference/contracts.md#private-input) · [验收目标](goals/project.md#private-reflection-tests) |
 | 同一 Agent 如何试想两个方案，接回结论或独立接续？ | [Matter、Session 与 Branch](concepts/domain.md) · [内置操作目标](reference/contracts.md#context-tools) · [运行与恢复](architecture/runtime.md#context-branch) · [普通 RA 和 One 验收](goals/project.md#branch-tests) |
-| 如何用脚本或 Compose 部署、复用独立 OI、准备第一个执行器？ | [发行组合与初始化](architecture/oi-integration.md#deployment) · [部署验收](goals/project.md#deployment-tests) · [内置工具边界](reference/contracts.md#builtin-tools) · [RA HOME 文件视图](reference/home.md#ra-home) |
+| 如何用脚本或 Compose 部署、复用独立 OI、准备第一个执行器？ | [发行组合与初始化](architecture/oi-integration.md#deployment) · [部署验收](goals/project.md#deployment-tests) · [内置工具边界](reference/contracts.md#builtin-tools) · [多副本资源修订](reference/home.md#resource-revisions) |
 | 改了系统指令、工具或 Skill，怎样让当前 Run 用到？ | [刷新范围与参数](reference/agent-management.md#refresh-context) · [请求边界与历史追溯](architecture/runtime.md#run-tool-refresh) |
 | Agent 如何在新设备装上应用并立即使用？ | [Windows 首次接入到 Browser 打开网页](goals/oi-http-workspaces.md#windows-bundle) · [授权与时序](architecture/oi-integration.md#install-and-use) · [刷新工具](reference/oi-http-workspaces.md#refresh-tools) |
 | RA 如何调用 OI，外部应用又怎样交办给 Agent？ | [目标架构与 OIC SDK 分工](architecture/oi-integration.md) · [存储与事务](architecture/oi-integration.md#storage) · [工具回执](architecture/oi-integration.md#outbound) · [Agent 入口收件](architecture/oi-integration.md#inbound) · [跨仓验收](goals/project.md#oi-interop) |
@@ -36,12 +36,12 @@ RA 的主干构建、DevOps 签收与滚动更新见[更新目标](goals/project
 | 谁执行 `code_exec`，组合跨 OIS 工具时由谁审批？怎样让另一个 Session 复用程序？ | [Code Mode 委托与程序发布](architecture/oi-integration.md#code-mode) · [联验](goals/project.md#code-mode-acceptance) |
 | 新 Agent 只有 OIS 接入信息，如何发现已有能力、补齐缺项并交给应用接管？ | [接入与自更新验收](goals/oi-http-workspaces.md#bootstrap-capability) · [职责分工](architecture/oi-integration.md#bootstrap-capability) · [目录与受托安装](reference/oi-http-workspaces.md#bootstrap-capability) · [跨 OIS 结果共享](architecture/oi-integration.md#paired-results) |
 | 怎样在多个 OIS 上管理工作区、用同一个包运行多个项目？ | [接入设计](../goal-shaping/current/oi-workspace-tools/design.md) · [Windows 工作区](goals/oi-http-workspaces.md#windows-workspace) · [Mac 双项目验收](goals/oi-http-workspaces.md#mac-ws-01) · [远程装包](reference/oi-http-workspaces.md#package-manager) · [工作区管理](reference/oi-http-workspaces.md#management) · [现有部署与迁移](reference/oi-http-workspaces.md#service-baseline) |
-| 如何核对上线版的 Service 与项目选择？ | [现行字段与一次性切换](reference/oi-http-workspaces.md#service-baseline) · [现行会话管理](reference/agent-management.md#service-baseline) |
+| 如何核对上线版的 Service 与项目选择？ | [现行字段与一次性切换](reference/oi-http-workspaces.md#service-baseline) · [会话管理](reference/agent-management.md#selection) |
 | 同一项目怎样共享文件或按身份分配目录？如何找回成果、归档与交付？ | [目录绑定与 Agent 体验](reference/oi-http-workspaces.md#directory-binding) · [跨会话验收](goals/oi-http-workspaces.md#directory-tests)。目标设计，待联验。 |
 | 完整 WebUI 覆盖哪些管理操作？如何核对界面、聊天和真实运行操作的是同一份资源？ | [WebUI 目标与验收](goals/webui.md) · [工作台入口与运行说明](../../README.md#浏览器工作台)。 |
 | 工作区 Skill 索引如何刷新、读取与隔离？ | [工作区 Skill](reference/oi-http-workspaces.md#session-skills) · [当前 Run 采用的索引与正文](reference/agent-management.md#refresh-context) |
 | 如何编写 Agent spec、添加独立 Tool，或配置同一插件实例的多个连接？ | [HOME 资源规范](reference/home.md)和[配置生效与恢复的验收](goals/v1.md#home-acceptance) |
-| Agent 怎样调整自己，怎样通过 OI 管理 RA？什么情况下才编辑 YAML？ | [最小接入与验收](goals/agent-management.md) · [工具、Action 与生效时间](reference/agent-management.md) · [管理数据流](architecture/oi-integration.md#ra-management) · [已有 Agent 与权限边界](reference/agent-management.md#migration) |
+| 首个 Loom 和新助手各有什么能力？怎样创建绘图助手并交办？ | [最小接入与验收](goals/agent-management.md) · [六个 Action、能力模式与生效时间](reference/agent-management.md) · [管理数据流](architecture/oi-integration.md#ra-management) · [已有 Agent 与权限边界](reference/agent-management.md#migration) |
 | 怎样从官方或第三方 AgentTemplate 创建 Agent，核验实际权限和插件效果？ | [模板、包清单与插件配置](reference/home.md#agent-templates) · [授权与真实调用验收](goals/v1.md#agent-template-acceptance) |
 | 受限 Lua 插件、模型提交的程序与 OI 工具怎样分工？ | [Rust 宿主与 Lua 插件](architecture/runtime.md#rust-宿主与-lua-插件) · [工具来源与固定修订](reference/tool-sources.md) |
 | Chat 发来的消息会进入哪个 Session？ | [原生接待](reference/matter-routing.md) · [按场合交办与定向投递](architecture/oi-integration.md#inbound) · [One 按原事项接手](architecture/oi-integration.md#one-handoff) · [收件扩展的状态](reference/event-catalog.md#one-inbox) |

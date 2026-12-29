@@ -16,7 +16,7 @@ let instances = [app('mac-a','docs'), app('mac-b','docs'), app('mac-a','search')
 const ref = workspace_ref => ({instance:'office',workspace_ref});
 const initial = {workspace_id:'alpha',name:'Loom One',environment:'code',directory:'one',
   apps:['filesystem'],alias:'one',status:'ready',revision:'r1'};
-const agent = {owner:'qa',name:'工作助手',id:'desktop',revision:1,
+const agent = {owner:'qa',name:'工作助手',id:'desktop',revision:1,capability_mode:'custom',
   grants:{toolsets:['other']},
   tools:[{toolset:'other'}],allowed_selection:[{ref:'alpha'}], default_selection:[{ref:'alpha'}]};
 const settings = {auto_workspaces:false,revision:'r3',admitted_workspaces:['alpha']};
@@ -151,9 +151,37 @@ async function test(p) {
 
   await p.locator('#desk-nav [data-section=agents]').click();
   await p.locator('button.desk-row').filter({hasText:'工作助手'}).click();
-  await button('外部能力').click();
   const permission = key => dialog.locator('.cap-row[data-ref="' + key + '"] > .cap-line');
   const box = (key,col='allow') => permission(key).locator('input[data-col=' + col + ']');
+  await button('能力模式').click();
+  const mode = name => dialog.getByRole('radio',{name,exact:true});
+  assert.ok(await mode('自定义').isChecked());
+  await mode('标准能力').check();
+  await dialog.getByText(/重置工具/).waitFor();
+  await mode('全部能力').check();
+  await dialog.getByText(/自动跟随账号/).waitFor();
+  await dialog.getByText(/个本地工具/).waitFor();
+  await capture('capability-mode');
+  const desktop = p.viewportSize();
+  await p.setViewportSize({width:375,height:780});
+  await assertFitsHorizontally(p, '#desk-form', '#as-panel-mode', '.as-nav', '.as-mode-options');
+  await capture('capability-mode-mobile');
+  await p.setViewportSize(desktop);
+  await button('保存',dialog).click();
+  await dialog.waitFor({state:'hidden'});
+  assert.equal(agent.capability_mode,'full');
+  agent.effective_default_selection = [{ref:'alpha'}];
+  await button('外部能力').click();
+  assert.ok(await box('alpha','select').isChecked());
+  assert.ok(await box('alpha','select').isDisabled());
+  await button('切换到自定义', dialog).click();
+  await dialog.locator('.cap-row[data-ref=alpha]').waitFor();
+  await button('保存',dialog).click();
+  await dialog.waitFor({state:'hidden'});
+  assert.equal(agent.capability_mode,'custom');
+  delete agent.effective_default_selection;
+  assert.deepEqual(agent.allowed_selection,[{ref:'alpha'}]);
+  await button('外部能力').click();
   assert.ok(await box('alpha','default').isChecked());
   for (const key of ['beta','mac-a-docs','mac-a-search','mac-b-apps']) {
     await box(key).click();

@@ -16,7 +16,7 @@ pub(super) fn refreshable(directory: &[Value]) -> bool {
         tool["source"] == "oi"
             || matches!(
                 tool["id"].as_str(),
-                Some("self.get" | "discover_capabilities")
+                Some("remote_agent.inspect" | "discover_capabilities")
             )
     })
 }
@@ -35,7 +35,7 @@ fn plain_app(t: &Value) -> bool {
         && b["source"]["app"].as_str().is_some_and(|name| {
             !matches!(
                 name,
-                "" | "oic" | "workspace" | "code-mode" | "ra-home" | "remote-agent"
+                "" | "oic" | "workspace" | "code-mode" | "remote-agent"
             )
         })
         && t["target"].is_string()

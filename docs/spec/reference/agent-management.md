@@ -1,66 +1,79 @@
-# Agent 自我管理与 Remote Agent 管理契约
+# Remote Agent 管理契约
 
-[目标与验收](../goals/agent-management.md) · [调用链](../architecture/oi-integration.md#ra-management) · [HOME 文件视图](home.md#ra-home)
+[目标与验收](../goals/agent-management.md) · [调用链](../architecture/oi-integration.md#ra-management) · [部署与迁移](../../../deploy/README.md) · [参数定义](../../../src/store/native/management/contract.rs)
 
-> 本页的外部能力装配与管理 Action 按[实例选择目标](oi-http-workspaces.md#app-selection)描述，待实现。切换时 `list_capabilities` 替代 `list_services`，创建和修改会话使用 `selection`，不再接受 `services`、`workspaces` 两组旧选择。不改变 Agent 自我管理和本地 Toolset 的职责。
+<a id="actions"></a>
 
-## 模型怎样选择入口
+## 六个 Action
 
-| 谁想做什么 | 唯一常规入口 | 由谁确定目标 |
-| --- | --- | --- |
-| 查看或调整自己的定义、工具和默认选择 | RA 内置 `loom.self` | 宿主从当前 Run 取得 Agent，不接受目标 ID |
-| 管理其他 Agent、指定 Session、Run、目录或实例 | 已授权的 `remote-agent` 实例操作 | 调用者指定获准目标，RA 沿实际归属核验 |
-| 编写项目代码、脚本、文档 | Session 选中的项目 Workspace | OI 解析工作区实例与项目根 |
+本机模型直接调用 `remote_agent_inspect`、`remote_agent_preview`、`remote_agent_apply`、`remote_agent_dispatch`、`remote_agent_control`、`remote_agent_track`。内部工具 ID 采用 `remote_agent.inspect` 等形式。外部调用选择已获授权的 `remote-agent` OIApp 实例，使用该实例实际发布的成员。RA 为外部实例使用 `oi_remote_agent_*` 模型工具名，避免与本机操作冲突。无需为本地管理配对 OIS。任何请求都不填调用者身份或认证信息。
 
-`ra-home` 是 RA 资源的文件视图。需要维护已有 YAML 或对接文件脚本时，维护者可单独使用它。常规 Agent 无需挂载它，也不把它列为项目候选或自我管理的备用路径。用户通过 WebUI 管理同一份资源。任何入口成功一次即完成变更，无需同步写另一份文件。
+| Action | 参数与用途 |
+| --- | --- |
+| `inspect` | `resource` 取 `agent`、`session`、`run`、`capability` 或 `runtime`。省略目标查列表，给 `target` 读对象。用 `view` 选择所需信息，`query`、`cursor`、`limit` 按需查询和翻页。 |
+| `preview` | `resource`、`operation`，按操作传 `target`、`desired` 或 `revision`。仅试算，解析真实模型、应用与可委托范围，返回缺项、候选或可提交的 `plan_ref`。 |
+| `apply` | 只交 `plan_ref`。重新检查权限、计划与修订，返回保存结果。过期或冲突须重新预览。 |
+| `dispatch` | 给 `target` 和 `content` 交办，可附 `occasion_key` 区分场合。或给 `session_id` 和 `content` 续办。同一请求只能选其中一种。受理后保留 `operation_id`。 |
+| `control` | 对 `run_id` 执行 `stop` 或 `continue`，继续可给 `input`。用 `refresh_catalog` 和连接实例 ID `target` 刷新候选目录。 |
+| `track` | 用 `operation_id` 或 `run_id` 核对结果。用 `view=runs` 或 `events` 查可见范围内的记录。本机直接调用可传 `wait=true`，等待时释放 worker，最多等 90 秒后返回当前状态。处理中继续查询原操作，避免重复交办。 |
 
-## HTTP 管理、授权与已有 Session
+### 创建绘图助手并交办
 
-创建或修改 Agent 时，`context_plugin` 必须指向调用了 `loom.register_context` 的插件实例。只提供压缩提示的 `compaction` 包不能用作上下文选择器。保存时校验实际注册结果，调用时再次检查当前版本，缺少钩子时返回插件 ID 和 `loom.context`。
+用户说“给我建个绘图助手，让她画一张海报”，本机全量 Agent 可直接预览。以下请求依次传给 `remote_agent_preview`、`remote_agent_apply`、`remote_agent_dispatch`、`remote_agent_track`。替换尖括号为上一步的实际返回值。
 
-**目标选择。** 使用 `list_capabilities` 读取获准发现的实例、项目和操作。Agent 配置在当前授权内维护允许范围和默认值。Session 的 `selection` 包含具体对象引用与操作范围。已有会话读回选择及修订，按同一份选择切换应用和设备分组。提交时核对 `expected_revision`，遇到冲突先重读，不能用当前筛选页覆盖完整集合。`list_workspaces` 仍负责项目查询。刷新候选、刷新本轮工具与修改选择分别处理。
+```json
+{"resource":"agent","operation":"create","desired":{"name":"绘图助手","instructions":{"owner":"按用户要求绘图，返回实际生成的图片或文件位置。"},"capabilities":["绘图"]}}
+```
 
-<a id="service-baseline"></a>
+如果 `missing` 或 `choices` 非空，先查看 `remote_agent_inspect({"resource":"capability","view":"apps"})` 的可用应用。确认目标主机、模型和操作范围后用准确名称重新预览。需要确认时只问有歧义的部分。不能将能力描述当作已安装的应用，或自行拼接引用。需要模型时用 `view=models` 核对。已有同名助手先确认是否复用。
 
-### 上线版已有会话（仅供核对）
+只有 `status=ready` 且变更符合用户要求才继续。检查实际匹配的应用、可用模型、目标与授权差异。若创建或改成全量触发审批，等待审批结果。普通绘图任务只需装配相应应用。
 
-以下是[现行 Service 版](oi-http-workspaces.md#service-baseline)的操作方法。对已发现的 OI Service，`tools` 中选择 `{"toolset":"office.browser"}` 还需要 `grants.toolsets` 授权，或有权使用其中的部分成员。没有任何成员授权时，创建或修改选择会返回 `invalid:` 并列出缺少授权的集合 ID。单项授权只展开对应成员。普通用户不能通过选择集合扩大权限。
+```json
+{"plan_ref":"<preview.plan_ref>"}
+```
 
-**已有 Session 固定自己的 Service 选择。** 给 Agent 新增授权或刷新目录不会改变已选集合。需要让旧 Session 使用新 Service 时，按以下步骤操作。
+```json
+{"target":"<apply.id>","content":"画一张以海岛为主题的旅行海报，把成图发给我。"}
+```
 
-1. 读取 `GET /api/sessions/{id}` 的 `revision`、`services` 和 `unselected_toolsets`。最后一项列出当前 Agent 已选择、有权使用，但该 Session 未选的普通 OI Toolset。空数组表示没有差异，`null` 表示当前无法核对目录。它不包含工作区和需显式开启的管理 Service。
-2. 从差异中选出需要的集合，`PATCH /api/sessions/{id}` 提交完整选择和 `expected_revision`。例如 `{"services":["office.docs","office.browser"],"expected_revision":"s-…"}`。只传新增项会移除原选择，`[]` 会清空选择。遇到 409 时重新读取后合并。
-3. 新 Run 按新选择生成目录。若 Code Mode 返回 `TOOL_NOT_IN_DIRECTORY`，先核对工具名及该 Session 的选择。只有实际权限拒绝才按 `FORBIDDEN` 排查。
+```json
+{"operation_id":"<dispatch.operation_id>","wait":true}
+```
 
-### 删除未使用的 Agent
-
- 所有者或管理员可调用 `DELETE /api/agents/{id}`，可在 JSON 请求体中传 `expected_revision`。过期修订或已有任何 Session、Run 引用都会返回 409。成功后删除目录项、配置版本与动态管理授权，保留审计事件和退役标记，该 ID 不可再用。单机 HOME 清理对应的 `agent.yaml`，如本地文件有未应用的修改则保留并返回 `declaration_retained: true`。
+`accepted` 只确认收件。检查 Run 终态与产物，只有实际拿到成图或可访问引用才报告完成。查本指南可调用 `remote_agent_inspect({"resource":"runtime","view":"docs","query":"绘图助手"})`。查询分页使用返回的游标。
 
 <a id="self"></a>
 
-## 当前 Agent 的七项操作
+## 本地能力与当前 Agent
 
-`loom.self` 是内置 Toolset。下表列出模型调用名，`?` 表示可选。复用 `context_preview` 和统一的 `refresh_context`，同一工具只登记一次。宿主直接处理自身定义的查询和变更，未接入 OIS 或没有 Code Mode 执行器时也能使用。涉及远端的可用性按最近一次核验标明，无法确认授权的成员不可派发。
+[首次启动](../../../src/main.rs)由 API 进程在完成本机 OI 初始化尝试后识别可信管理员。只取非来源凭据的管理员所有者，设置 `LOOM_OI_LOCAL_OWNER` 时按该值筛选。嵌入宿主以 `LOOM_ALLOWED_BUILTINS_JSON` 为所有者限定内置工具时，保留宿主自己的初始化流程，不生成全量助手。其余场景仅当唯一确定归属且没有现存、退役或待修复的 Agent 时，创建全量 `assistant`（显示名 Loom）。数据库标记防止副本竞态、重启或人为删除后补建。已有实例不会因为名字、顺序或模板升为全量。
 
-| 工具 | 参数 | 返回与行为 |
-| --- | --- | --- |
-| `self_get` | `fields?` | 自身 ID、简介、可见配置、当前修订、允许自改的字段。区分已保存定义与当前 Run 实际采用的修订。 |
-| `self_capabilities` | `kind?, query?, cursor?` | 按工具、Toolset、模型、Workspace 或 App 实例查询。区分当前可用、已获准但未绑定或未选、来源不可用，说明下一步。 |
-| `self_update` | `patch, expected_revision, reason?` | 只提交需要改变的字段。成功返回新修订、变更摘要及各项生效时机。 |
-| `self_history` | `cursor?, limit?` | 按修订回看自己的变更、来源、原因和时间，按当前可见范围过滤。 |
-| `self_restore` | `revision, expected_revision` | 从指定历史修订提取当前允许自改的字段，按现行权限验证，提交新修订。 |
-| `context_preview` | `patch?, routing_cases?` | 只读试算指令与工具差异。获授权的主 Matter 可另用 `routing_cases` 对照现有与拟议的接待规则，无实际投递。详见[事项路由](matter-routing.md)。 |
-| `refresh_context` | `scopes?` | [刷新当前 Run](#refresh-context) 的指令、已选 OI 工具或 Skill 索引。不写 Agent 配置。 |
+| 顶层 `capability_mode` | 默认行为 |
+| --- | --- |
+| `standard` 标准 | 普通新建 Agent 使用官方标准模板，含 `loom.daily`、`set_wakeup`，默认允许维护 `instructions.self`。按站点初始策略装配应用与可用的 Agent 独立工作区。可以列出同所有者的 Agent 简介、交办并跟踪自己的交办。其他 Agent 的配置、会话和运行不因此开放。 |
+| `custom` 自定义 | 依据已保存的工具、授权、自改字段、允许与默认选择装配。显式提供自定义选择或非标准模板且未指定模式时按此模式创建。未指定自改策略时只读。 |
+| `full` 全量 | 可管理同所有者的 Agent、会话、运行和目录，按约束管理插件。默认选择随该所有者实际获准的应用和独立工作区变化。管理实例、远端 RA、执行器及其他共享工作区不自动加入普通默认项。不能越过 OIS 授权、跨所有者读写或自动取得机器管理权。 |
 
-默认提供自身只读信息。RA 将本 Run 获准的自身操作直接提供给模型，原生名称按当前工具目录映射，模型无需把逻辑 ID 转写成函数名。未开放自改时不展示写操作。工具描述不携带完整目录或历史。`self_get` 给出当前可改范围，`self_capabilities` 按需列举可选资源。相同 Tool ID 经多个 Toolset 引用仍只出现一次。Agent 无需学习 OIS 配对、HOME 路径或数据库结构。
+三种模式共用六个 Action。显式配置的内置工具上限对三者均有效。工具可见性不等于有权执行任意操作。管理其他 Agent 时同时核对当前配置与 Run 快照，切换为全量后应新开 Run。初始全量之外，管理员可在设置中明确切换全量，或通过具备审批的本地管理流程授予。自改和模板不能自行开启全量。
 
-在 WebUI 的 Agent 设置中打开「自我管理」并勾选字段。通过 API 配置时，同一策略写作 `{"self_management":{"enabled":true,"fields":["instructions.self"]}}`。`enabled` 默认为 `false`。开启后省略 `fields` 使用常规范围，显式传 `[]` 保持只读。`instructions.owner` 为 `null` 时继承宿主默认指令，空字符串表示明确留空。`system_prompt` 返回两段组合后的有效文本。
+`inspect` 示例。查看自己用 `{"resource":"agent","target":"self"}`，查看历史加 `"view":"history"`，查看可用能力加 `"view":"capabilities"`。按需选择 `fields`。管理别的 Agent 时，`target` 优先用已核实的 ID，本机也可使用唯一名称。能力视图支持 `apps`、`models`、`workspaces`、`tools`、`toolsets`。运行资源可查 `plugins` 与 `plugin`。
+
+`preview` 操作。Agent 支持 `create`（省略目标）、`update`、`delete`、`restore`（给历史 `revision`）。会话支持 `create`（目标为 Agent）、`update`（目标为 Session）。运行资源支持 `install_plugin` 和 `update_plugin`。除恢复或删除外，用 `desired` 只提交需要改变的字段。对自身只能更新和恢复，受当前自改策略约束。
+
+<a id="fields"></a>
+
+### 自改字段与生效
+
+自改自己时用 `remote_agent_preview({"resource":"agent","target":"self","operation":"update","desired":{"instructions":{"self":"发布后用 release_id 核对上线结果。"}}})`，再用 `remote_agent_apply({"plan_ref":"<返回值>"})`。先检查并保留需继续使用的自写内容。需要回放事项路由时另传 [routing_cases](matter-routing.md)。
+
+标准 Agent 默认只可维护自写指令。所有者可用 `self_management` 明确指定字段，例如 `{"enabled":true,"fields":["description","instructions.self"]}`。显式空列表保持只读。全量的有效自改范围为 `name`、`avatar`、`description`、`instructions.self`、`model`、`inference`、`tools`、`default_selection` 和 `extensions`。事项路由另按主 Matter 的专属条件核验。ID、所有者、所有者指令、模式、授权与自改策略不可自行改写。
+
+`instructions.owner` 为 `null` 时继承宿主默认，空字符串表示明确留空。`system_prompt` 组合所有者指令和自写指令。资料更新在重新读取时可见，模型、推理参数和插件配置从下一 Run 生效，工具、指令和 Skill 可在当前 Run 显式刷新。已登记的请求保留原始签名与修订。
 
 默认指令要求在现有信息足够时直接回答，缺少必要信息或需要执行操作时才调用工具。工具由模型按任务选择，宿主不按问候语、语言或首轮位置拦截。查询自身配置、查看权限和预览上下文只服务于相关任务。[默认指令](../../../src/store/prompt.rs)与[环境摘要](oi-http-workspaces.md#environment)合计最多 500 个 UTF-8 字节。自定义指令、Agent 自写指令、插件、目标约束和工具签名各自独立，宿主不按此限额裁剪它们。
 
 启动时本地 HOME 按声明重新装配。共享目录在默认指令更新时为明确继承且有效文本已变化的 Agent 发布新修订和提示词事件。保留自写指令、显式留空和所有自定义内容。已接收的 Run 仍使用自己的快照。
-
-`refresh_context` 由模型直接调用。其余操作也可在授权的 Code Mode 中按同一名称使用。内部逻辑 ID 供配置、授权和审计使用，例如 `self.get` 对应模型调用 `self_get`。外部实例操作按 `search_tools` 返回的名称和目标调用。
 
 <a id="refresh-context"></a>
 
@@ -80,113 +93,43 @@ WebUI 修改任一段指令时默认勾选「同步到进行中的运行」。�
 
 刷新不会改写已登记的请求、增加模型调用、授予权限或更换模型。新 Run 仍直接装配最新定义，具体记录见[刷新与调用追溯](../architecture/runtime.md#run-tool-refresh)。
 
-**模型只需知道的选择规则。** 对话中描述自身能力时使用短说明，按实际装配省略不可用的部分。例如同时有两种能力时可写成下面两句。
+<a id="selection"></a>
 
-> 查看或调整自己的配置，使用自身工具。管理其他 Agent、会话或运行，先搜索获准的管理操作。
+## WebUI、HTTP 与会话选择
 
-**避免重复入口。** 同一部署内，模型修改当前 Agent 的定义只用 `self_update` 或 `self_restore`。管理 App 对该调用者的定义修改范围排除自身，不能用 `update_agent`、`restore_agent` 或 `delete_agent` 绕过这个边界。其他部署中恰好同名的 Agent 按实际部署与资源身份判断。自己的其他 Session、Run 和共享插件仍是独立资源，沿用各自授权。没有权限时说明缺少的操作或字段，不建议换文件入口重试。
+`POST /api/agents` 与 `PATCH /api/agents/{id}` 接受顶层 `capability_mode`。切换全量保留原手动配置，切回自定义后恢复。全量详情附加只读的 `effective_default_selection` 和 `effective_self_management`，与原配置分开展示。重置为标准会重建工具、自改策略与初始装配，清除手动配置，不能同时提交自定义选择。
 
-<a id="fields"></a>
+`allowed_selection` 确定可选范围，`default_selection` 供新会话和自动管理的聊天使用。已有工作会话以及显式选过的聊天保留其 `selection`，包括空数组。读取会话修订后以完整选择及 `expected_revision` 更新。冲突先重读，不能用筛选后的部分候选覆盖全集。撤权立即限制新派发，刷新目录不会扩大已有会话的选择。
 
-### 字段与生效时机
+“与 Agent 讨论”按目标筛选可用助手。查询 `GET /api/management-candidates` 时使用 `action=preview&resource=agent&operation=create` 或 `action=preview&resource=agent&operation=update&agent_id=…&field=…`。查询列表使用 `action=inspect&resource=agent`。草稿由用户确认后再发送。
 
-所有者决定是否开启自我修改以及可改字段。开启后，默认范围取下表“常规”各项与实际授予范围的交集。可单独缩小到仅能维护 `instructions.self`。写入能力不附带授权能力。
+创建或修改 Agent 时，`context_plugin` 必须指向调用了 `loom.register_context` 的插件实例。只提供压缩提示的 `compaction` 包不能用作上下文选择器。保存时校验实际注册结果，调用时再次检查当前版本，缺少钩子时返回插件 ID 和 `loom.context`。
 
-| 作用域 | 字段与限制 | 生效时机 |
-| --- | --- | --- |
-| 常规 | 简介 | 重新读取资料时立即可见。已提交的模型输入保持原样。 |
-| 常规 | `instructions.self`，只维护自己的工作方法 | 下次 Run 自动采用，或显式刷新当前 Run 的 `instructions`。 |
-| 常规 | 已获准的 Tool / Toolset 绑定 | 下一 Run 常规装配，或主动刷新后从下一次 ModelCall 使用可刷新的成员。已登记的请求保留原签名。 |
-| 常规 | 默认项目与实例选择，只能在已有允许范围内选择 | 新工作会话和[自动管理的聊天](chat.md)的下一次运行采用新默认值。已有工作会话和手动指定的选择（包括空集）保留。 |
-| 常规 | `extensions.<instance-id>` 中允许 Agent 维护的配置 | 通过对应实例的 schema 校验后，下一 Run 采用新修订。 |
-| 另行开放 | 名称、头像、已获准的模型及推理参数 | 资料更新立即可见，模型和推理参数从下一 Run 生效。 |
-| 禁止自改 | ID、所有者、模板来源、`instructions.owner`、授权与可委托范围、自改策略、允许的项目、实例和操作范围、共享插件设置、系统配置及凭据 | 整次拒绝，嵌套替换、清空父字段、历史恢复和文件覆盖也受此限制。 |
+### 删除未使用的 Agent
 
-Agent 基础指令依次装配 `instructions.owner` 和 `instructions.self`，分别保留来源。前者由所有者维护，后者用于记录工作方法。动态 section 按既有作用域装配。宿主在工具派发时独立核权。新指令不会重新解释当前 Run 的历史、替换在途请求或恢复被撤销的授权。
-
-例如开发助手刚验证发布结果的查询方式，可以先用 `self_get` 取得修订并保留原有自写内容，再向 `self_update` 提交以下变更。需要在原 Run 使用新指令时再调用 `refresh_context({"scopes":["instructions"]})`，否则下次 Run 自动采用。
-
-```json
-{
-  "expected_revision": "r17",
-  "patch": {
-    "instructions": {
-      "self": "发布后保存 release_id，用它核对上线结果。operation_id 用于查看单次操作进度。"
-    }
-  },
-  "reason": "记录已验证的发布检查步骤"
-}
-```
-
-<a id="actions"></a>
-
-## 通过 OI 管理 RA
-
-RA 通过内嵌 OIC SDK 登记 `remote-agent`，由 OIS 核验来源并自动发布允许开放的成员。下表列出 **28 个可发布的 Action**。模型只通过 `search_tools` 发现本 Session 可调用的成员，按[实例调用规则](oi-http-workspaces.md#tool-exposure)经 Code Mode 调用。例如原名发布的 `get_agent` 对应模型名 `remote_agent_get_agent`。多个目标时按 `target` 区分。没有固定名称特权、整包授权或额外注册工具。跨仓契约见 `wyw-ai/loom-oi` 的 `docs/spec/reference/remote-agent.md`。
-
-### Agent 与交办
-
-| Action | 参数 | RA 的处理 |
-| --- | --- | --- |
-| `list_agents` | `query?, cursor?, limit?` | 列出可见 Agent。 |
-| `get_agent` | `agent_id, fields?` | 返回可读字段和当前修订。 |
-| `create_agent` | `name, spec` | 校验新定义和调用者可授出的范围，返回新 ID 与修订。 |
-| `update_agent` | `agent_id, patch, expected_revision` | 按目标和字段核权，提交局部修改。 |
-| `delete_agent` | `agent_id, expected_revision` | 要求独立删除权限并核对修订。和 HTTP 共用退役流程，有 Session 或 Run 引用时拒绝。 |
-| `list_agent_revisions` | `agent_id, cursor?, limit?` | 列出可见变更历史。 |
-| `restore_agent` | `agent_id, revision, expected_revision` | 按当前权限和可用资源恢复为新修订。 |
-| `preview_agent` | `agent_id, patch?` | 只读预览有效配置与可用能力。 |
-| `call_agent` | 固定入口 `content, occasion_key?`，受限动态入口 `agent_id, content, occasion_key?` | 只向 Agent 交办，返回可靠收件凭据，由目标选择 Session。 |
-
-固定入口的契约不接受 `agent_id`。动态入口只接受发布范围与调用者权限共同允许的 Agent。两种入口都不接受 `session_id`。已知要延续哪一条会话时选择 `send_message`。收件成功后，需另有查询权限才能读取执行结果。
-
-### Session 与 Run
-
-| Action | 参数 | RA 的处理 |
-| --- | --- | --- |
-| `list_sessions` | `agent_id, cursor?, limit?` | 枚举目标下获准查看的会话。 |
-| `get_session` | `session_id` | 读取会话及其修订。 |
-| `create_session` | `agent_id, title?, selection?` | 省略时复制默认选择，显式空数组时不选择任何 OI 能力，多选按[选择契约](oi-http-workspaces.md#app-selection)核验。 |
-| `update_session` | `session_id, patch, expected_revision` | 调整可编辑配置，保留未提交的集合。 |
-| `send_message` | `session_id, content` | 向指定会话投递，按原收件策略处理。 |
-| `list_runs` | `session_id?, agent_id?, status?, cursor?` | 在可见范围筛选运行记录。 |
-| `get_run` | `run_id` | 读取运行状态和获准的结果。 |
-| `control_run` | `run_id, action, input?` | 按状态和权限提交停止、继续等控制，沿用宿主控制事件。受理后以实际运行状态为准。 |
-| `list_events` | `agent_id?, session_id?, run_id?, cursor?, limit?` | 读取可见事件，不授予持续订阅权。 |
-
-### 目录与插件
-
-| Action | 参数 | RA 的处理 |
-| --- | --- | --- |
-| `list_tools` | `query?, toolset?, cursor?` | 查询 RA 工具目录。 |
-| `list_toolsets` | `query?, cursor?` | 查询工具集。 |
-| `list_workspaces` | `agent_id?, query?` | 查询 RA 侧可见的工作区。 |
-| `list_capabilities` | `agent_id?, query?` | 查询 RA 获准发现的实例、项目与操作。仅返回可见范围内的引用和状态，不修改授权或选择。 |
-| `list_models` | `query?` | 查询可见模型，不返回密钥。 |
-| `list_plugins` | `query?` | 查询 RA 插件。 |
-| `get_plugin` | `instance_id` | 读取获准的实例资料。 |
-| `install_plugin` | `package, version, source` | 从受信来源安装获准的 RA 插件版本。 |
-| `update_plugin` | `instance_id, patch, expected_revision` | 修改实例配置或启停状态，按操作独立授权。 |
-| `refresh_catalog` | `instance_id?` | 更新 RA 候选目录。保留 Agent 默认值、Session 选择和运行中已装配的工具。 |
-
-部署时参考[分项发布配置](../../../deploy/README.md)。通过管理 Action 指定模型时，默认模型和备选模型都要在发布者的 `models` 范围和目标 Agent 的可用范围内。`install_plugin` 只接收预先批准的来源或摘要匹配的包。当同名实例也在批准范围内且尚不存在时，安装会创建停用实例。用 `get_plugin` 读取包含设置版本的修订，再按权限调用 `update_plugin` 开启。实例开启后仍需单独授予工具使用权。
-
-管理 OIS 的发布关系走 `loom-oi`，设备装包走 `oic`，管理项目走 `workspace`。只需要在当前 Run 使用已获准的新工具时，直接调用 `refresh_context({"scopes":["tools"]})`。`refresh_catalog` 不作为每次调用的前置步骤。
+ 所有者或管理员可调用 `DELETE /api/agents/{id}`，可在 JSON 请求体中传 `expected_revision`。过期修订或已有任何 Session、Run 引用都会返回 409。成功后删除目录项、配置版本与动态管理授权，保留审计事件和退役标记，该 ID 不可再用。单机 HOME 清理对应的 `agent.yaml`，如本地文件有未应用的修改则保留并返回 `declaration_retained: true`。
 
 <a id="revisions"></a>
 
-## 所有入口共用的写入规则
+## 对外发布与写入规则
 
-1. **确定主体与目标。** 宿主从可信调用上下文解析主体、委托、来源和请求 ID。OI 调用必须同时通过实例操作授权和目标 RA 的资源授权。按 Session、Run 和事件反查真实归属，查询、预览、历史、列表与游标都按当前可见范围过滤。任何入口均不返回凭据明文。[跨部署身份目标契约](../architecture/oi-integration.md#actor-identity)适用于所有受托路径，Action 参数不增加代填调用身份的入口。
-2. **检查实际差异。** RA 把工具 patch、WebUI/API 变更和 HOME 文件内容解析为同一资源的变更，按字段核对。Agent 经其他 App、文件、插件或代理写回自身时仍受自改限制。不能通过创建另一个 Agent 或恢复历史把只有使用权的能力再授出去。缺少可信调用身份时拒绝管理操作。
-3. **比较并提交。** 先识别同一主体与作用域内的已受理请求，重送复用结果，同键异参拒绝。新的修改请求须提供 `expected_revision`，与 OI 来源的绑定修订分别核验。过期时返回冲突，调用方重读后决定是否合并。校验失败不局部生效。有效变更、修订、审计和待发通知在同一事务保存。
-4. **按修订生效。** 回执给出已提交的修订与生效时机，记录主体、目标、入口、前后修订、关联请求及可选原因。恢复生成新修订，保护当前所有者指令及授权，已失效的资源引用不能重新激活。任一 Pod 均可读回同一结果。撤权立即约束新派发，在途调用与历史按原标识核对。
+本地计划绑定所有者、Agent 和会话，未应用计划有效期 30 分钟。外部计划绑定受信调用方、发布策略和入口范围，未应用计划有效期 15 分钟。预览只存计划。提交时核对真实归属、当前权限、修订和解析结果。过期或目标变化时重新预览。重交已应用的同一计划返回原回执。恢复形成新修订，不能恢复失效的权限。跨 Pod 共享同一资源修订与受理记录。
+
+[外部发布策略](../../../deploy/README.md)按 `caller_agents` 和 `actions` 约束调用方与六个动作，`operations` 可进一步限定资源操作，`preview_only` 限制只能预览的变更。省略 `operations` 表示不再按此维度收窄。对象、可读与可改字段、模型和插件范围仍分别核验。不能通过 `apply` 提交未获准的变更。固定目标入口只需发布 `dispatch`，调用者只给内容与场合，不接受目标覆盖。
+
+| 授权维度 | `operations` 可用值 |
+| --- | --- |
+| Agent | `agent.list`、`agent.read`、`agent.history`、`agent.create`、`agent.update`、`agent.delete`、`agent.restore`、`agent.dispatch` |
+| Session 与 Run | `session.list`、`session.read`、`session.create`、`session.update`、`session.dispatch`、`run.list`、`run.read`、`run.events`、`run.control` |
+| 能力目录 | `capability.apps`、`capability.models`、`capability.tools`、`capability.toolsets`、`capability.workspaces` |
+| 运行资源 | `runtime.docs`、`runtime.plugins`、`runtime.plugin`、`runtime.install_plugin`、`runtime.update_plugin`、`runtime.refresh` |
+
+`allow_created_agents` 仅将本委托范围内新建的 Agent 纳入后续目标，仍须授予所需操作。`delegate` 可指定新建目标的 `grants`、`allowed_selection` 与 `self_management`。跨部署管理不允许替实际调用者改写自身策略。通过 OIS 发起的外部操作按来源与可信身份复核，不接受模型代填身份。
 
 <a id="migration"></a>
 
-## 已有 Agent 与权限边界
+## 已有数据
 
-- 停止提供官方 `creator` 模板和专用入口。旧实例保留 ID、所有者、配置、有效的显式授权、会话、历史和模板来源。名称、版本来源及旧模板标记均不参与授权。第三方版本化模板仍可提供初值。
-- 未指定指令分段时用 `system_prompt` 初始化 `instructions.owner`，`instructions.self` 初始为空。已有分段按各自的编辑权限维护。
-- 只有显式启用 `self_management` 才能开放自改。缺少该配置时为只读，即使历史记录中有自身工具绑定或写入授权也一样。宿主只提供 `loom.self` 的正式工具，无旧名转发。
-- 插件开发与共享实例设置按各自的显式授权和工具绑定核对。加载 Agent 时不自动增删、替换绑定或扩大权限。已有能力只按[经核实的映射](oi-http-workspaces.md#service-baseline)一次性转换，历史调用按原来源追溯。
+- 首次升级按数据库标记迁移活跃定义和单机 HOME 的 Agent 声明。原 Agent 设为自定义，旧版未校验的同名元数据不产生授权，移除退役的自身工具绑定。保留 ID、来源、已授权字段、指令、模型、会话和显式选择。未开启自改的原 Agent 保持只读，未授权唤醒的不新增唤醒权。
+- 历史修订用于审计，恢复时剔除失效绑定。对于单机 HOME，待应用文件和已生效定义分别转换。无效文件留给操作者修复。项目工作区的同名文件不会改变 RA 配置。
+- 联合部署的旧发布策略需在切换前离线运行 [迁移脚本](../../../scripts/migrate_management.py)，先检查计划，备份并验证后应用。外部 OIS 由管理方同步修改发布范围。旧工具名、旧远程成员与逻辑文件维护服务没有运行时转发。

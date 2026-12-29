@@ -297,6 +297,12 @@ pub(super) fn app_action_name(app: &str, member: &str) -> R<String> {
     if prefix.is_empty() || member.is_empty() {
         return Err("invalid: empty OI application or member name".into());
     }
+    // Local Agent controls and selected OIS instances can coexist in a Run.
+    // Only qualify the remote binding in the model's namespace. The OIS
+    // action and authenticated source remain unchanged.
+    if prefix == "remote_agent" {
+        return Ok(format!("oi_{prefix}_{member}"));
+    }
     Ok(format!("{prefix}_{member}"))
 }
 
@@ -808,6 +814,7 @@ impl Catalog {
                 app_code(b)?
             };
             let whole = all
+                || modes::full(agent)
                 || !array(&agent["allowed_selection"])
                     .any(|choice| choice["ref"] == key && choice["actions"].is_array());
             let host = w.get("host").unwrap_or(&b["host"]);
@@ -828,7 +835,8 @@ impl Catalog {
             if array(&row["actions"]).any(|op| op["id"] == id) {
                 return Err(format!("conflict: ambiguous action {key}/{id}"));
             }
-            let mut action = json!({"id":id,"name":b["source"]["action"],"model_name":t["model_name"]});
+            let mut action =
+                json!({"id":id,"name":b["source"]["action"],"model_name":t["model_name"]});
             if t["requires_approval"] == true || t["approval"] == "required" {
                 action["requires_approval"] = true.into();
             }
@@ -1019,10 +1027,14 @@ impl Catalog {
         }
         let selection = input
             .get("selection")
-            .or_else(|| previous.and_then(|p| p.get("selection")))
-            .or_else(|| agent.get("default_selection"))
+            .or_else(|| {
+                previous
+                    .filter(|p| !modes::full(agent) || Self::fixed_access(&Value::Null, p))
+                    .and_then(|p| p.get("selection"))
+            })
             .cloned()
-            .unwrap_or_else(|| json!([]));
+            .map(Ok)
+            .unwrap_or_else(|| self.default_choices(agent))?;
         validate_choices(&selection)?;
         let old = previous.unwrap_or(&Value::Null);
         self.validate_additions(agent, &selection, &old["selection"], false)?;
@@ -1076,7 +1088,8 @@ impl Catalog {
         for item in array(&record["selection"]) {
             let key = string(item, "ref")?;
             let actions: BTreeSet<_> = array(&item["actions"]).filter_map(Value::as_str).collect();
-            if item.get("actions").is_none()
+            if !modes::full(agent)
+                && item.get("actions").is_none()
                 && array(&agent["allowed_selection"])
                     .any(|cap| cap["ref"] == key && cap["actions"].is_array())
             {
@@ -1355,6 +1368,10 @@ mod tests {
         .unwrap();
         assert_eq!(browser["target"], "device-89abcdef/work");
         assert_eq!(browser["model_name"], "browser_navigate");
+        assert_eq!(
+            app_action_name("remote-agent", "preview").unwrap(),
+            "oi_remote_agent_preview"
+        );
         assert_eq!(
             app_action_name("My-App", "read-item").unwrap(),
             "my_app_read_item"

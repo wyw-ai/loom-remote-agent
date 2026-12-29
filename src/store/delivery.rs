@@ -100,7 +100,7 @@ pub(super) fn session_draft(
 }
 
 impl Store {
-    // call_agent, send_message and host wakeups share the same admission transaction.
+    // Agent dispatch, Session dispatch and host wakeups share the same admission transaction.
     pub(super) fn deliver_to_session(
         &self,
         c: &Connection,

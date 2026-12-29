@@ -706,13 +706,14 @@ async function selfManagement(p) {
   const subject = dialog.getByLabel('想调整的内容', {exact:true});
   const selfTab = dialog.getByRole('tab',{name:'自我管理'});
   const enabled = dialog.getByLabel('允许 Agent 修改自己的配置');
-  // Simulate a Service limited to one operation on one other Agent. All
+  // Simulate a caller limited to one operation on one other Agent. All
   // self-management and revocation checks below use the real host endpoint.
   const route = base + '/api/management-candidates?*';
   const priorEvents = await read('events');
   await p.route(route, r => {
     const query = new URL(r.request().url()).searchParams;
-    const matches = query.get('action') === 'update_agent' && query.get('agent_id') === 'author' && query.get('field') === 'name';
+    const matches = query.get('action') === 'preview' && query.get('resource') === 'agent' &&
+      query.get('operation') === 'update' && query.get('agent_id') === 'author' && query.get('field') === 'name';
     return r.fulfill({json:matches ? [{id:'desktop',name:'工作助手'}] : []});
   });
   try {
@@ -728,14 +729,14 @@ async function selfManagement(p) {
     await p.unroute(route);
   }
   await discuss.click();
-  await dialog.getByText(/没有具备相应权限/).waitFor();
-  assert.ok(await button(dialog, '填写草稿').isDisabled());
+  await choice.locator('option[value=assistant]').waitFor({state:'attached'});
+  assert.equal(await choice.locator('option').count(), 1);
+  assert.equal((await read('agents/assistant')).capability_mode, 'full');
   await button(dialog, '取消').click();
   await button(p, '编辑 Agent').click();
   await field(p, 'description').fill('从工作台修改描述');
   await selfTab.click();
-  assert.ok(!(await enabled.isChecked()));
-  await enabled.check();
+  assert.ok(await enabled.isChecked());
   const desktop = p.viewportSize();
   await p.setViewportSize({width:390, height:844});
   await assertFitsHorizontally(p, '#desk-dialog', '#desk-form', '.as-nav', '.as-panel:not([hidden])');
@@ -744,11 +745,11 @@ async function selfManagement(p) {
   const fields = dialog.locator('#as-panel-self .agent-tools-group input[type=checkbox]');
   const permissions = await fields.evaluateAll(items => items.map(i => [i.value, i.checked]));
   assert.deepEqual(Object.fromEntries(permissions),{
-    'instructions.self':true, description:true, tools:true, default_selection:true, extensions:true,
+    'instructions.self':true, description:false, tools:false, default_selection:false, extensions:false,
     name:false, avatar:false, model:false, inference:false, 'matter.routing':false,
   });
   for (const box of await fields.all()) {
-    if (await box.inputValue() !== 'description') await box.uncheck();
+    await box.setChecked(await box.inputValue() === 'description');
   }
   await capture(p, 'agent-settings-self');
   await submit(p);
@@ -757,29 +758,32 @@ async function selfManagement(p) {
   assert.deepEqual(author.self_management, {enabled:true, fields:['description']});
   const before = await read('events');
   await discuss.click();
-  await dialog.getByText(/没有具备相应权限/).waitFor();
+  await choice.locator('option[value=assistant]').waitFor({state:'attached'});
   await subject.selectOption('description');
   await choice.locator('option[value=author]').waitFor({state:'attached'});
-  assert.equal(await choice.locator('option').count(),1);
+  assert.equal(await choice.locator('option').count(),2);
+  await choice.selectOption('author');
   await submit(p, '填写草稿');
   await p.waitForFunction(() => document.querySelector('#prompt').value.includes('author 的描述'));
   assert.deepEqual(await read('events'),before);
   const r = await send(p, '修改自己的描述为「聊天已更新描述」');
   await waitRun(r.run_id, 'completed');
   const calls = await read('runs/' + r.run_id + '/tool-calls');
-  const update = calls.find((call) => call.tool_id === 'self.update');
+  assert.deepEqual(calls.map(c => c.tool_id), ['remote_agent.preview', 'remote_agent.apply']);
+  const update = calls.find((call) => call.tool_id === 'remote_agent.apply');
   assert.equal(update?.status, 'completed');
   await p.locator('#messages').getByText('完成', { exact: true }).waitFor();
   await p.locator('#session-details').click();
   await row(p, r.run_id).click();
   await row(p, update.id).click();
-  await p.locator('#desk-content').getByText('self.update', { exact: true }).waitFor();
+  await p.locator('#desk-content').getByText('remote_agent.apply', { exact: true }).waitFor();
   await nav(p, 'agents');
   await row(p, '编辑助手').click();
   await p.locator('#desk-content').getByText('聊天已更新描述', { exact: true }).waitFor();
   await discuss.click();
   await subject.selectOption('description');
   await choice.locator('option[value=author]').waitFor({state:'attached'});
+  await choice.selectOption('author');
   const latest = await read('agents/author');
   const revoked = await p.request.patch(base + '/api/agents/author', {
     headers:{Authorization:'Bearer admin-token'},
@@ -788,7 +792,8 @@ async function selfManagement(p) {
   assert.ok(revoked.ok());
   await button(dialog,'填写草稿').click();
   await dialog.getByText(/权限已变化/).waitFor();
-  assert.ok(await button(dialog, '填写草稿').isDisabled());
+  assert.equal(await choice.locator('option[value=author]').count(),0);
+  assert.equal(await choice.locator('option[value=assistant]').count(),1);
   await button(dialog, '取消').click();
   await p.reload();
   await nav(p, 'agents');
@@ -804,6 +809,7 @@ async function selfManagement(p) {
   await discuss.click();
   await subject.selectOption('instructions.self');
   await choice.locator('option[value=author]').waitFor({state:'attached'});
+  await choice.selectOption('author');
   await submit(p, '填写草稿');
   const amended = await send(p, '请把先核验实际版本写到自己的指令中');
   await waitRun(amended.run_id, 'completed');
@@ -1215,7 +1221,7 @@ async function sidebarCreation(p) {
   }
   await portrait('thread-dog-anime').check();
   await checkAppearance(dialog, 'dog', 'anime');
-  await dialog.getByLabel('创建后设置外部能力').check();
+  await dialog.getByLabel('创建后设置能力模式').check();
   await capture(p, 'new-agent');
   const created = p.waitForResponse(r => r.request().method() === 'POST' && r.url() === base + '/api/agents');
   await p.locator('#new-agent-submit').click();
@@ -1229,7 +1235,9 @@ async function sidebarCreation(p) {
   assert.deepEqual(agent.webui.avatar, {preset:'thread-dog-anime'});
   const agentScope = p.locator('#desk-dialog');
   await agentScope.getByRole('heading',{name:'Agent 设置 · 发布记录助手'}).waitFor();
-  await agentScope.locator('.cap-empty').waitFor();
+  assert.equal(agent.capability_mode, 'standard');
+  assert.ok(await agentScope.getByRole('radio', {name:'标准能力'}).isChecked());
+  await agentScope.getByText(/个本地工具/).waitFor();
   await agentScope.getByRole('button',{name:'保存',exact:true}).click();
   await agentScope.waitFor({state:'hidden'});
   assert.equal((await read('agents/' + agent.id)).allowed_selection,undefined);
@@ -1319,7 +1327,8 @@ async function sidebarCreation(p) {
   await agentScope.getByText(/运行轮数上限请填写正整数/).waitFor();
   await field(p,'max_rounds').fill('12');
   const patch = await saveSettings();
-  assert.deepEqual(Object.keys(patch).sort(),['expected_revision','instructions','max_rounds','model','name','refresh_context','tools']);
+  assert.deepEqual(Object.keys(patch).sort(),['capability_mode','expected_revision','instructions','max_rounds','model','name','refresh_context','tools']);
+  assert.equal(patch.capability_mode, 'custom');
   assert.deepEqual(patch.instructions,{owner:firstPrompt});
   assert.deepEqual(patch.refresh_context,{scopes:['instructions']});
   const edited = await read('agents/' + agent.id);
@@ -1460,10 +1469,13 @@ async function inaccessibleLinks(p) {
     const ownScope = p.locator('#desk-dialog');
     const ownSettings = p.locator('.agent-heading:has(.agent-row[data-agent-id="desktop"]) .agent-access');
     await ownSettings.click();
+    await ownScope.getByRole('tab',{name:'能力模式'}).click();
+    assert.ok(await ownScope.getByRole('radio',{name:'全部能力'}).isDisabled());
+    assert.ok(await ownScope.getByRole('radio',{name:'自定义'}).isChecked());
     await ownScope.getByRole('tab',{name:'工具管理'}).click();
     const audit = ownScope.getByLabel('工具 · home.audit',{exact:true});
     await audit.waitFor();
-    assert.equal(await ownScope.locator('.agent-tool-option[data-id="loom.self"],.agent-tool-option[data-id="self.get"]').count(), 0);
+    assert.equal(await ownScope.locator('.agent-tool-option[data-id^="remote_agent."]').count(), 0);
     await audit.uncheck();
     await submit(p);
     assert.ok(!(await read('agents/desktop/tools','user-token')).some(t => t.id === 'home.audit'));
@@ -1475,8 +1487,8 @@ async function inaccessibleLinks(p) {
     await ownSettings.click();
     await ownScope.getByRole('tab',{name:'工具管理'}).click();
     await button(ownScope,'已生效').click();
-    await ownScope.locator('.agent-tool-option[data-id="self.get"]').waitFor();
-    assert.equal(await ownScope.locator('.agent-tool-option[data-id="self.update"]').count(), 0);
+    await ownScope.locator('.agent-tool-option[data-id="remote_agent.inspect"]').waitFor();
+    assert.equal(await ownScope.locator('.agent-tool-option[data-id^="remote_agent."]').count(), 6);
     await ownScope.getByRole('tab',{name:'外部能力'}).click();
     await ownScope.locator('.cap-guide').first().waitFor();
     assert.equal(await ownScope.locator('input[data-col=allow]:enabled').count(), 0);
@@ -1493,7 +1505,7 @@ async function inaccessibleLinks(p) {
     await catalog(p);
     console.log('PASS catalog, installed packages, scheduling, HOME');
     await selfManagement(p);
-    console.log('PASS authorized self.update, scoped discussion drafts, revocation and traced chat ToolCall');
+    console.log('PASS scoped management plans, discussion drafts, revocation and traced chat ToolCall');
     await conversation(p);
     console.log('PASS attachment, suggestion, branch, context, ModelCall and Event');
     await imageHistory(p);

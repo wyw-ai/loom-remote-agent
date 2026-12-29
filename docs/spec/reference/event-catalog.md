@@ -30,7 +30,7 @@
 
 表内列出正常产品写入路径生成的主要类型，均继承上面的持久信封。**同步后续**列说明随原业务事务推进或按记录读取的步骤。只有标明 **runtime 总线消费** 的路径靠事件再次推进 Run。每个有名称的类型都可由授权 Lua 实例显式订阅。
 
-[原生收件](../architecture/oi-integration.md#inbound)中，`call_agent` 记录 `oi.invocation`，保留外部来源、`content`、`occasion_key`、`principal` 和 `source_ref`。`send_message` 定向投递使用下表的 `oi.message`。两者都由已校验的调用路径决定投递权限，公开入口的同名事件不产生这项权限。
+[原生收件](../architecture/oi-integration.md#inbound)中，`dispatch` 按 Agent 交办记录 `oi.invocation`，保留外部来源、`content`、`occasion_key`、`principal` 和 `source_ref`。`dispatch` 按 Session 定向投递使用下表的 `oi.message`。两者都由已校验的调用路径决定投递权限，公开入口的同名事件不产生这项权限。
 
 | `type` | 生产者和发生时机 | 顶层附加字段 | 必需处理或同步后续 |
 | --- | --- | --- | --- |
@@ -123,7 +123,7 @@ Agent 设置、改期、撤销与对应 `tool.result_received` 在同一事务�
 
 ## 事项收件
 
-[Matter 绑定与收件](contracts.md#matter)支持指定目标的直接来信和转交，按原 Event 和目标 Matter 去重。普通收件静默排队，明确打标时宿主在合法推理边界提交只读查询及匹配回执，领取正文或后继 Run 复用原 Delivery。原生 `call_agent`、`send_message` 仍按[既有收件接口](../architecture/oi-integration.md#inbound)工作。跨系统可信答复关系和受托身份须由接入方核实。[One 的收件和转交设计](https://github.com/wyw-ai/loom-one/blob/main/docs/architecture/session-inbox.md)
+[Matter 绑定与收件](contracts.md#matter)支持指定目标的直接来信和转交，按原 Event 和目标 Matter 去重。普通收件静默排队，明确打标时宿主在合法推理边界提交只读查询及匹配回执，领取正文或后继 Run 复用原 Delivery。原生 `dispatch` 的两种收件方式 仍按[既有收件接口](../architecture/oi-integration.md#inbound)工作。跨系统可信答复关系和受托身份须由接入方核实。[One 的收件和转交设计](https://github.com/wyw-ai/loom-one/blob/main/docs/architecture/session-inbox.md)
 
 <a id="operation-follow-up"></a>
 ## 外部操作回执

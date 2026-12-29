@@ -79,18 +79,17 @@ def model(payload):
         return answer("两部分指令均已生效" if valid else "未收到预期指令")
     if last_user in ("修改自己的描述为「聊天已更新描述」", "请把先核验实际版本写到自己的指令中"):
         tools = {t["function"]["name"] for t in payload["tools"]}
-        assert {"self_get", "self_update"}.issubset(tools), tools
+        assert {"remote_agent_preview", "remote_agent_apply"}.issubset(tools), tools
         start = max(i for i, m in enumerate(messages) if m["role"] == "user")
         replies = [m["content"] for m in messages[start:] if m["role"] == "tool"]
         if not replies:
-            return tool("self_get", {})
-        if len(replies) == 1:
-            definition = json.loads(replies[0])
-            return tool("self_update", {
-                "expected_revision": definition["revision"],
-                "patch": {"description": "聊天已更新描述"} if "描述" in last_user else
+            return tool("remote_agent_preview", {
+                "target": "self", "resource": "agent", "operation": "update",
+                "desired": {"description": "聊天已更新描述"} if "描述" in last_user else
                          {"instructions": {"self": "先核验实际版本"}},
             })
+        if len(replies) == 1:
+            return tool("remote_agent_apply", {"plan_ref": json.loads(replies[0])["plan_ref"]})
         return answer("完成")
     if not any(m["role"] == "tool" for m in messages):
         if "审批笔记测试" in text or last_user == "核对生产发布的审计记录":

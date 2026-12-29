@@ -88,7 +88,7 @@ pub(super) fn descriptor(name: &str) -> Value {
             "Discover visible capabilities, actions, targets and approval boundaries. Search by app or action, optionally limited to one connection and host. active = selected, available = select_capabilities, requestable = request_access. A search miss does not mean the target has no other capabilities."
         }
         "select_capabilities" => {
-            "Activate already allowed actions for this Run only. Copy ref and action IDs from discover_capabilities. Call alone. Next turn can use the returned target."
+            "Only select actions marked available. Actions marked active are ready to call. Copy ref and action IDs from discover_capabilities. Make a single standalone call to change the current Run selection."
         }
         _ => {
             schema["properties"]["new_file"] = json!({"type":"string","minLength":1,"maxLength":200,"description":"For a new file, supply only its exact filename under the destination root. Request write_file alone, then use mode=create."});
@@ -108,7 +108,7 @@ fn contains(choices: &Value, key: &Value, id: &Value) -> bool {
     })
 }
 
-fn private_workspace(row: &Value) -> bool {
+pub(super) fn private_workspace(row: &Value) -> bool {
     row["kind"] == "workspace"
         && row["management"] != true
         && row["directory_policy"]["mode"] == "per_subject"
@@ -144,7 +144,7 @@ fn ordinary_app(binding: &Value) -> bool {
             .all(|v| {
                 !matches!(
                     v.as_str(),
-                    Some("oic" | "workspace" | "code-mode" | "ra-home" | "remote-agent")
+                    Some("oic" | "workspace" | "code-mode" | "remote-agent")
                 )
             })
 }
@@ -217,7 +217,7 @@ impl Catalog {
     }
 
     pub(super) fn access_enabled(&self, a: &Value) -> bool {
-        standard(a)
+        (modes::full(a) || standard(a))
             && (self
                 .first_use
                 .contains_key(a["owner"].as_str().unwrap_or(""))
@@ -270,7 +270,8 @@ impl Catalog {
     }
 
     pub(super) fn apply_first_use(&self, a: &mut Value) -> R<()> {
-        if !standard(a)
+        if modes::full(a)
+            || !standard(a)
             || a.get("default_selection").is_some()
             || a.get("allowed_selection").is_some()
         {
@@ -281,11 +282,18 @@ impl Catalog {
         let apps = policy
             .map(|p| p.initial_apps.as_slice())
             .unwrap_or_default();
-        let workspace = self.workspace_enabled() && (apps.is_empty() || configured.is_some());
+        let workspace = self.workspace_enabled();
         if !workspace && apps.is_empty() {
             return Ok(());
         }
         let rows = self.capability_rows(a, configured.is_some() || !apps.is_empty())?;
+        // Looking up an explicitly configured app may require the owner's
+        // full inventory. A personal workspace still needs its own admission.
+        let workspace_rows = if workspace && configured.is_none() && !apps.is_empty() {
+            Some(self.capability_rows(a, false)?)
+        } else {
+            None
+        };
         let mut initial = apps
             .iter()
             .map(|app| self.initial_app(a, &rows, app))
@@ -302,7 +310,7 @@ impl Catalog {
             // shared projects via a site's legacy automatic admission policy.
             a["allowed_selection"] = json!([]);
         }
-        let mut candidates = array(&rows)
+        let mut candidates = array(workspace_rows.as_ref().unwrap_or(&rows))
             .filter(|r| private_workspace(r) && configured.is_none_or(|key| r["ref"] == key));
         let Some(row) = candidates.next() else {
             return Ok(());
@@ -471,8 +479,9 @@ impl Catalog {
                         string(act, "id")?.to_owned(),
                     ))
                     .is_some_and(|v| {
-                        array(&run["oi_bindings"])
-                            .any(|pin| pin["id"] == v[0] && pin["revision"] == v[1])
+                        array(&run["oi_bindings"]).any(|pin| {
+                            pin["id"] == v[0] && pin["revision"] == v[1] && pin["target"] == v[4]
+                        })
                     });
                 action["status"] = json!(if !contains(&available, key, id) {
                     "requestable"
@@ -649,6 +658,14 @@ impl Catalog {
                 return Err("forbidden: Session scope changed".into());
             }
             scoped["selection"] = run["selection"].clone();
+        } else if modes::full(&run["agent_snapshot"])
+            && !Self::fixed_access(run, session)
+            && run["selection"].is_array()
+            && run["agent_id"] == session["agent_id"]
+        {
+            // Full mode follows new publications at Run admission. A Session
+            // may still store the preceding implicit selection.
+            scoped["selection"] = run["selection"].clone();
         }
         Ok(scoped)
     }
@@ -710,7 +727,6 @@ impl Catalog {
             || session["agent_id"] != run["agent_id"]
             || session["id"] != run["session_id"]
             || call["entry"] != "direct"
-            || call["batch_size"].as_u64().unwrap_or(1) > 1
         {
             return Err("forbidden: call alone in a Session following Agent defaults".into());
         }
@@ -735,6 +751,7 @@ impl Catalog {
         }
         let mut names = vec![];
         let mut identities = vec![];
+        let mut already_active = true;
         let mut needs_approval = false;
         let mut create_only = false;
         let new_file = args.get("new_file");
@@ -750,6 +767,7 @@ impl Catalog {
                 return Err("ambiguous action; use the exact action ID".into());
             }
             let id = string(action, "id")?;
+            already_active &= action["status"] == "active";
             if action["status"] == "requestable" {
                 if call["tool_id"] != "request_access" {
                     return Err("forbidden: use request_access for missing permissions".into());
@@ -772,6 +790,17 @@ impl Catalog {
         }
         if names.is_empty() {
             return Err("choose at least one action".into());
+        }
+        // Selecting a subset of the current bindings is a read. Do not rewrite
+        // a concurrent tool's directory or narrow a whole-app selection.
+        if already_active && call["tool_id"] == "select_capabilities" {
+            let receipt = json!({"status":"active","scope":"run","unchanged":true,
+                "target":row["target"],"kind":row["kind"],"actions":names,
+                "next":"Already active. Call the selected action directly."});
+            return Ok((Value::Null, Value::Null, receipt));
+        }
+        if call["batch_size"].as_u64().unwrap_or(1) > 1 {
+            return Err("change one capability selection per turn, without other calls".into());
         }
         if needs_approval && string(args, "reason")?.trim().is_empty() {
             return Err("explain the purpose of access".into());

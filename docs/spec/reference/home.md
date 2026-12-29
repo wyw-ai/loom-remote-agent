@@ -20,32 +20,22 @@
 
 可选资源尚未配置时可省略其空目录。插件通过宿主授予的接口和作用域访问资源。文件里保存凭据引用，由宿主核验用途并按授权使用对应凭据。
 
-<a id="ra-home"></a>
+<a id="resource-revisions"></a>
 
 ### 多 Pod 如何维护同一份 RA HOME
 
-**维护入口。** [现有逻辑文件视图](../../../src/catalog/home.rs)支持在授权范围内列举、读取和按修订写入 `agents/<agent-id>/agent.yaml`。下图为统一校验的目标。项目 Workspace 下的同名文件只是项目内容。默认接入 Agent 时无需选择 `ra-home`，模型修改自身使用 [`loom.self`](agent-management.md#self)，管理 RA 使用 [`remote-agent` 成员](agent-management.md#actions)。
-
-需要用文件工具维护 RA 定义时，RA 通过内嵌 OIC SDK 登记受限的 Filesystem 契约，由 OIS 核对实际成员，按授权提供给调用者。图中以修改一份 Agent 定义为例。发起调用和处理文件请求可以落在不同的 RA Pod。
+每个逻辑部署维护一套资源修订。单机使用本地 HOME，部署到共享 PostgreSQL 的各副本从同一资源目录读取。扩容、重启或单个 Pod 缓存为空时按修订加载。初始 Agent 和升级数据的一次性迁移均由同一部署的数据库标记协调。
 
 ```mermaid
 flowchart LR
-    A["维护脚本"] -->|获准的文件调用| O["OIS · 核验实例成员与调用权"]
-    G["管理调用方"] -->|管理 Action| O
-    O --> M["remote-agent · 管理操作"]
-    O -->|固定来源| F["Filesystem · RA HOME<br/>RA 通过内嵌 OIC SDK 提供"]
-    U["WebUI"] --> H["RA API · 任一就绪 Pod"]
-    F -->|资源路径、内容、期望修订| V["RA 资源管理<br/>核验身份、范围、格式与修订"]
-    H -->|资源 ID、定义、期望修订| V
-    M -->|目标、变更、期望修订| V
-    S["当前 Agent · loom.self"] -->|由 Run 绑定目标| V
-    V -->|原子应用| P[("PostgreSQL<br/>定义、历史修订与生效版本")]
-    P -->|按修订读取| W["其他 RA Pod"]
+    A["当前 Run"] -->|预览与提交| V["资源校验与提交"]
+    U["WebUI 和 API"] -->|定义与期望修订| V
+    O["remote-agent OIApp"] -->|入口授权与操作范围| V
+    V --> P[("定义、历史修订和生效版本")]
+    P --> W["其他 RA Pod"]
 ```
 
-- **文件范围。** RA 根据调用者身份和资源权限决定可列出、读取或修改的定义。文件入口将获准的相对路径解析成资源 ID，不能借绝对路径、父目录或链接访问 Pod 文件。禁止暴露 `state/`、密钥、其他租户资源或原始产物目录。Note 与附件沿用各自的授权读取接口。发布此入口不附带 Shell、工作区、安装插件或启用插件的权限。
-- **同一份修订。** 各入口按授权读取同一份定义及修订，RA 将文件解析为字段差异，省略、清空和替换受保护内容都要核验[实际发起者和权限](agent-management.md#revisions)。写入走[同一应用流程](#apply)。例如 WebUI 已将 `agents/release/agent.yaml` 从修订 7 改到 8，Agent 再基于 7 写入会收到冲突，应重读后决定如何合并。校验失败时所有 Pod 继续使用 8。成功回执沿原请求返回已提交的修订，接手的 Pod 按相同引用读取。
-- **启动与恢复。** 每套[逻辑部署](../architecture/oi-integration.md#deployment)只初始化一次。扩容、重启或某个 Pod 缓存为空时，从共享库加载当前修订。已应用资源和历史执行所需的旧版本不能依赖某个 Pod 的目录。文件入口未发布或 OIS 暂不可用时，获准用户仍可经 WebUI 管理 RA 自身资源。
+维护 Agent 定义时使用[管理契约](agent-management.md#revisions)或管理台 API。发起者、目标、字段与修订一起核验。例如管理台将修订 7 更新到 8，Agent 基于 7 的计划会冲突，须重读和预览。校验失败不影响已生效的修订。RA 不通过文件工具发布逻辑 HOME。工作区中同名的 YAML 只属于该项目。
 
 <a id="notes-storage"></a>
 
@@ -143,10 +133,10 @@ spec:
     self: ""
   tools:
     - toolset: loom.daily
-    - toolset: loom.self
+    - tool: set_wakeup
 ```
 
-模板可预填模型及备选、单个工具绑定和插件声明的 Agent 级字段。`loom.self` 提供[当前 Agent 的操作](agent-management.md#self)，默认只读。模板不能赋予自改权、插件管理权或任何 OI 授权。旧版 `system_prompt` 和绑定的处理见[迁移规则](agent-management.md#migration)。
+模板可预填模型及备选、单个工具绑定和插件声明的 Agent 级字段。[六个管理动作](agent-management.md#actions)由运行时注入，自改范围由能力模式与字段策略决定。模板不能赋予自改权、插件管理权或任何 OI 授权。旧版 `system_prompt` 和绑定的处理见[迁移规则](agent-management.md#migration)。
 
 **插件声明可读的配置。** 提供模板和消费配置可以由不同插件承担。消费方在自己的 manifest 声明 `agent_config_schema`。模板的 `spec.extensions` 按目标插件**实例 ID** 分组；创建时，宿主用对应包版本的 schema 校验，作为生成的 Agent 修订中的 `extensions` 保存。下面是历史查询插件及选用它的模板片段，`history-main` 是该部署启用的实例 ID。
 

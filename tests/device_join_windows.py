@@ -60,7 +60,7 @@ def main():
         assert os.getenv("LOOM_REDIS_URL"), "supply a scratch Redis"
         for key in ("LOOM_RA_PUBLIC_URL", "LOOM_OI_PUBLIC_URL", "LOOM_DATABASE_URL", "OIS_DATABASE_URL",
                     "OIS_REDIS_URL", "LOOM_PEER_REDIS_URL", "LOOM_OI_PEERS", "LOOM_RA_MANAGEMENT",
-                    "LOOM_RA_HOME", "DEEPSEEK_API_KEY"):
+                    "DEEPSEEK_API_KEY"):
             os.environ.pop(key, None)
         model = stack.enter_context(smoke.ThreadingHTTPServer(("127.0.0.1", 0), smoke.Model))
         threading.Thread(target=model.serve_forever, daemon=True).start()

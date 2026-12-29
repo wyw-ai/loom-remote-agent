@@ -653,7 +653,7 @@ impl Catalog {
                 self.settings_write(key, &args["settings"])
             }
             "sessions.history" | "events.search" | "write_note" | "search_notes" | "read_note"
-            | "context.preview" => Err("runtime: session context required".into()),
+            => Err("runtime: session context required".into()),
             _ => Err("forbidden: target outside delegated scope".into()),
         }
     }

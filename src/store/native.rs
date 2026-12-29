@@ -3,7 +3,7 @@ use super::*;
 mod control;
 mod delegation;
 mod management;
-pub(crate) use management::session_doc;
+pub(crate) use management::{management_schema, session_doc};
 #[cfg(test)]
 mod tests;
 use crate::App;
@@ -18,6 +18,47 @@ use loom_oic_sdk::{
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
+
+// The wire action forms part of the private conversation identity. Re-key
+// only those active routes, keeping the original owner, recipient, caller
+// and occasion. Historical events and admission receipts remain immutable.
+pub(super) fn migrate_dispatch_routes(c: &Connection) -> Result<()> {
+    if c.execute(
+        "INSERT INTO instance_settings(name,value) VALUES('dispatch-routes','1') ON CONFLICT DO NOTHING",
+        [],
+    )? == 0 {
+        return Ok(());
+    }
+    let rows = c
+        .prepare("SELECT owner,scope FROM oi_occasions WHERE scope LIKE '%call_agent%'")?
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    for (owner, prior) in rows {
+        let Ok(mut route) = serde_json::from_str::<Value>(&prior) else {
+            continue;
+        };
+        if !route.as_array().is_some_and(|a| a.len() == 2)
+            || !route[0]
+                .as_array()
+                .is_some_and(|a| matches!(a.len(), 7 | 8))
+            || route[0][5]["app"] != "remote-agent"
+            || route[0][5]["action"] != "call_agent"
+        {
+            continue;
+        }
+        if route[0][4] == "call_agent" {
+            route[0][4] = json!("dispatch");
+        }
+        route[0][5]["action"] = json!("dispatch");
+        c.execute(
+            "UPDATE oi_occasions SET scope=? WHERE owner=? AND scope=?",
+            params![route.to_string(), owner, prior],
+        )?;
+    }
+    Ok(())
+}
 
 // The deploying RA is the issuer. Owner and Agent are independent identifiers:
 // use canonical, unpadded components rather than concatenating display names.
@@ -86,21 +127,8 @@ impl Endpoint {
                 channel.get_or_insert(source.channel.clone()) == &source.channel,
                 "SDK channel mismatch"
             );
-            let schema = match (source.app.as_str(), source.action.as_str()) {
-                ("ra-home", "list_directory" | "read_file") => {
-                    json!({"required":["path"],"properties":{"path":{"type":"string"}}})
-                }
-                ("ra-home", "write_file") => {
-                    json!({"required":["path","expected_revision","content"],"properties":{"path":{"type":"string"},"content":{"type":"string"},"expected_revision":{"type":"string"}}})
-                }
-                ("remote-agent", action) => {
-                    management::schema(action, entry["agent_id"].is_string())?
-                }
-                _ => anyhow::bail!("unsupported SDK entry"),
-            };
-            let mut schema = schema;
-            schema["type"] = "object".into();
-            schema["additionalProperties"] = false.into();
+            ensure!(source.app == "remote-agent", "unsupported SDK entry");
+            let schema = management_schema(&source.action, entry["agent_id"].is_string())?;
             let descriptor = json!({"name":source.action,"ready":true,"input_schema":schema});
             if let Some(old) = members
                 .entry(source.app)
@@ -410,7 +438,7 @@ impl Store {
         }
         if matches!(
             body["expected_source"]["app"].as_str(),
-            Some("remote-agent" | "ra-home")
+            Some("remote-agent")
         ) && tracking["binding"].get("routing_key") == Some(&Value::Null)
         {
             body["caller"] = json!({"deployment":self.instance_id()?,"owner":field(&w.run,"owner")?,"agent_id":field(&w.run,"agent_id")?});
@@ -657,7 +685,7 @@ impl Store {
             match self.receive_action(c, e, matches[0], max_rounds) {
                 Ok(value) => {
                     c.execute_batch("RELEASE sdk_action")?;
-                    if matches[0]["expected_source"]["action"] == "delete_agent"
+                    if matches[0]["expected_source"]["action"] == "apply"
                         && value["deleted"] == true
                     {
                         *retired = value["id"].as_str().map(str::to_owned);
@@ -733,7 +761,7 @@ pub fn start(app: App) -> anyhow::Result<()> {
     if peers.values().any(|p| {
         p.entries.iter().any(|entry| {
             entry["expected_source"]["app"] == "remote-agent"
-                && entry["expected_source"]["action"] == "refresh_catalog"
+                && entry["expected_source"]["action"] == "control"
         })
     }) {
         management::start_refresh(app.clone());

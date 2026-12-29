@@ -8,11 +8,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import deploy
+import migrate_management
 
 POLICY = {
     "caller_agents": ["a"],
     "agents": ["b"],
-    "actions": ["get_agent", "update_agent"],
+    "actions": ["inspect", "preview", "apply"],
+    "operations":["agent.read","agent.update"],
     "fields": ["description"],
 }
 
@@ -47,20 +49,14 @@ class DeploymentManagement(unittest.TestCase):
         self.assertEqual(self.init(), config)
 
     def test_first_publication_survives_restart(self):
-        config = self.init(home=True, management=POLICY)
+        config = self.init(management=POLICY)
         self.assertEqual(self.init(), config)
-        self.assertNotEqual(
-            (self.state / "ois/consumer-token").read_text(),
-            (self.state / "ois/home-token").read_text(),
-        )
-        self.assertNotIn(
-            "OI_HOME", json.loads((self.state / "ra/env.json").read_text())
-        )
+        self.assertFalse((self.state/"ois/home-token").exists())
         peer = config["core"]["peers"]["ra-main"]
         self.assertTrue(peer["forward_caller"])
         self.assertNotIn("redis_url_env", peer)
         entries = self.entries()
-        self.assertEqual(len(entries), len(POLICY["actions"]) + 3)
+        self.assertEqual(len(entries), len(POLICY["actions"]))
         for item in entries:
             source = item["expected_source"]
             grant, = [g for g in config["instance_grants"]
@@ -82,31 +78,31 @@ class DeploymentManagement(unittest.TestCase):
         self.exports.unlink()
         config["instance_grants"].append({"app": "ra-home", "access": {"credential_env": "OI_ACCESS"}})
         self.ois.write_text(json.dumps(config))
-        for flags in ({}, {"home": True}, {"management": POLICY}):
+        for flags in ({}, {"management": POLICY}):
             with self.subTest(flags=flags):
                 with self.assertRaisesRegex(ValueError, "Missing ra/exports.json"):
                     self.init(**flags)
                 self.assertFalse(self.exports.exists())
                 self.assertEqual(json.loads(self.ois.read_text()), config)
 
-    def test_saved_policy_cannot_reuse_the_consumer_credential(self):
+    def test_previous_policy_requires_explicit_conversion(self):
         self.init()
         self.exports.write_text(json.dumps({"home": "OI_ACCESS", "management": None}))
-        with self.assertRaisesRegex(ValueError, "OI_HOME"):
+        with self.assertRaisesRegex(ValueError, "migrate_management"):
             self.init()
-        with self.assertRaisesRegex(ValueError, "OI_HOME"):
+        with self.assertRaisesRegex(ValueError, "migrate_management"):
             self.entries()
 
     def test_missing_ois_configuration_is_not_regenerated_on_restart(self):
-        self.init(home=True)
+        self.init(management=POLICY)
         self.ois.unlink()
         with self.assertRaisesRegex(ValueError, "Missing ois/ois.yaml"):
             self.init()
         self.assertFalse(self.ois.exists())
 
     def test_inconsistent_ois_binding_is_rejected_without_rewriting_it(self):
-        config = self.init(home=True)
-        next(g for g in config["instance_grants"] if g["app"] == "ra-home")["access"]["credential_env"] = "OI_ACCESS"
+        config = self.init(management=POLICY)
+        next(g for g in config["instance_grants"] if g["app"] == "remote-agent")["access"]["credential_env"] = "other"
         self.ois.write_text(json.dumps(config))
         with self.assertRaisesRegex(ValueError, "does not match ois/ois.yaml"):
             self.init()
@@ -119,33 +115,72 @@ class DeploymentManagement(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not match ois/ois.yaml"):
             self.init()
 
-    def test_pinned_sources_only_go_to_install_plugin(self):
+    def test_pinned_sources_only_go_to_mutation_plans(self):
         pins = {"example": {"1.0": "1" * 64}}
         self.init(
             management={
                 **POLICY,
                 "read_fields": ["description"],
-                "actions": ["get_agent", "install_plugin"],
+                "operations": ["agent.read","runtime.install_plugin"],
                 "packages": ["example"],
                 "source_digests": pins,
             }
         )
-        read, install = self.entries()
+        read, preview, install = self.entries()
+        self.assertEqual(preview["source_digests"], pins)
         self.assertEqual(read["read_fields"], ["description"])
         self.assertNotIn("source_digests", read)
         self.assertEqual(install["source_digests"], pins)
+
+    def test_offline_conversion_preserves_limits_and_verifies_backup(self):
+        config = self.init(management=POLICY)
+        original = {"management": {"actions": ["create_agent","preview_agent","get_agent"],
+                                     "agents":["b"],"caller_agents":["a"],"fields":["description"]},
+                    "home":"OI_HOME"}
+        self.exports.write_text(json.dumps(original))
+        grant, = [g for g in config["instance_grants"] if g["app"]=="remote-agent"]
+        grant["actions"] = original["management"]["actions"]
+        config["instance_grants"].append({"app":"ra-home", "channel":"ra-main",
+            "access":{"credential_env":"OI_HOME"}, "actions":["list_directory","read_file","write_file"]})
+        self.ois.write_text(json.dumps(config))
+        env=self.state/"ois/env.json"
+        env.write_text(json.dumps({**json.loads(env.read_text()), "OI_HOME":"removed"}))
+        marker=self.state/"ois/home-token"
+        marker.write_text("removed")
+        self.assertEqual(migrate_management.migrate(self.state)["status"],"planned")
+        self.assertTrue(marker.exists())
+        report=migrate_management.migrate(self.state,apply=True)
+        self.assertEqual(report["status"],"migrated")
+        self.assertEqual(json.loads((Path(report["backup"])/"ra/exports.json").read_text()), original)
+        self.assertFalse(marker.exists())
+        self.assertNotIn("OI_HOME",json.loads(env.read_text()))
+        self.assertEqual([grant["app"] for grant in self.init()["instance_grants"]], ["code-mode","remote-agent"])
+        migrated=json.loads(self.exports.read_text())["management"]
+        self.assertEqual(migrated["operations"],["agent.create","agent.read","agent.update"])
+        self.assertEqual(migrated["preview_only"],["agent.update"])
+        self.assertEqual(migrated["delegate"]["allowed_selection"],[])
+        self.assertEqual(migrate_management.migrate(self.state,apply=True)["status"],"current")
+
+    def test_every_previous_action_translates_to_known_scopes(self):
+        previous = list(migrate_management.PREVIOUS)
+        self.assertEqual(len(previous), 28)
+        on_disk=migrate_management.convert({"caller_agents":["a"],"actions":previous})
+        self.assertEqual(set(on_disk["actions"]),deploy.MANAGEMENT_ACTIONS)
+        self.assertFalse(set(on_disk["operations"])-deploy.MANAGEMENT_OPERATIONS)
 
     def test_policy_requires_specific_actions_and_credentials(self):
         for change in (
             {"caller_agents": []},
             {"caller_agents": ["*"]},
             {"actions": ["admin"]},
-            {"actions": ["get_agent", "get_agent"]},
+            {"actions": ["inspect", "inspect"]},
+            {"operations": ["unknown"]},
+            {"actions": ["apply"]},
             {"fields": "description"},
             {"allow_created_agents": 1},
             {"service_principal": True},
             {"owner": "other"},
-            {"delegate": {"owner": "other"}, "actions": ["create_agent"]},
+            {"delegate": {"owner": "other"}, "operations": ["agent.create"]},
             {"delegate": {"workspace_policy": "all"}},
             {"actions": ["install_plugin"]},
             {"source_digests": {"none": {"1": "0" * 64}}},

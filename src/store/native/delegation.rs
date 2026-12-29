@@ -250,7 +250,7 @@ impl Endpoint {
             && t["approval"] != "required"
             && !matches!(
                 b["source"]["app"].as_str(),
-                Some("oic" | "workspace" | "code-mode" | "ra-home" | "remote-agent")
+                Some("oic" | "workspace" | "code-mode" | "remote-agent")
             )
     }
     // HTTPS-only paired instances have no native Endpoint to compare.

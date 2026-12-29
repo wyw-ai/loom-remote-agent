@@ -13,11 +13,7 @@ fn run(agent: &Value) -> Value {
 }
 
 fn call(c: &Catalog, agent: &Value, tool: &str, args: Value, key: &str) -> R<Value> {
-    c.self_call(
-        &run(agent),
-        &json!([]),
-        &json!({"id":key,"tool_id":tool,"arguments":args}),
-    )
+    c.own_resource(&run(agent), &json!([]), tool, &args, key)
 }
 
 #[test]
@@ -90,7 +86,7 @@ fn wakeup_requires_explicit_authorization_before_self_binding() {
         let edit = call(
             &c,
             &a,
-            "self.update",
+            "update",
             json!({
                 "expected_revision":a["revision"], "patch":{"tools":["set_wakeup"]}
             }),
@@ -116,22 +112,15 @@ fn self_writes_require_explicit_policy_even_with_old_tool_grants() {
             .map(|t| t["id"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        ids(&a),
-        [
-            "context.preview",
-            "self.capabilities",
-            "self.get",
-            "self.history"
-        ]
-    );
-    assert!(call(&c, &a, "self.get", json!({"agent_id":"another"}), "1").is_err());
+    assert_eq!(ids(&a).len(),six::NAMES.len());
+    assert!(six::NAMES.iter().all(|name| ids(&a).contains(&name.to_string())));
+    assert!(call(&c, &a, "get", json!({"agent_id":"another"}), "1").is_err());
     let change = json!({"patch":{"description":"edit"},"expected_revision":a["revision"]});
-    assert!(call(&c, &a, "self.update", change, "2").is_err());
+    assert!(call(&c, &a, "update", change, "2").is_err());
     let path = c.agent_path("writer").unwrap();
     let configured = json!({
         "id":"writer", "owner":"owner", "template":{"id":"creator"}, "system_prompt":"base",
-        "tools":[{"toolset":"loom.self_management"},"agents.update"],
+        "tools":[{"toolset":"third-party.example"},"agents.update"],
         "grants":{"operations":["agents.update","settings.update"]}
     });
     fs::write(&path, configured.to_string()).unwrap();
@@ -154,7 +143,7 @@ fn self_writes_require_explicit_policy_even_with_old_tool_grants() {
             json!({"self_management":{"enabled":true,"fields":["instructions.self"]}}),
         )
         .unwrap();
-    assert!(ids(&explicit).contains(&"self.update".to_string()));
+    assert_eq!(self_fields(&explicit), ["instructions.self"]);
 }
 
 #[test]
@@ -185,7 +174,7 @@ fn self_writes_are_atomic_replayable_and_restore_under_current_grants() {
             call(
                 &c,
                 &a,
-                "self.update",
+                "update",
                 json!({"patch":bad,"expected_revision":rev}),
                 "bad"
             )
@@ -194,34 +183,34 @@ fn self_writes_are_atomic_replayable_and_restore_under_current_grants() {
     }
     assert_eq!(a, c.get_agent("owner", false, "helper").unwrap());
     let args = json!({"patch":change,"expected_revision":rev,"reason":"tested"});
-    let ok = call(&c, &a, "self.update", args.clone(), "edit").unwrap();
+    let ok = call(&c, &a, "update", args.clone(), "edit").unwrap();
     assert_eq!(ok["effective"]["instructions.self"], "next_run_or_refresh");
     assert_eq!(
-        call(&c, &a, "self.update", args.clone(), "edit").unwrap(),
+        call(&c, &a, "update", args.clone(), "edit").unwrap(),
         ok
     );
     assert!(
         call(
             &c,
             &a,
-            "self.update",
+            "update",
             json!({"patch":{"description":"x"},"expected_revision":rev}),
             "edit"
         )
         .is_err()
     );
-    assert!(call(&c, &a, "self.update", args, "late").is_err());
-    let view = call(&c, &a, "self.get", json!({}), "read").unwrap();
+    assert!(call(&c, &a, "update", args, "late").is_err());
+    let view = call(&c, &a, "get", json!({}), "read").unwrap();
     assert_eq!(view["run_revision"], *rev);
     assert_eq!(view["revision"], ok["revision"]);
     assert_eq!(view["inference"]["max_tokens"], 32);
-    let latest = call(&c, &a, "self.history", json!({"limit":1}), "log").unwrap();
+    let latest = call(&c, &a, "history", json!({"limit":1}), "log").unwrap();
     assert_eq!(latest["items"][0]["reason"], "tested");
     assert_eq!(
         call(
             &c,
             &a,
-            "self.history",
+            "history",
             json!({"cursor":latest["next_cursor"]}),
             "log"
         )
@@ -240,7 +229,7 @@ fn self_writes_are_atomic_replayable_and_restore_under_current_grants() {
     let restored = call(
         &c,
         &a,
-        "self.restore",
+        "restore",
         json!({"revision":rev,"expected_revision":update["revision"]}),
         "restore",
     )
@@ -263,7 +252,7 @@ fn self_writes_are_atomic_replayable_and_restore_under_current_grants() {
         call(
             &c,
             &a,
-            "self.update",
+            "update",
             json!({"expected_revision":disabled["revision"],"patch":{"description":"x"}}),
             "after"
         )
@@ -286,7 +275,7 @@ fn concurrent_sessions_cannot_overwrite_each_other() {
             call(
                 &c,
                 &a,
-                "self.update",
+                "update",
                 json!({"patch":{"description":v},"expected_revision":a["revision"]}),
                 v,
             )
@@ -317,7 +306,7 @@ fn concurrent_sessions_cannot_overwrite_each_other() {
 fn remote(c: &Catalog, entry: &Value, action: &str, args: Value) -> R<Value> {
     let db = c.db()?;
     let tx = db.unchecked_transaction().map_err(err)?;
-    let result = c.remote_action(&tx, entry, action, &args, Some("manager"), "req")?;
+    let result = c.remote_action(&tx, entry, action, &args, Some("manager"), "req",false)?;
     tx.commit().map_err(err)?;
     Ok(result)
 }
@@ -329,12 +318,13 @@ fn remote_scope_controls_reads_changes_and_history() {
         c.create_agent(owner, false, json!({"id":key})).unwrap();
     }
     let mut grant = json!({"owner":"owner","agents":["manager","unseen"],"fields":["description","instructions.owner","model"],"models":["basic"],"read_fields":["name"]});
-    let create = |spec| {
+    let create = |mut spec:Value| {
+        spec["name"] = "new".into();
         remote(
             &c,
             &grant,
-            "create_agent",
-            json!({"name":"new","spec":spec}),
+            "agent.create",
+            json!({"new_id":"test-new","desired":spec}),
         )
     };
     assert!(create(json!({"grants":{"operations":["plugins.install"]}})).is_err());
@@ -344,90 +334,46 @@ fn remote_scope_controls_reads_changes_and_history() {
         .as_array_mut()
         .unwrap()
         .push(new["id"].clone());
-    let target = json!({"agent_id":new["id"]});
+    let target = json!({"target":new["id"]});
     let op = |action, args| remote(&c, &grant, action, args);
     assert_eq!(
-        op("list_agents", json!({})).unwrap()["items"]
+        op("agent.list", json!({})).unwrap()["items"]
             .as_array()
             .unwrap()
             .len(),
         2
     );
     assert!(
-        !op("list_agents", json!({}))
+        !op("agent.list", json!({}))
             .unwrap()
             .to_string()
             .contains("sensitive")
     );
-    assert!(op("get_agent", json!({"agent_id":"unseen"})).is_err());
+    assert!(op("agent.read", json!({"target":"unseen"})).is_err());
     assert!(
         op(
-            "update_agent",
-            json!({"agent_id":"manager","patch":{"description":"x"}})
+            "agent.update",
+            json!({"target":"manager","desired":{"description":"x"}})
         )
         .is_err()
     );
-    let preview = op("preview_agent", target.clone()).unwrap();
+    let preview = op("agent.read", target.clone()).unwrap();
     assert_eq!(preview, new);
-    let changed=op("update_agent",json!({"agent_id":new["id"],"patch":{"description":"v2"},"expected_revision":new["revision"]})).unwrap();
-    assert!(op("update_agent",json!({"agent_id":new["id"],"patch":{"name":"bad"},"expected_revision":changed["revision"]})).is_err());
-    let restored=op("restore_agent",json!({"agent_id":new["id"],"revision":new["revision"],"expected_revision":changed["revision"]})).unwrap();
+    let changed=op("agent.update",json!({"target":new["id"],"desired":{"description":"v2"},"expected_revision":new["revision"]})).unwrap();
+    assert!(op("agent.update",json!({"target":new["id"],"desired":{"name":"bad"},"expected_revision":changed["revision"]})).is_err());
+    let restored=op("agent.restore",json!({"target":new["id"],"revision":new["revision"],"expected_revision":changed["revision"]})).unwrap();
     assert_ne!(restored["revision"], new["revision"]);
     assert_eq!(
-        array(&op("list_agent_revisions", target.clone()).unwrap()["items"]).count(),
+        array(&op("agent.history", target.clone()).unwrap()["items"]).count(),
         3
     );
     op(
-        "delete_agent",
-        json!({"agent_id":new["id"],"expected_revision":restored["revision"]}),
+        "agent.delete",
+        json!({"target":new["id"],"expected_revision":restored["revision"]}),
     )
     .unwrap();
     c.reload().unwrap();
-    assert!(op("get_agent", target).is_err());
-}
-
-#[test]
-fn logical_home_validates_the_entire_document_with_the_same_revision() {
-    let (_home, c) = fixture();
-    let a = c
-        .create_agent(
-            "owner",
-            false,
-            json!({"id":"helper","system_prompt":"policy"}),
-        )
-        .unwrap();
-    let db = c.db().unwrap();
-    let path = "agents/helper/agent.yaml";
-    let entry =
-        |action| json!({"owner":"owner","agents":["helper"],"expected_source":{"action":action}});
-    let read = c
-        .home_action(&db, &entry("read_file"), &json!({"path":path}))
-        .unwrap();
-    let doc: Value = serde_yaml::from_str(read["content"].as_str().unwrap()).unwrap();
-    let write = |change: &Value| {
-        let tx = db.unchecked_transaction().unwrap();
-        let mut updated = doc.clone();
-        merge(&mut updated, change);
-        let result=c.home_action(&tx,&entry("write_file"),&json!({"path":path,"content":updated.to_string(),"expected_revision":read["revision"]}))?;
-        tx.commit().map_err(err)?;
-        Ok::<Value, String>(result)
-    };
-    for change in [
-        json!({"self_management":{"enabled":true}}),
-        json!({"system_prompt":"override"}),
-        json!({"instructions":{"owner":"other","self":"hi"}}),
-        json!({"surprise":1}),
-        json!({"grants":{"tools":["x"]}}),
-    ] {
-        assert!(write(&change).is_err());
-    }
-    assert_eq!(c.get_agent("owner", false, "helper").unwrap(), a);
-    let updated = write(&json!({"name":"updated"})).unwrap();
-    assert!(write(&json!({"name":"conflict"})).is_err());
-    assert_eq!(
-        call(&c, &a, "self.get", json!({}), "read").unwrap()["revision"],
-        updated["revision"]
-    );
+    assert!(op("agent.read", target).is_err());
 }
 
 #[test]
@@ -439,18 +385,18 @@ fn remote_plugin_install_enable_and_agent_binding_are_separate() {
     let op = |action, args| remote(&c, &entry, action, args);
     let install = |s| {
         op(
-            "install_plugin",
-            json!({"package":"extract","version":"1","source":s}),
+            "runtime.install_plugin",
+            json!({"desired":{"package":"extract","version":"1","source":s}}),
         )
     };
     assert!(install("untrusted").is_err());
     let installed = install("approved").unwrap();
     assert_eq!(installed["instance"]["enabled"], false);
-    let get = || op("get_plugin", json!({"instance_id":"extract"})).unwrap();
+    let get = || op("runtime.plugin", json!({"target":"extract"})).unwrap();
     let update = |revision: &Value, patch: Value| {
         op(
-            "update_plugin",
-            json!({"instance_id":"extract","patch":patch,"expected_revision":revision}),
+            "runtime.update_plugin",
+            json!({"target":"extract","desired":patch,"expected_revision":revision}),
         )
     };
     let enabled = update(&get()["revision"], json!({"enabled":true})).unwrap();
@@ -461,7 +407,7 @@ fn remote_plugin_install_enable_and_agent_binding_are_separate() {
     call(
         &c,
         &a,
-        "self.update",
+        "update",
         json!({"expected_revision":a["revision"],"patch":patch}),
         "bind",
     )

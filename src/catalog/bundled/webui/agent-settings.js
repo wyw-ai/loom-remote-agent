@@ -14,6 +14,12 @@ window.LoomRoundLimit = {
   },
 };
 
+window.LoomCapabilityModes = {
+  standard: ['标准能力', '使用日常工具和默认应用。可发现设备，按任务申请额外能力。'],
+  full: ['全部能力', '管理当前 RA 和其他 Agent，自动跟随账号已有和新增的授权。'],
+  custom: ['自定义', '手动选择工具和工作区。可选整个应用或指定操作。'],
+};
+
 window.LoomAgentSettings = function({agent, actor, client, node, read, initial = 'profile', time, access}) {
   const element = node('div', 'agent-settings');
   const navigation = node('div', 'as-nav');
@@ -22,6 +28,14 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
   const content = node('div', 'as-content');
   element.append(navigation, content);
   const tabs = new Map();
+  const modes = window.LoomCapabilityModes;
+  let mode = agent.capability_mode;
+  const selectable = value => actor.admin || (mode !== 'full' && value !== 'full');
+  function changeMode(value) {
+    if (mode === value || !selectable(value)) return;
+    mode = value;
+    for (const tab of tabs.values()) tab.control?.sync?.();
+  }
   const leaf = node('span', 'as-leaf');
   leaf.setAttribute('aria-hidden', 'true');
   const button = (text, action, cls = 'desk-link') => {
@@ -180,6 +194,99 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
     }};
   }
 
+  function capabilityMode() {
+    const box = node('div', 'as-modes');
+    const group = node('div', 'as-mode-options');
+    group.setAttribute('role', 'radiogroup');
+    group.setAttribute('aria-label', '能力模式');
+    const controls = [];
+    for (const [id, [name, hint]] of Object.entries(modes)) {
+      const label = node('label', 'as-mode-option');
+      const radio = input('capability_mode', id);
+      radio.type = 'radio';
+      radio.disabled = !selectable(id);
+      radio.setAttribute('aria-label', name);
+      radio.setAttribute('aria-describedby', 'as-mode-' + id);
+      radio.addEventListener('change', () => { if (radio.checked) changeMode(id); });
+      const copy = node('span', 'agent-tool-copy');
+      const heading = node('strong', '', name);
+      if (id === agent.capability_mode) heading.append(node('span', 'as-mode-badge', '已保存'));
+      if (id === 'full' && !actor.admin) heading.append(node('span', 'as-mode-badge', '仅管理员可更改'));
+      const detail = node('small', '', hint);
+      detail.id = 'as-mode-' + id;
+      copy.append(heading, detail);
+      label.append(radio, copy);
+      controls.push(radio);
+      group.append(label);
+    }
+    const notice = node('p', 'as-mode-notice');
+    notice.setAttribute('role', 'status');
+    const shortcuts = node('div', 'as-mode-shortcuts');
+    shortcuts.append(button('选择工具', () => show('tools'), 'desk-button'),
+      button('选择应用和工作区', () => show('workspaces'), 'desk-button'));
+    const scope = node('div', 'as-mode-scope');
+    scope.append(node('h4', '', '已生效的能力'));
+    const summary = node('small', '', '正在核对已保存的配置…');
+    scope.append(summary);
+    const path = 'agents/' + encodeURIComponent(agent.id);
+    Promise.allSettled([read(path + '/tools'), read(path + '/capabilities')]).then(([tools, apps]) => {
+      const counts = [];
+      if (tools.status === 'fulfilled') {
+        counts.push(tools.value.filter(t => t.source !== 'oi').length + ' 个本地工具');
+      } else counts.push('工具目录暂不可用');
+      if (apps.status === 'fulfilled') {
+        const ready = apps.value.filter(row => row.ready);
+        const projects = ready.filter(row => row.kind === 'workspace').length;
+        counts.push((ready.length - projects) + ' 个应用实例可选', projects + ' 个工作区可选');
+        if (ready.length < apps.value.length) counts.push((apps.value.length - ready.length) + ' 项暂不可用');
+      } else counts.push('外部能力目录暂不可用');
+      summary.textContent = counts.join(' · ');
+    });
+    scope.append(button('自我管理', () => show('self')));
+    const sync = () => {
+      controls.forEach(control => { control.checked = control.value === mode; });
+      shortcuts.hidden = mode !== 'custom';
+      notice.hidden = mode === agent.capability_mode;
+      notice.textContent = mode === 'standard' ?
+        '保存后会重置工具、额外授权、应用选择和自我管理设置，重新应用站点默认值。' :
+        mode === 'full' ? '保存后将开放管理能力，保留原有选择。' :
+        '保存后按自定义范围装配能力。';
+    };
+    box.append(group, notice, shortcuts, scope);
+    sync();
+    return {element:box, sync};
+  }
+
+  // Mode changes and edits share the same draft. Never send old selections
+  // when choosing a preset, or silently narrow a fully managed Agent.
+  function scopedEditor(control, property) {
+    const box = node('div');
+    const bar = node('div', 'as-mode-bar');
+    const hint = node('small');
+    const customize = button('切换到自定义', () => changeMode('custom'));
+    bar.append(hint, customize);
+    box.append(bar, control.element);
+    const beforeEdit = () => { if (mode === 'standard') changeMode('custom'); };
+    control.element.addEventListener('change', e => {
+      if (e.target.type === 'checkbox') beforeEdit();
+    }, true);
+    control.element.addEventListener('input', e => {
+      if (e.target.name === 'extra' && e.target.value.trim()) beforeEdit();
+    });
+    const sync = () => {
+      const protectedMode = mode === 'full' || (mode === 'standard' && mode !== agent.capability_mode);
+      bar.hidden = mode === 'custom';
+      const review = mode === 'full' && agent.capability_mode === 'full';
+      control.element.hidden = protectedMode && !review;
+      control.review(review);
+      customize.hidden = !selectable('custom') || !protectedMode;
+      hint.textContent = mode === 'full' ? '全部能力自动跟随账号授权。' :
+        protectedMode ? '保存后按站点默认值重新装配。' : '当前使用标准能力，手动调整' + property + '后将切换到自定义。';
+    };
+    sync();
+    return {element:box, sync, apply(patch) { if (mode === 'custom') control.apply(patch); }};
+  }
+
   function selfManagement() {
     const box = node('div', 'as-self');
     const policy = agent.self_management || {};
@@ -209,11 +316,26 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
         choices.push(option(group, 'self_management.' + id, name, original.has(id), hint, id));
       fieldsBox.append(group);
     }
-    const sync = () => { fieldsBox.hidden = !enabled.checked; };
+    const guidance = node('small', 'as-id');
+    const sync = () => {
+      const fixed = mode === 'full' || (mode === 'standard' && mode !== agent.capability_mode);
+      enabled.closest('label').hidden = fixed;
+      fieldsBox.hidden = fixed || !enabled.checked;
+      guidance.hidden = !fixed;
+      guidance.textContent = mode === 'full' ?
+        '全部能力允许维护自己的工作方式、资料、模型和已获准的工具。所有者指令和授权范围始终由你控制。' :
+        '恢复标准能力后，Agent 只能维护自写指令。';
+      if (mode === 'full' && agent.effective_self_management?.fields) {
+        const allowed = new Set(agent.effective_self_management.fields);
+        guidance.textContent = '当前可自行维护' + [...defaults, ...extra].filter(([id]) => allowed.has(id))
+          .map(([, label]) => label).join('、') + '。所有者指令和授权范围始终由你控制。';
+      }
+    };
     enabled.addEventListener('change', sync);
     sync();
-    box.append(fieldsBox, node('small', 'as-id', '当前修订 · ' + agent.revision));
-    return {element:box, apply(patch) {
+    box.append(guidance, fieldsBox, node('small', 'as-id', '当前修订 · ' + agent.revision));
+    return {element:box, sync, apply(patch) {
+      if (mode === 'full' || (mode === 'standard' && mode !== agent.capability_mode)) return;
       const fields = choices.filter(item => item.checked).map(item => item.value);
       if (enabled.checked === (policy.enabled === true) &&
           choices.every(item => item.checked === original.has(item.value))) return;
@@ -313,13 +435,14 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
     });
   }
   tab('profile', '基本信息', '资料', 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4 21v-2c0-6 16-6 16 0v2', profile);
-  tab('prompt', '系统提示词', '提示词', 'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2M8 9h8m-8 4h5', prompt);
-  tab('self', '自我管理', '自管', 'M12 3 4 6v5c0 5 4 8 8 10 4-2 8-5 8-10V6zM8.5 12l2.5 2.5 5-5', selfManagement);
+  tab('prompt', '系统提示词', '指令', 'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2M8 9h8m-8 4h5', prompt);
   tab('model', '模型与运行', '模型', 'M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5M12 12v10', model);
+  tab('mode', '能力模式', '能力', 'M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3z', capabilityMode);
+  tab('self', '自我管理', '自管', 'M12 3 4 6v5c0 5 4 8 8 10 4-2 8-5 8-10V6zM8.5 12l2.5 2.5 5-5', selfManagement);
   tab('tools', '工具管理', '工具', 'M4 6h7m5 0h4M4 18h3m5 0h8M16 6a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0M12 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0',
-    () => window.LoomAgentTools({agent, admin:actor.admin, read, goToWorkspaces:() => show('workspaces')}));
-  tab('workspaces', '外部能力', '能力', 'M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7zM3 10h18',
-    () => access(agent, read));
+    async () => scopedEditor(await window.LoomAgentTools({agent, admin:actor.admin, read, goToWorkspaces:() => show('workspaces')}), '工具'));
+  tab('workspaces', '外部能力', '应用', 'M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7zM3 10h18',
+    async () => scopedEditor(await access(agent, read), '允许或默认范围'));
   navigation.addEventListener('keydown', e => {
     const keys = [...tabs.keys()];
     const i = keys.findIndex(key => tabs.get(key).link === e.target);
@@ -333,6 +456,7 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
   show(initial);
   return {element, read() {
     const patch = {};
+    if (mode !== agent.capability_mode) patch.capability_mode = mode;
     for (const id of ['profile', 'prompt', 'self', 'model', 'workspaces', 'tools']) {
       try { tabs.get(id).control?.apply(patch); }
       catch (error) { show(id); throw error; }

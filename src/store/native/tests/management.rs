@@ -1,34 +1,7 @@
 use super::*;
 
 const ACTIONS: &[&str] = &[
-    "list_agents",
-    "get_agent",
-    "create_agent",
-    "update_agent",
-    "delete_agent",
-    "list_agent_revisions",
-    "restore_agent",
-    "preview_agent",
-    "call_agent",
-    "list_sessions",
-    "get_session",
-    "create_session",
-    "update_session",
-    "send_message",
-    "list_runs",
-    "get_run",
-    "control_run",
-    "list_events",
-    "list_tools",
-    "list_toolsets",
-    "list_workspaces",
-    "list_capabilities",
-    "list_models",
-    "list_plugins",
-    "get_plugin",
-    "install_plugin",
-    "update_plugin",
-    "refresh_catalog",
+    "inspect", "preview", "apply", "dispatch", "control", "track",
 ];
 
 fn peers() -> Endpoint {
@@ -118,7 +91,7 @@ fn all_publications_expose_actual_schemas_and_fixed_entry_has_no_recipient_overr
     let mut ep = peers();
     let manifest = ep.manifest().unwrap().unwrap();
     let members = manifest["apps"][0]["actions"].as_array().unwrap();
-    assert_eq!(members.len(), 28);
+    assert_eq!(members.len(), 6);
     for member in members {
         let schema = &member["input_schema"];
         assert_eq!(schema["additionalProperties"], false);
@@ -133,7 +106,7 @@ fn all_publications_expose_actual_schemas_and_fixed_entry_has_no_recipient_overr
     let index = ep
         .entries
         .iter()
-        .position(|e| e["action"] == "call_agent")
+        .position(|e| e["action"] == "dispatch")
         .unwrap();
     let mut fixed = ep.entries[index].clone();
     fixed["agent_id"] = "research".into();
@@ -147,10 +120,60 @@ fn all_publications_expose_actual_schemas_and_fixed_entry_has_no_recipient_overr
     assert!(
         validator.is_valid(&json!({"content":"hi","occasion_key":["wechat","a1","group","g1"]}))
     );
+    assert!(!validator.is_valid(&json!({"content":"hi","target":"other"})));
     assert!(!validator.is_valid(&json!({"content":"hi","agent_id":"other"})));
     assert!(!validator.is_valid(&json!({"content":"hi","session_id":"s"})));
     ep.entries[0]["expected_source"]["app"] = json!("unknown");
     assert!(ep.manifest().is_err());
+}
+
+#[test]
+fn existing_dispatch_route_preserves_private_session_across_reopens() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("routes.db");
+    let prior = json!([["realm","from","principal","inst","call_agent",
+        {"channel":"ra", "app":"remote-agent", "action":"call_agent"},"receiver",
+        ["peer",{"owner":"user","agent_id":"manager","deployment":"d"}]],["chat","group"]]);
+    let mut current = prior.clone();
+    current[0][4] = json!("dispatch");
+    current[0][5]["action"] = json!("dispatch");
+    let mut unrelated = prior.clone();
+    unrelated[0][5]["app"] = json!("one-attention");
+    Store::open(&path)
+        .unwrap()
+        .tx(|c| {
+            c.execute(
+                "DELETE FROM instance_settings WHERE name='dispatch-routes'",
+                [],
+            )?;
+            for route in [&prior, &unrelated] {
+                c.execute(
+                    "INSERT INTO oi_occasions(owner,scope,sid) VALUES('user',?,'existing')",
+                    [route.to_string()],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    for _ in 0..2 {
+        Store::open(&path)
+            .unwrap()
+            .read(|c| {
+                for route in [&current, &unrelated] {
+                    let session: String = c.query_row(
+                        "SELECT sid FROM oi_occasions WHERE owner='user' AND scope=?",
+                        [route.to_string()],
+                        |r| r.get(0),
+                    )?;
+                    assert_eq!(session, "existing");
+                }
+                let count: i64 =
+                    c.query_row("SELECT count(*) FROM oi_occasions", [], |r| r.get(0))?;
+                assert_eq!(count, 2);
+                Ok(())
+            })
+            .unwrap();
+    }
 }
 
 #[tokio::test]
@@ -158,12 +181,12 @@ async fn fixed_recipient_does_not_replace_caller_authorization() {
     let dir = tempfile::tempdir().unwrap();
     let a = initial(dir.path());
     let mut ep = peers();
-    ep.entries.retain(|e| e["action"] == "call_agent");
+    ep.entries.retain(|e| e["action"] == "dispatch");
     let config = ep.entries[0].as_object_mut().unwrap();
     config.insert("agent_id".into(), json!("research"));
     config.remove("caller_agents");
     config.remove("caller_peer");
-    let packet = command(&a, &ep, "call_agent", json!({"content":"hi"}), "fixed");
+    let packet = command(&a, &ep, "dispatch", json!({"content":"hi"}), "fixed");
     assert_eq!(
         deliver(&a, &ep, &packet).await["error"]["code"],
         "ENTRY_DENIED"
@@ -176,46 +199,72 @@ async fn session_revision_retries_and_runtime_controls_across_replicas() {
     let a = initial(dir.path());
     let b = replica(dir.path());
     let ep = peers();
-    let new = json!({"agent_id":"research","title":"check","selection":[]});
-    let packet = command(&a, &ep, "create_session", new.clone(), "first");
+    let new = call(&a, &ep, "preview", json!({"resource":"session","target":"research","operation":"create", "desired":{"title":"check","selection":[]}})).await;
+    let packet = command(
+        &a,
+        &ep,
+        "apply",
+        json!({"plan_ref":new["plan_ref"]}),
+        "first",
+    );
     let out = deliver(&a, &ep, &packet).await;
     assert!(out["result"]["revision"].is_string(), "{out}");
     let session = &out["result"];
     assert_eq!(session["selection"], json!([]));
     assert_eq!(out, deliver(&b, &ep, &packet).await);
-    let duplicate = command(&a, &ep, "create_session", new, "first");
-    assert_eq!(session, &deliver(&b, &ep, &duplicate).await["result"]);
-    let conflict = command(
+    let duplicate = command(
         &a,
         &ep,
-        "create_session",
-        json!({"agent_id":"research","title":"changed"}),
+        "apply",
+        json!({"plan_ref":new["plan_ref"]}),
         "first",
     );
+    assert_eq!(session, &deliver(&b, &ep, &duplicate).await["result"]);
+    let conflict = command(&a, &ep, "apply", json!({"plan_ref":"not-a-plan"}), "first");
     assert_eq!(
         deliver(&b, &ep, &conflict).await["error"]["code"],
         "CONFLICT"
     );
     let sid = &session["id"];
-    let current = call(&b, &ep, "get_session", json!({"session_id":sid})).await;
-    assert_eq!(&current, session);
-    let patch = json!({"session_id":sid,"patch":{"title":"renamed"},"expected_revision":current["revision"]});
-    let updated = call(&a, &ep, "update_session", patch.clone()).await;
+    let current = call(
+        &b,
+        &ep,
+        "inspect",
+        json!({"resource":"session","target":sid}),
+    )
+    .await;
+    assert_eq!(current["revision"], session["revision"]);
+    let patch = json!({"resource":"session","operation":"update","target":sid,"desired":{"title":"renamed"}});
+    let stale = call(&b, &ep, "preview", patch.clone()).await;
+    let current = call(&a, &ep, "preview", patch).await;
+    let updated = call(&a, &ep, "apply", json!({"plan_ref":current["plan_ref"]})).await;
     assert_ne!(updated["revision"], current["revision"]);
     assert_eq!(updated["title"], "renamed");
-    let stale = command(&b, &ep, "update_session", patch, "stale");
+    let stale = command(
+        &b,
+        &ep,
+        "apply",
+        json!({"plan_ref":stale["plan_ref"]}),
+        "stale",
+    );
     assert_eq!(deliver(&b, &ep, &stale).await["error"]["code"], "CONFLICT");
-    let sessions = call(&a, &ep, "list_sessions", json!({"agent_id":"research"})).await;
-    assert_eq!(sessions["items"], json!([updated]));
+    let sessions = call(
+        &a,
+        &ep,
+        "inspect",
+        json!({"resource":"session","view":"list","target":"research"}),
+    )
+    .await;
+    assert_eq!(sessions["items"][0]["revision"], updated["revision"]);
 
     let message = json!({"session_id":sid,"content":"investigate"});
-    let submitted = call(&a, &ep, "send_message", message).await;
+    let submitted = call(&a, &ep, "dispatch", message).await;
     let rid = &submitted["run_id"];
     assert!(rid.is_string(), "{submitted}");
     let next = call(
         &b,
         &ep,
-        "send_message",
+        "dispatch",
         json!({"session_id":sid,"content":"go on"}),
     )
     .await;
@@ -223,7 +272,7 @@ async fn session_revision_retries_and_runtime_controls_across_replicas() {
     let runs = call(
         &a,
         &ep,
-        "list_runs",
+        "track",
         json!({"agent_id":"research","session_id":sid}),
     )
     .await;
@@ -231,19 +280,19 @@ async fn session_revision_retries_and_runtime_controls_across_replicas() {
     let stopped = call(
         &b,
         &ep,
-        "control_run",
-        json!({"action":"stop","run_id":rid,"input":"stop now"}),
+        "control",
+        json!({"operation":"stop","run_id":rid,"input":"stop now"}),
     )
     .await;
     assert_eq!(stopped["applied"], true);
-    let stopped = call(&a, &ep, "get_run", json!({"run_id":rid})).await;
+    let stopped = call(&a, &ep, "track", json!({"run_id":rid})).await;
     assert_eq!(stopped["status"], "cancelled");
     assert!(stopped.get("agent_snapshot").is_none());
     let continued = call(
         &a,
         &ep,
-        "control_run",
-        json!({"action":"continue","run_id":rid}),
+        "control",
+        json!({"operation":"continue","run_id":rid}),
     )
     .await;
     assert_eq!(continued["applied"], true);
@@ -251,8 +300,8 @@ async fn session_revision_retries_and_runtime_controls_across_replicas() {
     let events = call(
         &b,
         &ep,
-        "list_events",
-        json!({"agent_id":"research","session_id":sid,"limit":1}),
+        "track",
+        json!({"view":"events","agent_id":"research","session_id":sid,"limit":1}),
     )
     .await;
     assert_eq!(events["items"].as_array().unwrap().len(), 1);
@@ -260,8 +309,8 @@ async fn session_revision_retries_and_runtime_controls_across_replicas() {
     let page = call(
         &a,
         &ep,
-        "list_events",
-        json!({"session_id":sid,"cursor":events["next_cursor"]}),
+        "track",
+        json!({"view":"events","session_id":sid,"cursor":events["next_cursor"]}),
     )
     .await;
     assert!(
@@ -282,31 +331,34 @@ async fn actor_scope_and_implicit_vs_explicit_recipient() {
         a.db.create_session("user", json!({"agent_id":"outside"}))
             .unwrap();
     for (action, body) in [
-        ("get_session", json!({"session_id":outside["id"]})),
         (
-            "send_message",
+            "inspect",
+            json!({"resource":"session","target":outside["id"]}),
+        ),
+        (
+            "dispatch",
             json!({"session_id":outside["id"],"content":"private"}),
         ),
-        ("create_session", json!({"agent_id":"outside"})),
         (
-            "create_session",
-            json!({"agent_id":"research","selection":[{"ref":"forged"}]}),
+            "preview",
+            json!({"resource":"session","operation":"create","target":"outside"}),
         ),
         (
-            "call_agent",
-            json!({"agent_id":"outside","content":"private"}),
+            "preview",
+            json!({"resource":"session","operation":"create","target":"research","desired":{"selection":[{"ref":"forged"}]}}),
+        ),
+        ("dispatch", json!({"target":"outside","content":"private"})),
+        (
+            "dispatch",
+            json!({"target":"research","content":"private","session_id":"injected"}),
         ),
         (
-            "call_agent",
-            json!({"agent_id":"research","content":"private","session_id":"injected"}),
+            "preview",
+            json!({"resource":"agent","operation":"delete","target":"manager"}),
         ),
         (
-            "delete_agent",
-            json!({"agent_id":"manager","expected_revision":"r1"}),
-        ),
-        (
-            "list_sessions",
-            json!({"agent_id":"research","caller":{"agent_id":"manager"}}),
+            "inspect",
+            json!({"resource":"session","view":"list","target":"research","caller":{"agent_id":"manager"}}),
         ),
     ] {
         let packet = command(&a, &ep, action, body, &id("decision"));
@@ -330,8 +382,8 @@ async fn actor_scope_and_implicit_vs_explicit_recipient() {
         let packet = command(
             &a,
             &bad,
-            "create_session",
-            json!({"agent_id":"research"}),
+            "preview",
+            json!({"resource":"session","operation":"create","target":"research"}),
             &id("decision"),
         );
         assert!(deliver(&a, &bad, &packet).await.get("error").is_some());
@@ -343,20 +395,36 @@ async fn actor_scope_and_implicit_vs_explicit_recipient() {
             .unwrap()
             .is_empty()
     );
-    let args = json!({"agent_id":"research","content":"check","occasion_key":["wechat","a1","group","g1"]});
-    let packet = command(&a, &ep, "call_agent", args.clone(), "one");
+    let args =
+        json!({"target":"research","content":"check","occasion_key":["wechat","a1","group","g1"]});
+    let packet = command(&a, &ep, "dispatch", args.clone(), "one");
     let first = deliver(&a, &ep, &packet).await;
-    let packet = command(&a, &ep, "call_agent", args.clone(), "one");
+    let packet = command(&a, &ep, "dispatch", args.clone(), "one");
     let again = deliver(&a, &ep, &packet).await;
     assert_eq!(first["result"], again["result"]);
     assert!(first["result"]["delivery_id"].is_string());
     assert!(first["result"].get("session_id").is_none());
+    let run = call(
+        &a,
+        &ep,
+        "track",
+        json!({"operation_id": first["result"]["operation_id"]}),
+    )
+    .await;
+    assert_eq!(run["agent_id"], "research");
+    assert!(run["run_id"].is_string());
     let mut changed = args.clone();
-    changed["agent_id"] = "manager".into();
-    let packet = command(&a, &ep, "call_agent", changed, "one");
+    changed["target"] = "manager".into();
+    let packet = command(&a, &ep, "dispatch", changed, "one");
     assert_eq!(deliver(&a, &ep, &packet).await["error"]["code"], "CONFLICT");
-    call(&a, &ep, "call_agent", args).await;
-    let sessions = call(&a, &ep, "list_sessions", json!({"agent_id":"research"})).await;
+    call(&a, &ep, "dispatch", args).await;
+    let sessions = call(
+        &a,
+        &ep,
+        "inspect",
+        json!({"resource":"session","view":"list","target":"research"}),
+    )
+    .await;
     assert_eq!(sessions["items"].as_array().unwrap().len(), 1);
     assert_eq!(
         a.db.list("user", "run", None)
@@ -374,19 +442,39 @@ async fn creation_grant_only_follows_original_service_and_actor() {
     let a = initial(dir.path());
     let b = replica(dir.path());
     let ep = peers();
-    let body = json!({"name":"New","spec":{"description":"test"}});
-    let one = command(&a, &ep, "create_agent", body.clone(), "create");
+    let plan=call(&a,&ep,"preview",json!({"resource":"agent","operation":"create","desired":{"name":"New","description":"test"}})).await;
+    assert_eq!(plan["status"], "ready");
+    let body = json!({"plan_ref":plan["plan_ref"]});
+    let one = command(&a, &ep, "apply", body.clone(), "create");
     let result = deliver(&a, &ep, &one).await;
     assert!(result["result"]["id"].is_string(), "{result}");
     let agent = &result["result"]["id"];
-    let two = command(&b, &ep, "create_agent", body, "create");
+    let two = command(&b, &ep, "apply", body.clone(), "create");
     assert_eq!(result["result"], deliver(&b, &ep, &two).await["result"]);
-    let detail = call(&b, &ep, "get_agent", json!({"agent_id":agent})).await;
+    let again = call(&a, &ep, "apply", body).await;
+    assert_eq!(again["id"], *agent);
+    let tracked = call(
+        &b,
+        &ep,
+        "track",
+        json!({"operation_id":result["result"]["operation_id"]}),
+    )
+    .await;
+    assert_eq!(tracked["id"], *agent);
+    let detail = call(&b, &ep, "inspect", json!({"target":agent})).await;
     assert_eq!(detail["description"], "test");
-    let patch = json!({"agent_id":agent,"expected_revision":detail["revision"],"patch":{"description":"changed"}});
-    let receipt = call(&b, &ep, "update_agent", patch.clone()).await;
+    let patch = json!({"resource":"agent","operation":"update","target":agent,"desired":{"description":"changed"}});
+    let stale = call(&a, &ep, "preview", patch.clone()).await;
+    let ready = call(&b, &ep, "preview", patch).await;
+    let receipt = call(&b, &ep, "apply", json!({"plan_ref":ready["plan_ref"]})).await;
     assert_ne!(receipt["revision"], detail["revision"]);
-    let stale = command(&a, &ep, "update_agent", patch, "stale");
+    let stale = command(
+        &a,
+        &ep,
+        "apply",
+        json!({"plan_ref":stale["plan_ref"]}),
+        "stale",
+    );
     assert_eq!(deliver(&a, &ep, &stale).await["error"]["code"], "CONFLICT");
     let mut unrelated = ep.clone();
     for entry in &mut unrelated.entries {
@@ -395,38 +483,75 @@ async fn creation_grant_only_follows_original_service_and_actor() {
     let unapproved = command(
         &a,
         &unrelated,
-        "get_agent",
-        json!({"agent_id":agent}),
+        "inspect",
+        json!({"target":agent}),
         "forbidden",
     );
     assert_eq!(
         deliver(&a, &unrelated, &unapproved).await["error"]["code"],
         "ENTRY_DENIED"
     );
-    let current = call(&a, &ep, "get_agent", json!({"agent_id":"manager"})).await;
     let self_update = command(
         &a,
         &ep,
-        "update_agent",
-        json!({"agent_id":"manager","expected_revision":current["revision"],"patch":{"description":"changed"}}),
+        "preview",
+        json!({"resource":"agent","operation":"update","target":"manager","desired":{"description":"changed"}}),
         "denied",
     );
     assert_eq!(
         deliver(&a, &ep, &self_update).await["error"]["code"],
         "ENTRY_DENIED"
     );
-    let deleted = call(
-        &a,
+    let planned = call(
+        &b,
         &ep,
-        "delete_agent",
-        json!({"agent_id":agent,"expected_revision":receipt["revision"]}),
+        "preview",
+        json!({"resource":"agent","operation":"delete","target":agent}),
     )
     .await;
+    let deleted = call(&a, &ep, "apply", json!({"plan_ref":planned["plan_ref"]})).await;
     assert_eq!(deleted["deleted"], true);
-    let query = command(&a, &ep, "get_agent", json!({"agent_id":agent}), "gone");
+    let query = command(&a, &ep, "inspect", json!({"target":agent}), "gone");
     assert_eq!(
         deliver(&a, &ep, &query).await["error"]["code"],
         "ENTRY_DENIED"
+    );
+}
+
+#[tokio::test]
+async fn narrower_scopes_do_not_expand_when_verbs_are_grouped() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = initial(dir.path());
+    let mut ep = peers();
+    for entry in &mut ep.entries {
+        entry["operations"] = json!(["agent.read", "agent.update", "session.create"]);
+        entry["preview_only"] = json!(["agent.update"]);
+    }
+    let before = call(&a, &ep, "inspect", json!({"target":"research"})).await;
+    let list = command(&a, &ep, "inspect", json!({}), "list");
+    assert_eq!(
+        deliver(&a, &ep, &list).await["error"]["code"],
+        "ENTRY_DENIED"
+    );
+    let preview = call(&a,&ep,"preview",json!({"resource":"agent","operation":"update","target":"research","desired":{"description":"preview"}})).await;
+    let body = json!({"plan_ref":preview["plan_ref"]});
+    let denied = command(&a, &ep, "apply", body.clone(), "apply");
+    assert_eq!(
+        deliver(&a, &ep, &denied).await["error"]["code"],
+        "ENTRY_DENIED"
+    );
+    // Even if changed by the publisher, a plan cannot be moved across policies.
+    for entry in &mut ep.entries {
+        entry["preview_only"] = json!([]);
+    }
+    let changed = command(&a, &ep, "apply", body, "again");
+    assert_eq!(
+        deliver(&a, &ep, &changed).await["error"]["code"],
+        "CONFLICT"
+    );
+    assert_eq!(
+        call(&a, &ep, "inspect", json!({"target":"research"})).await,
+        before
     );
 }
 
@@ -448,7 +573,13 @@ async fn refresh_jobs_are_scoped_and_durable() {
         )
         .await
         .unwrap();
-    let submitted = command(&a, &ep, "refresh_catalog", json!({}), "refresh");
+    let submitted = command(
+        &a,
+        &ep,
+        "control",
+        json!({"operation":"refresh_catalog"}),
+        "refresh",
+    );
     let result = deliver(&a, &ep, &submitted).await;
     assert_eq!(result["result"]["instances"], json!(["office"]), "{result}");
     let read_token = |a: &App| {
@@ -462,15 +593,24 @@ async fn refresh_jobs_are_scoped_and_durable() {
         .unwrap()
     };
     let initial = read_token(&a);
+    let tracked = call(&a, &ep, "track", json!({"operation_id":initial})).await;
+    assert_eq!(tracked["status"], "pending");
+    assert_eq!(tracked["results"]["office"], "pending");
     let b = replica(dir.path());
-    let duplicate = command(&b, &ep, "refresh_catalog", json!({}), "refresh");
+    let duplicate = command(
+        &b,
+        &ep,
+        "control",
+        json!({"operation":"refresh_catalog"}),
+        "refresh",
+    );
     deliver(&b, &ep, &duplicate).await;
     assert_eq!(initial, read_token(&b));
     let denied = command(
         &a,
         &ep,
-        "refresh_catalog",
-        json!({"instance_id":"outside"}),
+        "control",
+        json!({"operation":"refresh_catalog","target":"outside"}),
         "denied",
     );
     assert_eq!(
@@ -486,9 +626,9 @@ fn outbound_identity_is_bound_to_run_only_for_management_sdk() {
     let (_, _, w) = setup(&store);
     let ep = peers();
     let command = |app: &str, route: Value| {
-        let call=store.record_call(&w,"tool_call",json!({"call_key":id("key"),"tool_id":"tools.get_agent","arguments":{"caller":"fake"}})).unwrap();
+        let call=store.record_call(&w,"tool_call",json!({"call_key":id("key"),"tool_id":"tools.inspect","arguments":{"caller":"fake"}})).unwrap();
         let cid = field(&call, "id").unwrap();
-        let data = json!({"instance_ref":"admin-tools","action":"get_agent","expected_source":{"channel":"ra-main","app":app,"action":"get_agent"},"arguments":{"caller":"fake"}});
+        let data = json!({"instance_ref":"admin-tools","action":"inspect","expected_source":{"channel":"ra-main","app":app,"action":"inspect"},"arguments":{"caller":"fake"}});
         store
             .submit_native(&w, cid, &ep, json!({"binding":{"routing_key":route}}), data)
             .unwrap();
@@ -523,8 +663,8 @@ async fn missing_agent_identity_requires_an_explicit_service_principal() {
         let packet = command(
             &a,
             &ep,
-            "get_agent",
-            json!({"agent_id":"research"}),
+            "inspect",
+            json!({"target":"research"}),
             &id("nonce"),
         );
         let mut raw = (*packet).clone();
@@ -551,50 +691,12 @@ async fn missing_agent_identity_requires_an_explicit_service_principal() {
     let as_agent = command(
         &a,
         &script,
-        "get_agent",
-        json!({"agent_id":"research"}),
+        "inspect",
+        json!({"target":"research"}),
         "opaque",
     );
     assert_eq!(
         deliver(&a, &script, &as_agent).await["error"]["code"],
         "ENTRY_DENIED"
     );
-}
-
-#[tokio::test]
-async fn home_file_maintenance_replays_receipt_and_rejects_agent_fallback() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = initial(dir.path());
-    let b = replica(dir.path());
-    let mut ep = endpoint("ois");
-    ep.entries=["read_file","write_file"].into_iter().map(|name|json!({
-        "instance_ref":"home","action":name,"expected_source":{"channel":"ra-main","app":"ra-home","action":name},
-        "principal":"test-client","owner":"user","agents":["research"]
-    })).collect();
-    let script = |packet: &Envelope| {
-        let mut raw = (**packet).clone();
-        let p = raw["payload"].as_object_mut().unwrap();
-        p.remove("caller");
-        p.remove("caller_peer");
-        Envelope::new(raw).unwrap()
-    };
-    let path = "agents/research/agent.yaml";
-    let read = script(&command(&a, &ep, "read_file", json!({"path":path}), "read"));
-    let file = deliver(&a, &ep, &read).await;
-    let data = &file["result"];
-    let mut agent: Value = serde_yaml::from_str(data["content"].as_str().unwrap()).unwrap();
-    agent["description"] = "after".into();
-    let patch = json!({"path":path,"expected_revision":data["revision"],"content":serde_yaml::to_string(&agent).unwrap()});
-    let as_agent = command(&b, &ep, "write_file", patch.clone(), "as-agent");
-    assert_eq!(
-        deliver(&b, &ep, &as_agent).await["error"]["code"],
-        "ENTRY_DENIED"
-    );
-    let write = script(&command(&a, &ep, "write_file", patch.clone(), "script"));
-    let result = deliver(&a, &ep, &write).await;
-    assert!(result["result"]["revision"].is_string(), "{result}");
-    assert_ne!(result["result"]["revision"], data["revision"]);
-    assert_eq!(deliver(&b, &ep, &write).await, result);
-    let stale = script(&command(&b, &ep, "write_file", patch, "stale"));
-    assert_eq!(deliver(&b, &ep, &stale).await["error"]["code"], "CONFLICT");
 }

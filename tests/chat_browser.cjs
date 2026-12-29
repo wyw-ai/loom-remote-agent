@@ -8,7 +8,7 @@ const {assertFitsHorizontally} = require('./browser_layout.cjs');
 const base = 'http://127.0.0.1:7360/webui/';
 const ui = path.join(__dirname, '../src/catalog/bundled/webui');
 const actor = subject => ({issuer:'qa.chat',subject});
-const agents = [{id:'agent-a',name:'小明'},{id:'agent-b',name:'小红'}].map(a => ({...a,owner:'qa',revision:'v1',tools:[]}));
+const agents = [{id:'agent-a',name:'小明'},{id:'agent-b',name:'小红'}].map(a => ({...a,owner:'qa',revision:'v1',tools:[],capability_mode:'custom'}));
 const optionalTool = {id:'notes.lookup',source:'home',description:'查询笔记',direct:true};
 const me = actor('me');
 const member = actor => ({actor,permissions:['read','send'],revision:1});

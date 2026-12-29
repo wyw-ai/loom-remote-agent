@@ -30,6 +30,7 @@ impl Catalog {
         args: &Value,
         actor: Option<&str>,
         request_id: &str,
+        preview: bool,
     ) -> R<Value> {
         let owner = string(entry, "owner")?;
         let fields: Vec<_> = array(&entry["fields"]).filter_map(Value::as_str).collect();
@@ -56,7 +57,7 @@ impl Catalog {
                     .is_some_and(|key| includes(&entry["agents"], key))
         };
         match action {
-            "list_agents" => {
+            "agent.list" => {
                 let visible = ["name", "description"]
                     .into_iter()
                     .filter(|k| entry.get("read_fields").is_none_or(|f| includes(f, k)))
@@ -69,28 +70,86 @@ impl Catalog {
                     .collect();
                 page(names, args)
             }
-            "create_agent" => {
-                let name = string(args, "name")?;
-                if name.trim().is_empty() {
-                    return Err("invalid: empty name".into());
-                }
-                let spec = &args["spec"];
-                let key = format!("agent-{}", uuid::Uuid::new_v4().simple());
-                // An unscoped new instance has no inherited host or app access.
-                let mut a = management::normalized(
-                    json!({"kind":"Agent","id":key,"owner":owner,"name":name,
-                    "tools":[{"toolset":"loom.daily"},{"toolset":"loom.self"}],"allowed_selection":[],"default_selection":[],"grants":{},"template":{"id":"standard","source":"loom","version":"1"}}),
-                )?;
-                // Delegation is fixed by the publisher, never supplied in the Action body.
-                if let Some(policy) = entry.get("delegate") {
+            "agent.create" | "agent.update" | "agent.restore" | "agent.delete" => {
+                let creating = action == "agent.create";
+                let key = if creating {
+                    string(args, "new_id")?
+                } else {
+                    string(args, "target")?
+                };
+                let mut spec = args.get("desired").cloned().unwrap_or(json!({}));
+                let mut a = if creating {
+                    let name = string(&spec, "name")?.to_owned();
+                    if name.trim().is_empty() {
+                        return Err("invalid: empty name".into());
+                    }
+                    spec.as_object_mut().unwrap().remove("name");
+                    let mut request = json!({"id":key, "name":name, "template":{"id":"standard", "source":"loom"}});
+                    // Only the trusted publisher can supply limits. Explicit empty
+                    // selections intentionally suppress automatic site defaults.
                     for field in ["grants", "allowed_selection", "self_management"] {
-                        if let Some(value) = policy.get(field) {
-                            a[field] = value.clone();
+                        if let Some(value) = entry["delegate"].get(field) {
+                            request[field] = value.clone();
                         }
                     }
+                    self.prepare_agent(owner, true, request)?
+                } else {
+                    check_scope(entry, "agents", key)?;
+                    if actor == Some(key) {
+                        return Err("forbidden: local self-management required".into());
+                    }
+                    self.get_agent(owner, false, key)?
+                };
+                if !creating && !preview && a["revision"] != args["expected_revision"] {
+                    return Err("conflict: stale Agent revision".into());
                 }
-                let mut spec = spec.clone();
-                if let Some(ins) = spec.get_mut("instructions") {
+                let restore = action == "agent.restore";
+                if action == "agent.delete" {
+                    if !preview {
+                        return Self::retire_agent_locked(c, &a, audit);
+                    }
+                    return Ok(json!({"id":key, "revision":a["revision"], "will_delete":true}));
+                }
+                if restore {
+                    spec = self.restore_patch(&a, &fields, string(args, "revision")?)?;
+                }
+                let mut resolved = json!({});
+                if spec.get("capabilities").is_some() || spec["model"].is_string() {
+                    if spec.get("capabilities").is_some() && !fields.contains(&"default_selection")
+                    {
+                        return Err("forbidden: selection".into());
+                    }
+                    if spec.get("model").is_some() && !fields.contains(&"model") {
+                        return Err("forbidden: model".into());
+                    }
+                    let mut r =
+                        self.resolve_management_spec(owner, &spec, &a["allowed_selection"])?;
+                    // The model resolver also serves the local operator. Never return
+                    // the owner's complete model catalog to a delegated caller.
+                    for (kind, options) in [("missing", "available"), ("choices", "candidates")] {
+                        if let Some(issues) = r[kind].as_array_mut() {
+                            for issue in issues.iter_mut().filter(|item| item["model"].is_string())
+                            {
+                                if let Some(models) = issue[options].as_array_mut() {
+                                    models.retain(|m| array(&entry["models"]).any(|id| id == m));
+                                }
+                            }
+                        }
+                    }
+                    if array(&r["missing"]).next().is_some()
+                        || array(&r["choices"]).next().is_some()
+                    {
+                        if !preview {
+                            return Err("conflict: resources changed".into());
+                        }
+                        return Ok(
+                            json!({"status":"needs_input","missing":r["missing"],"choices":r["choices"]}),
+                        );
+                    }
+                    resolved = r["resolved"].clone();
+                    spec = r["desired"].clone();
+                }
+                if creating && let Some(ins) = spec.get_mut("instructions") {
                     if let Some(base) = ins.as_object_mut().and_then(|m| m.remove("owner")) {
                         if !fields.contains(&"instructions.owner") || !base.is_string() {
                             return Err("forbidden: initial instructions".into());
@@ -100,100 +159,67 @@ impl Catalog {
                     if ins == &json!({}) {
                         spec.as_object_mut().unwrap().remove("instructions");
                     }
+                    a = management::normalized(a)?;
                 }
-                a = management::normalized(a)?;
-                if spec != json!({}) {
-                    a = apply(&a, &spec, false)?;
+                let next = if creating && spec == json!({}) {
+                    a.clone()
+                } else {
+                    apply(&a, &spec, restore)?
+                };
+                self.validate_agent(&next, (!creating).then_some(&a))?;
+                if preview {
+                    return Ok(
+                        json!({"id":key,"revision":a["revision"],"resolved":resolved,
+                        "fields":args["desired"].as_object().map(|m|m.keys().collect::<Vec<_>>()),
+                        "_candidate":sha(&next)}),
+                    );
                 }
-                self.validate_agent(&a, None)?;
-                let saved =
-                    Self::save_agent_locked(c, &key, Some(""), &self.agent_path(&key)?, a, audit)?;
-                Ok(project(saved, &json!(["name"])))
+                let rev = if creating {
+                    ""
+                } else {
+                    string(args, "expected_revision")?
+                };
+                let saved = Self::save_agent_locked(
+                    c,
+                    key,
+                    Some(rev),
+                    &self.agent_path(key)?,
+                    next,
+                    audit,
+                )?;
+                if creating {
+                    Ok(project(saved, &json!(["name"])))
+                } else {
+                    Ok(receipt(&saved, &spec))
+                }
             }
-            "get_agent"
-            | "update_agent"
-            | "delete_agent"
-            | "list_agent_revisions"
-            | "restore_agent"
-            | "preview_agent" => {
-                let key = string(args, "agent_id")?;
+            "agent.read" | "agent.history" => {
+                let key = string(args, "target")?;
                 check_scope(entry, "agents", key)?;
                 let a = self.get_agent(owner, false, key)?;
-                let view = |a: Value| {
+                if action == "agent.read" {
                     let mut result = project(a, &args["fields"]);
                     if let Some(read) = entry.get("read_fields") {
                         result.as_object_mut().unwrap().retain(|k, _| {
                             matches!(k.as_str(), "id" | "revision") || includes(read, k)
                         });
                     }
-                    result
-                };
-                if action == "get_agent" {
-                    return Ok(view(a));
-                }
-                if action == "list_agent_revisions" {
-                    let mut log = history(c, key, args)?;
-                    for item in log["items"].as_array_mut().unwrap() {
-                        item.as_object_mut().unwrap().retain(|k, _| {
-                            matches!(
-                                k.as_str(),
-                                "revision"
-                                    | "previous_revision"
-                                    | "at"
-                                    | "source"
-                                    | "restored_from"
-                            )
-                        });
-                    }
-                    return Ok(log);
-                }
-                if actor == Some(key) && action != "preview_agent" {
-                    return Err("forbidden: use self management".into());
-                }
-                if action == "preview_agent" {
-                    let next = if let Some(patch) = args.get("patch") {
-                        apply(&a, patch, false)?
-                    } else {
-                        a
-                    };
-                    let mut result = view(next.clone());
-                    if entry
-                        .get("read_fields")
-                        .is_none_or(|r| includes(r, "tools"))
-                    {
-                        let tools = self.preview_selection(&next, None, &json!({}))?;
-                        result["effective_tools"] =
-                            json!(array(&tools).map(|t| &t["id"]).collect::<Vec<_>>());
-                    }
                     return Ok(result);
                 }
-                let expected = string(args, "expected_revision")?;
-                if a["revision"] != expected {
-                    return Err("conflict: stale Agent revision".into());
+                let mut log = history(c, key, args)?;
+                for item in log["items"].as_array_mut().unwrap() {
+                    item.as_object_mut().unwrap().retain(|k, _| {
+                        matches!(
+                            k.as_str(),
+                            "revision" | "previous_revision" | "at" | "source" | "restored_from"
+                        )
+                    });
                 }
-                if action == "delete_agent" {
-                    return Self::retire_agent_locked(c, &a, audit);
-                }
-                let restore = action == "restore_agent";
-                let patch = if restore {
-                    self.restore_patch(&a, &fields, string(args, "revision")?)?
-                } else {
-                    args["patch"].clone()
-                };
-                let next = apply(&a, &patch, restore)?;
-                let saved = Self::save_agent_locked(
-                    c,
-                    key,
-                    Some(expected),
-                    &self.agent_path(key)?,
-                    next,
-                    audit,
-                )?;
-                Ok(receipt(&saved, &patch))
+                Ok(log)
             }
-            "list_plugins" | "get_plugin" => {
-                if action == "get_plugin" {
-                    let key = string(args, "instance_id")?;
+            "runtime.plugins" | "runtime.plugin" => {
+                if action == "runtime.plugin" {
+                    let key = string(args, "target")?;
                     check_scope(entry, "plugins", key)?;
                     return Ok(plugin_view(
                         &self.get("plugin", key)?,
@@ -216,9 +242,9 @@ impl Catalog {
                     args,
                 )
             }
-            "install_plugin" => self.remote_install(c, entry, args),
-            "update_plugin" => self.remote_plugin(c, entry, args),
-            "list_models" => {
+            "runtime.install_plugin" => self.remote_install(c, entry, &args["desired"], preview),
+            "runtime.update_plugin" => self.remote_plugin(c, entry, args, preview),
+            "capability.models" => {
                 let models = match self.models.read() {
                     Ok(value) => value,
                     Err(value) => value.into_inner(),
@@ -232,23 +258,26 @@ impl Catalog {
                     args,
                 )
             }
-            "list_tools" | "list_toolsets" | "list_workspaces" | "list_capabilities" => {
-                if let Some(key) = args["agent_id"].as_str() {
+            "capability.tools"
+            | "capability.toolsets"
+            | "capability.workspaces"
+            | "capability.apps" => {
+                if let Some(key) = args["target"].as_str() {
                     check_scope(entry, "agents", key)?;
                 }
                 let mut rows = BTreeMap::new();
                 for a in self
                     .all("agent")?
                     .iter()
-                    .filter(|a| allowed(a) && args.get("agent_id").is_none_or(|id| *id == a["id"]))
+                    .filter(|a| allowed(a) && args.get("target").is_none_or(|id| *id == a["id"]))
                 {
                     let key = string(a, "id")?;
                     let data = match action {
-                        "list_workspaces" => self.workspaces_for(owner, false, key, false)?,
-                        "list_capabilities" => self.capabilities_for(owner, false, key, false)?,
+                        "capability.workspaces" => self.workspaces_for(owner, false, key, false)?,
+                        "capability.apps" => self.capabilities_for(owner, false, key, false)?,
                         _ => {
                             let mut options = self.tool_options(owner, false, key)?;
-                            if action == "list_tools" {
+                            if action == "capability.tools" {
                                 let mut tools = options["tools"].take();
                                 if let Some(set) = args["toolset"].as_str() {
                                     let members =
@@ -277,7 +306,13 @@ impl Catalog {
 
     // Sources are pre-approved packages or explicitly pinned inline releases.
     // This endpoint never fetches a model-supplied URL or executes shell code.
-    fn remote_install(&self, c: &Connection, entry: &Value, args: &Value) -> R<Value> {
+    fn remote_install(
+        &self,
+        c: &Connection,
+        entry: &Value,
+        args: &Value,
+        preview: bool,
+    ) -> R<Value> {
         let key = id(string(args, "package")?)?;
         let ver = id(string(args, "version")?)?;
         check_scope(entry, "packages", key)?;
@@ -308,6 +343,14 @@ impl Catalog {
         let d =
             Self::package_definition(key, ver, manifest, string(source, "code")?.into(), vec![])?;
         let name = format!("{key}/{ver}");
+        if preview {
+            if let Ok(old) = self.get("package", &name)
+                && old["revision"] != sha(&d)
+            {
+                return Err("conflict: immutable package".into());
+            }
+            return Ok(json!({"package":key, "version":ver, "revision":sha(&d)}));
+        }
         let p = if let Ok(old) = self.get("package", &name) {
             if old["revision"] != sha(&d) {
                 return Err("conflict: immutable package".into());
@@ -331,14 +374,20 @@ impl Catalog {
         Ok(receipt)
     }
 
-    fn remote_plugin(&self, c: &Connection, entry: &Value, args: &Value) -> R<Value> {
-        let key = id(string(args, "instance_id")?)?;
+    fn remote_plugin(
+        &self,
+        c: &Connection,
+        entry: &Value,
+        args: &Value,
+        preview: bool,
+    ) -> R<Value> {
+        let key = id(string(args, "target")?)?;
         check_scope(entry, "plugins", key)?;
-        let patch = &args["patch"];
-        let rev = string(args, "expected_revision")?;
+        let patch = &args["desired"];
         let old = self.get("plugin", key)?;
         let mut settings = self.get("settings", key).unwrap_or(json!({}));
-        if plugin_view(&old, &settings)["revision"] != rev {
+        let revision = plugin_view(&old, &settings)["revision"].clone();
+        if !preview && revision != args["expected_revision"] {
             return Err("conflict: stale instance".into());
         }
         let package = string(&old, "package")?;
@@ -365,6 +414,7 @@ impl Catalog {
         }
         let pkg = self.package_for(&next)?;
         let dir = PathBuf::from("plugins").join(key);
+        let summary = || json!({"target":key,"revision":revision,"fields":patch.as_object().unwrap().keys().collect::<Vec<_>>()});
         if let Some(changes) = patch.get("settings") {
             let expected = settings["revision"].as_str().unwrap_or("").to_owned();
             if changes.get("revision").is_some() || changes.get("expected_revision").is_some() {
@@ -373,6 +423,9 @@ impl Catalog {
             settings.as_object_mut().unwrap().remove("revision");
             merge(&mut settings, changes);
             oi_workspace::validate_settings(&pkg, &settings)?;
+            if preview {
+                return Ok(summary());
+            }
             let p = self.declaration_path(dir.join("settings.yaml"))?;
             settings = Self::save_locked(
                 c,
@@ -389,6 +442,9 @@ impl Catalog {
                 .ok_or("invalid: settings")?
                 .remove("revision");
             oi_workspace::validate_settings(&pkg, &data)?;
+        }
+        if preview {
+            return Ok(summary());
         }
         let p = self.declaration_path(dir.join("instance.yaml"))?;
         let saved = Self::save_locked(

@@ -17,7 +17,7 @@ Loom Remote Agent 管理 Agent、它正在进行的对话与推理，以及下�
 
 ## Agent 如何参与管理
 
-每个 Agent 都能认识自己。所有者按字段开放自我修改后，Agent 通过内置 `loom.self` 维护自己的工作方法和已获准的选择。管理其他 Agent、会话、运行和共享插件时，按需要选用 RA 经 OI 发布的 `remote-agent` 实例及其操作。两者共用 RA 的资源管理能力。模板只提供初始配置，接入不需要另建特殊身份或挂载工作区。[接入方式与验收](agent-management.md) · [权限、修订与迁移](../reference/agent-management.md)
+首次启动在确定归属后创建全量 Loom，常规新建 Agent 默认标准能力。用户可按字段和操作定制助手，也可显式开启全量。助手认识自己，能创建、装配、交办并跟踪获准的任务。本地管理与对外发布共用六个动作，外部调用经过 OI，项目工作区和安装不承担授权职责。[接入方式与验收](agent-management.md) · [权限、修订与迁移](../reference/agent-management.md)
 
 ## 为什么聚焦 Agent 与上下文
 
@@ -36,7 +36,7 @@ Loom Remote Agent 管理 Agent、它正在进行的对话与推理，以及下�
 | 模型这一轮看到什么？ | Remote Agent 管理 Agent 定义、Session、Run、系统指令、消息、事件和压缩记录。它将内置入口与从 OI 取得的工具契约合并，结合 Agent 的可用范围与 Session 选择装配 Toolset，将工具描述和已有结果编入模型输入。 |
 | 模型请求调用工具后怎么办？ | Remote Agent 登记 ToolCall，保存工具身份、参数、授权范围与调用标识。内置工具按宿主权限处理，外部调用通过 OI 提交。它按回执推进、等待或结束 Run，并负责把结果或结果引用放回正确的对话。恢复外部调用时沿原请求向 OI 核对已知状态。 |
 | 操作实际在哪里、怎么执行？ | OI 按已就绪、登记获准的实例声明发布 Action 与 Event，在自身或获授权的受控端执行，也可接入第三方工具。OIS 核验通用授权、登记与绑定。Workspace OIApp 管理项目和实例映射，RA 插件按契约装配工具。凭据、文件系统、进程、命令、沙箱和执行侧恢复由执行端管理。Agent 可另获授权[远程装包](../reference/oi-http-workspaces.md#package-manager)，RA 不承担安装分发。 |
-| 外部应用如何管理或交办？ | RA 通过内嵌 OIC SDK 登记获准开放的 Action。OIS 按授权向调用方提供相应的实例操作。RA 复核操作和目标，处理资源变更或可靠收件。`call_agent` 交给目标选会话，`send_message` 指向获准的已有会话。 |
+| 外部应用如何管理或交办？ | RA 通过内嵌 OIC SDK 登记获准开放的 Action。OIS 按授权向调用方提供相应的实例操作。RA 复核操作和目标，处理资源变更或可靠收件。`dispatch` 可交给目标选会话，也可指向获准的已有会话。 |
 | 谁实际发起调用，能代表谁？ | [目标设计](../architecture/oi-integration.md#actor-identity)采用 Core 的主体引用。RA 核实实际行为主体、资源归属和当前委托，按具体操作授权。允许代理发言不授予对方的工具、会话或管理权限。 |
 | 怎样可靠通信和运行插件？ | RA 嵌入 Loom Core，使用其事件与插件机制。OIC SDK 按 OIS 协议完成双向接入，复用同一份 Core 实例。订阅、归属与重投由 Core 管理，完成条件由宿主解释。 |
 | 谁保存运行与投递状态？ | RA 维护业务表，Core 维护内部表和迁移。嵌入时沿用 RA 的本地事务，业务变更和相应投递记录一起提交或回滚。[存储与部署条件](../architecture/oi-integration.md#storage) |
@@ -213,7 +213,7 @@ Agent 应能根据新回执修正判断，留下可核对的答复或未完成�
 | --- | --- |
 | 仅给 RA 消费权。用同一 Session 读取 Windows 文件，更改内容，将 OIC 从 B 重连到 C 后再读。 | 两次读取分别由 B 和 C 派发，返回对应内容。RA 不换绑定、不发布任何入口。管理页调用同一 OIS 的管理 Action 不生成 Run。 |
 | 两个 OIS 有同名工具。并发调用，回执倒序、重复，并混入来自错误对端的同号回执。 | 正确结果和错误各归原调用，错误来源被拒。回执先到和等待先登记都只恢复一次。已可能执行但丢失结果的写入不通过 HTTP 补发。 |
-| 开放 `one.call_agent`。微信消息分别交给 Today Use 的原 Action 和规则 App。只有命中规则的消息触发交办。 | Today Use 无需修改。RA 只收到命中的交办。停掉 Run worker 仍可可靠收件并回执，恢复后按场合接续。消费者无需知道 Session ID。 |
+| 开放 `one.dispatch`。微信消息分别交给 Today Use 的原 Action 和规则 App。只有命中规则的消息触发交办。 | Today Use 无需修改。RA 只收到命中的交办。停掉 Run worker 仍可可靠收件并回执，恢复后按场合接续。消费者无需知道 Session ID。 |
 | 首次收件事务提交后、回执发出前中断 RA，由另一实例接手。重送同一决定，再撤权并发起新调用。 | 同一决定只有一份目标 Delivery，补回执不再交办。撤权后新调用被拒，停用或同名重建也不转发旧请求。 |
 | [等 Hansion 回复](../architecture/oi-integration.md#one-handoff)。提问后重建承办 Session，规则命中后换 Host 重送。再换受托主体、伪造原问题或撤销委托。 | 有效决定只交给原 Matter 当前的承办者一次。新主体无法读出原回执，伪造关联和失效委托均不能借此投递。 |
 | [受管推理](../architecture/oi-integration.md#model-use)。同一 lane 并发 RA 请求和规则推理，打乱回执、丢失一次后跨副本补回，再尝试未核准的回退。 | 每次真实尝试各有批准和可核对的实际用量，回执不明时不重复支取。工具回执与网关流水只核销一次。未批准的路线不发请求。复用原判断预演不再推理，获准重新计算的预演单独计量。 |
@@ -248,7 +248,7 @@ Agent 应能根据新回执修正判断，留下可核对的答复或未完成�
 
 ## 实现与历史配置
 
-[自我管理](../../../src/catalog/management.rs)、[现行管理 Service](../../../src/store/native/management.rs) 和[逻辑文件视图](../../../src/catalog/home.rs)共用 RA 的[资源修订](../../../src/catalog/store.rs)。三种入口的选择见[最小接入](agent-management.md)。默认构建拒绝[直连 MCP](../../../src/catalog/mcp.rs)，不会在缺少执行器时[本机运行模型程序](../../../src/engine/tools/delegation.rs)。历史调试夹具不能作为生产接入方案。已有 OI 的 HTTP 调用和原生接入由[连接绑定](../reference/oi-http-workspaces.md#oi-events)区分，不能通过重试切换来源。
+[本地管理](../../../src/engine/tools/management.rs)、管理台和[对外管理](../../../src/store/native/management.rs)共用 RA 的[资源修订](../../../src/catalog/store.rs)。三种入口的选择见[最小接入](agent-management.md)。默认构建拒绝[直连 MCP](../../../src/catalog/mcp.rs)，不会在缺少执行器时[本机运行模型程序](../../../src/engine/tools/delegation.rs)。历史调试夹具不能作为生产接入方案。已有 OI 的 HTTP 调用和原生接入由[连接绑定](../reference/oi-http-workspaces.md#oi-events)区分，不能通过重试切换来源。
 
 <a id="agent-chat"></a>
 ## 不依赖 One 的群聊

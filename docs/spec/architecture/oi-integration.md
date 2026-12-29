@@ -80,7 +80,7 @@ flowchart TB
 
 ## 跨部署调用的身份（目标，待实现）
 
-**现状。** [RA 出站代码](../../../src/store/native.rs)在调用指定的 `remote-agent` 和 `ra-home` SDK 目标时注入 `caller`，包含部署、所有者和 Agent ID。OIS 受信转发时带上 `caller_peer`，[目标 RA](../../../src/store/native/management.rs)核对入口绑定及真实归属。下述目标采用 [Core 身份契约](https://github.com/wyw-ai/loom-core/blob/main/docs/spec/identity.md)，切换后只接受统一位置，不并写或回退到上述字段。
+**现状。** [RA 出站代码](../../../src/store/native.rs)在调用指定的 `remote-agent` SDK 目标时注入 `caller`，包含部署、所有者和 Agent ID。OIS 受信转发时带上 `caller_peer`，[目标 RA](../../../src/store/native/management.rs)核对入口绑定及真实归属。下述目标采用 [Core 身份契约](https://github.com/wyw-ai/loom-core/blob/main/docs/spec/identity.md)，切换后只接受统一位置，不并写或回退到上述字段。
 
 **出具身份。** RA 为其管理的 Agent 分配稳定的 `ActorRef = {issuer, subject}`。两项均为区分大小写的非空字符串，不能含空白。发行方在受信范围内唯一，同一发行方不得把一个主体标识分配给不同对象。RA 持久维护该引用到逻辑部署、所有者与 Agent 实体的绑定，所有副本共用。换 Pod、模型或 Session 保留同一身份。删除、转让或同名重建时必须阻止原 Run 和原绑定继续行权。宿主按绑定查归属，不能从显示名或字符串片段推断。
 
@@ -92,7 +92,7 @@ flowchart TB
 | `on_behalf_of`（可选） | 此次受托代表的主体引用。按当前操作、目标、范围和期限核验委托。更换代发 Agent 时，对外身份可以保持不变，新调用者须独立获准。接件、转发及引用原消息都不自动产生新委托。 |
 | `initiator`（可选） | 可核实且允许披露的最初发起者引用，只用于追溯。无法确认时省略。 |
 
-**入站核验。** Peer 验签确认相邻端点，`principal` 确定服务调用凭据对应的主体。目标 RA 还须验证发行方、受信转发路径、实际调用者及委托，按入口策略复核实例操作与本地资源权限。需要身份的入口缺乏可信证明时拒绝，不降为服务身份。用实际调用者的部署、所有者和 Agent 绑定识别自改，即使代理他人或经文件入口也执行[相同的字段限制](../reference/agent-management.md#revisions)。
+**入站核验。** Peer 验签确认相邻端点，`principal` 确定服务调用凭据对应的主体。目标 RA 还须验证发行方、受信转发路径、实际调用者及委托，按入口策略复核实例操作与本地资源权限。需要身份的入口缺乏可信证明时拒绝，不降为服务身份。用实际调用者的部署、所有者和 Agent 绑定识别自改，即使代理他人也执行[相同的字段限制](../reference/agent-management.md#revisions)。
 
 **隔离与重送。** 保留 Core 原请求作用域和 `principal`，将完整调用上下文与目标绑定、参数一起固定。同键改身份或参数即冲突，返回已有结果前复核读取权。交办的 `decision_id` 去重与 `occasion_key` 私有会话选择都要区分受信来源、服务主体、入口、目标范围及实际调用者。不同被代表方也不得共用私有会话。回执沿原请求返回，不按署名或发起人改道。[验收](../goals/project.md#actor-tests)
 
@@ -113,7 +113,7 @@ flowchart TB
 1. **确定部署和资源归属。** 记录新建与复用的资源。RA、OIS 和 Redis 默认在互通网络中；可共用基础设施，各自保留状态、身份和命名空间。创建或连接后端、迁移并检查就绪。集群按逻辑部署协调一次初始化，不能由每个 Pod 重置配置。
 2. **建立连接。** OIS 可用后，独立 OIC 按批准范围登记 Host 与内置管理成员。允许远程管理时，RA 另按[接入策略或明确选择](../reference/oi-http-workspaces.md#package-manager)把对应成员提供给获准的管理 Agent 与会话。RA 后台通过 HTTP 发现并配对，核对 OIS 实例、原生通信域和受限身份，经 Core 核验请求和回执。目录可达和实际可调用分别检查。未给管理授权时不得自行扩大范围。
 3. **先准备执行器。** 完整组合用 OIC 本机安装逻辑读取随发行物提供的 `code-mode` 包，创建实例并检查 `execute` 的发布、委托能力及本部署的使用权。复用已有 OIS 时优先核对已选可信执行器。首次安装不依赖 `code_exec`、远程装包工具或 Registry。缺少执行器时说明阻塞项和本机修复路径，保留对话和可用的直接工具。
-4. **准备项目和 HOME。** 标准组合在指定的独立 OIC 上安装 Workspace Bundle，由 `workspace` 创建默认项目并绑定实际执行成员，容器内只使用获准挂载。执行器独立于四包 Bundle。需要文件维护时，RA 通过内嵌 SDK 按授权登记一份逻辑 [RA HOME 文件视图](../reference/home.md#ra-home)。文件视图与管理 App 分别开放，均不作为自我管理的前置条件。复用已有 OIS 时按选择启用这些能力。
+4. **准备项目和 HOME。** 标准组合在指定的独立 OIC 上安装 Workspace Bundle，由 `workspace` 创建默认项目并绑定实际执行成员，容器内只使用获准挂载。执行器独立于四包 Bundle。[RA HOME](../reference/home.md#resource-revisions) 保存宿主资源，不作为 OI 工作区发布。本机 Agent 管理直接调用 RA。复用已有 OIS 时按选择启用这些能力。
 5. **核对用户可见结果。** 读取实际授权目录，检查初始 Agent、模型、执行器、工作区和各自发布情况。安装记录、服务就绪和目标用户可调用分别报告。缺项可从已确认步骤接续。重跑、扩容或升级沿用原绑定，尊重手工停用、删除和撤权。移除组合时保留外部复用的 OI 与用户资料。[部署验收](../goals/project.md#deployment-tests)
 
 <a id="bootstrap-capability"></a>
@@ -294,7 +294,7 @@ RA 以模型工具名为单位选择入口。全部目标都能共享结果时�
 - RA 已按该来源和实例完成配对，或已配置同一来源与实例的本机消费授权。工具目录修订、当前选择、子调用权限和父委托仍有效。发起和交回结果时均检查，审批沿用工具要求及执行器的 `approval_instances`。
 - 不含管理入口、工作区、执行器、其他身份映射或受管项目。只共享允许的描述和结果。凭据、完整目录、执行绑定和本地派发权留在 RA。
 
-例如执行器在 A 域，脚本要读 B 域的 `README.md`。A 只持有本次委托。只有获准将文件内容交给 A，RA 才受理脚本的读取请求。回传时再次核验可见范围。回调仅处理可验证的在途父请求，不经 `call_agent`，无需开放 Agent 入口，不能凭一个工具名称或 Session ID 发起任意调用。撤销结果共享后，旧委托不能继续读取或改作顶层调用。下次装配目录时，RA 仍可为保留调用权限和选择的普通应用提供顶层入口。
+例如执行器在 A 域，脚本要读 B 域的 `README.md`。A 只持有本次委托。只有获准将文件内容交给 A，RA 才受理脚本的读取请求。回传时再次核验可见范围。回调仅处理可验证的在途父请求，不经 `dispatch`，无需开放 Agent 入口，不能凭一个工具名称或 Session ID 发起任意调用。撤销结果共享后，旧委托不能继续读取或改作顶层调用。下次装配目录时，RA 仍可为保留调用权限和选择的普通应用提供顶层入口。
 
 Run 取消、委托到期或撤权后停止受理相应新子调用。向 OI 请求取消在途工作，按原标识核对实际结果。若某项写入可能成功，保留 `unknown`，禁止重跑包含它的脚本。迟到回执可以补齐记录，不能恢复已取消的 Run。
 
@@ -318,37 +318,31 @@ Run 取消、委托到期或撤权后停止受理相应新子调用。向 OI 请
 
 <a id="ra-management"></a>
 
-## 自己的配置和对外管理怎样复用同一份资源
+## 本地管理和外部调用怎样复用同一份资源
 
 ```mermaid
 flowchart LR
-    A["Agent · 当前 Run"] -->|修改自身定义| S["loom.self"]
-    A -->|管理获准目标| O["OIS · 实例授权与路由"]
-    O -->|固定来源与受信调用者| M["RA 内嵌 OIC SDK · remote-agent"]
-    S --> V["RA 资源管理 · 身份、字段、修订"]
-    M -->|定义与配置| V
-    M -->|交办、投递与控制| D["RA 收件与运行控制"]
-    U["用户 · WebUI / API"] --> V
-    F["维护脚本"] -->|单独授权| O
-    O --> H["RA 内嵌 OIC SDK · ra-home"]
-    H -->|解析 YAML 差异| V
-    V --> P[("同一逻辑 HOME · 修订与审计")]
-    P -->|采用生效修订| R["Session / Run / ModelCall"]
-    D --> R
+    A["本站 Agent"] -->|Run 身份与能力模式| L["本地六个动作"]
+    C["外部调用者"] -->|获准的实例及操作| O["OIS"]
+    O -->|实际调用者与委托| M["remote-agent OIApp"]
+    U["用户"] --> H["WebUI / API"]
+    L --> V["核验目标、修订、字段与权限"]
+    H --> V
+    M --> V
+    V --> P["资源修订、审计与投递"]
 ```
 
-1. **当前 Agent。** RA 从受信的 Run 上下文绑定唯一目标。`loom.self` 在宿主内读写自己的定义。查询当前选择、试算上下文和刷新工具不需要发布自身。自我管理直接使用 RA 的资源校验与提交逻辑。
-2. **其他资源。** 部署方只登记允许开放的 [`remote-agent` 成员](../reference/agent-management.md#actions)。OIS 按实例和成员核验实际来源与调用者，RA 按受信委托核验对象、归属和字段。即使管理方和目标在同一套 RA，Agent 也沿实例调用路径管理其他 Agent。查询和配置变更直接回执，不创建会话或触发推理。
-3. **工具装配。** RA 按当前身份提供自身操作，获准的管理 Action 使用相同的多选、发现和调用流程。常规对话不加载文件维护入口。RA HOME 文件视图按维护者显式授权单独提供，项目工作区不参与运行配置同步。无需为每个 Agent 部署 OIC 或重复登记管理实例。
-4. **身份与一致性。** OI 传递原请求及受信主体，RA 根据部署、归属和资源 ID 判断是否为自身。不同副本共享同一逻辑来源与处理状态。按[统一写入规则](../reference/agent-management.md#revisions)提交变更和通知，回执丢失时沿原请求查询或重投。共享配置只提交一次，无需在工具、文件和 Pod 间复制。
+1. **本地。** [管理执行器](../../../src/engine/tools/management.rs)从 Run 取得真实主体。当前 Agent 的写入受自改字段限制。管理其他 Agent 时核验同一所有者、已装配的能力模式和当前授权。创建、改配或恢复从预览进入，提交时重验目标和计划。交办独立返回操作 ID。
+2. **对外。** [管理 OIApp](../../../src/store/native/management.rs)仅登记允许开放的动作。每个动作还需通过资源操作、可见对象和字段的检查。固定目标只交办，动态调用按目标和会话范围核验。外部委托不随本机全量开关自动扩大。
+3. **一致性。** [管理计划](../reference/agent-management.md#revisions)与调用上下文绑定。不同副本共享资源状态和受理记录，重试沿原计划或操作 ID 核对。管理台按相同归属和修订写入。普通项目文件不发布为 RA 配置。
 
-[接入与验收](../goals/agent-management.md) · [文件写入冲突](../reference/home.md#ra-home) · [登记与撤销](#registration)
+[接入与验收](../goals/agent-management.md) · [资源修订](../reference/home.md#resource-revisions) · [登记与撤销](#registration)
 
 <a id="inbound"></a>
 
 ## 接收一次外部交办
 
-示例中 OIS 将 `one.call_agent` 固定到 `(ra-main, remote-agent, call_agent)`。`ra-main` 是 OIS 的逻辑通道，绑定已配对的 Core 端点 `ra-a`。RA 在该入口绑定 One Agent，调用方只传内容与可选的场合标识。若另行发布受限动态入口，调用方须显式传入获准的 `agent_id`。两种入口均不接受 `session_id`，向已知会话发消息使用 `send_message`。下例为固定入口。
+示例中 OIS 将 `one.dispatch` 固定到 `(ra-main, remote-agent, dispatch)`。`ra-main` 是 OIS 的逻辑通道，绑定已配对的 Core 端点 `ra-a`。RA 在该入口绑定 One Agent，调用方只传内容与可选的场合标识。若另行发布受限动态入口，动态调用可给获准的 `target` 或 `session_id`，后者由 `session.dispatch` 独立授权。下例为固定入口。
 
 ```json
 {
@@ -364,7 +358,7 @@ sequenceDiagram
     participant A as RA Core 与 OIC SDK
     participant I as RA 入口与 Inbox
     participant S as Session 与 Run
-    W->>O: WS 请求调用 one.call_agent
+    W->>O: WS 请求调用 one.dispatch
     O->>O: 核验主体与固定来源，关联上下游请求
     O->>A: Redis 命令交付到 ra-a
     A->>I: 交给获准的入口
@@ -381,7 +375,7 @@ sequenceDiagram
 1. 微信事实可以同时触发 Today Use 已有的 Action 和独立规则 App。规则命中后经 OIC 调用[已发布的入口](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/ois-access.md#ra-entry)。OIS 保留实际调用主体、原请求、稳定决定标识及获准来源引用。普通事实、目录变化和工具回执均不自行触发新交办。
 2. RA 按可信来源及入口绑定核实租户、目标、材料可见范围与回复依据。调用正文不能指定私有 Session 或覆盖身份。`occasion_key` 只帮助辨认场合。需要追溯来源时，幂等登记获准的来源材料及其引用，无需把全部群消息复制进 RA。
 3. Core 按请求去重。对于同一规则决定的重复提交，RA 再按可信来源、稳定 `decision_id` 和目标范围去重，同键异参拒绝。原子保存收件记录、Delivery、后续可恢复待办和待发回执。**本例的成功条件是已可靠收件**，无需等待模型或 Run 结束。交付最终答复的对象与权限由 RA 另行核验。
-4. [现行 `call_agent` 收件](../../../src/store/native.rs)按所有者、通信域、来源、服务主体、入口、绑定、目标 Agent 与可信调用者信息隔离，`oi_occasions` 在此范围内按 `occasion_key` 保存私有 Session 映射。省略场合时用该范围的默认键。`send_message` 另按权限定位已有 Session。两条路径都在受理事务内核对运行状态，有可补充的 Run 时交给 `add_input`，否则用 `start_run`。
+4. [现行 `dispatch` 收件](../../../src/store/native.rs)按所有者、通信域、来源、服务主体、入口、绑定、目标 Agent 与可信调用者信息隔离，`oi_occasions` 在此范围内按 `occasion_key` 保存私有 Session 映射。省略场合时用该范围的默认键。定向交办另按权限定位已有 Session。两条路径都在受理事务内核对运行状态，有可补充的 Run 时交给 `add_input`，否则用 `start_run`。
 
 **与 Chat 和 One 的分工。** Chat 维护消息、参与关系与获准的通知，接入方决定是否交办到 RA。Scope、消息作者和 RA 私有 Session 各有独立身份。同一条消息的重投不能制造第二次交办，回复目标与代表权按发送时的授权复核。[Chat 目标契约](https://github.com/wyw-ai/loom-chat/blob/main/docs/spec/README.md#identity)
 

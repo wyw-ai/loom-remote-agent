@@ -57,16 +57,17 @@
 }
 ```
 
-1. 由主 Matter 的当前 Session 在真实 Matter Run 中调用 `self_get({"fields":["matter.routing"]})`。宿主查验当前 Agent 的授权、Run 的 Matter 和持久的 Session 绑定。其他事项、直接工作会话、过期 Session 和临时分支没有此写权限。返回的 `matter.default_code` 可作起点，`matter.routing` 缺省或为 `null` 时继承官方实现。启用 Chat 且已绑定时，`matter.chat_metrics` 只汇总本站、该 Agent 当前修订的 `decisions`、`consecutive_errors` 和 `fallback_active`，不返回私聊原文、群名或联系人。
-2. 少量纠错直接移交即可。只有在多次碰到可核实的相同格式时才需要改程序。调用 `context_preview` 回放 1 至 16 个有权使用的快照。`patch` 可省略，提供时仅允许修改 `matter.routing`。每项比较已配置的 `current` 与拟发布的 `draft`。预览不触发投递、模型调用、修改计数或发布。线上是否已回退看 `chat_metrics.fallback_active`。
-3. 验证换序、同名、冲突、无候选、权限变化和报错情况。确认后调用 `self_update`，提交相同的 `patch`、刚才读取的 `expected_revision` 与变更原因。保存前先在空候选、一个候选和带匹配的两个候选上试运行。无效函数拒绝保存。写入受 Agent 修订和主 Matter 当前绑定约束，不能修改 `main_id` 或自授权限。修改从下一次收件判断生效。
-4. 用 `self_history` 查回变更来源、原修订和原因。需要撤销时，可仅把 `matter.routing` 更新为 `null`，或以 `self_restore` 恢复旧修订中当前仍有权修改的字段。后者也会恢复本 Agent 同时授权的其他可写字段。历史恢复依照当前权限校验。所有者变更主 Matter、撤销授权后，原 Session 不能再修改程序。
+1. 由主 Matter 的当前 Session 在真实 Matter Run 中调用 `remote_agent_inspect({"resource":"agent","target":"self","fields":["matter.routing"]})`。宿主查验当前 Agent 的授权、Run 的 Matter 和持久的 Session 绑定。其他事项、直接工作会话、过期 Session 和临时分支没有此写权限。返回的 `matter.default_code` 可作起点，`matter.routing` 缺省或为 `null` 时继承官方实现。启用 Chat 且已绑定时，`matter.chat_metrics` 只汇总本站、该 Agent 当前修订的 `decisions`、`consecutive_errors` 和 `fallback_active`，不返回私聊原文、群名或联系人。
+2. 少量纠错直接移交即可。只有在多次碰到可核实的相同格式时才需要改程序。调用 `remote_agent_preview` 回放 1 至 16 个有权使用的快照。`desired` 可省略，提供时仅允许修改 `matter.routing`。每项比较已配置的 `current` 与拟发布的 `draft`。预览不触发投递、模型调用、修改计数或发布。线上是否已回退看 `chat_metrics.fallback_active`。
+3. 验证换序、同名、冲突、无候选、权限变化和报错情况。确认后调用 `remote_agent_apply` 并提交上一步的 `plan_ref`。如有冲突应重新核对路由和回放结果。保存前先在空候选、一个候选和带匹配的两个候选上试运行。无效函数拒绝保存。写入受 Agent 修订和主 Matter 当前绑定约束，不能修改 `main_id` 或自授权限。修改从下一次收件判断生效。
+4. 用 `remote_agent_inspect` 的 `view=history` 查回变更来源、原修订和原因。需要撤销时，可仅把 `matter.routing` 更新为 `null`，或用 `operation=restore` 和目标历史 `revision` 预览并提交，恢复当前仍有权修改的字段。后者也会恢复本 Agent 同时授权的其他可写字段。历史恢复依照当前权限校验。所有者变更主 Matter、撤销授权后，原 Session 不能再修改程序。
 
 下面的回放只演示如何在用户采用固定格式 `[标题]` 时延续一段交流。候选同名或没有显式格式就接待。实际维护应保留需要的默认分支，并另外测试普通消息。
 
 ```json
 {
-  "patch":{"matter":{"routing":{"code":"return function(ctx) local tag=ctx.message.text:match('^%[([^%]]+)%]') local hit for _,v in ipairs(ctx.candidates) do if v.expected_form or v.exact_ref or (tag and tag==v.title) then if hit then return {kind='receive'} end hit=v.slot end end if hit then return {kind='continue',slot=hit} end return {kind='receive'} end"}}},
+  "resource":"agent","target":"self","operation":"update",
+  "desired":{"matter":{"routing":{"code":"return function(ctx) local tag=ctx.message.text:match('^%[([^%]]+)%]') local hit for _,v in ipairs(ctx.candidates) do if v.expected_form or v.exact_ref or (tag and tag==v.title) then if hit then return {kind='receive'} end hit=v.slot end end if hit then return {kind='continue',slot=hit} end return {kind='receive'} end"}}},
   "routing_cases":[
     {"message":{"source":"chat","text":"[支付] 有进展吗"},"candidates":[{"slot":1,"title":"登录"},{"slot":2,"title":"支付"}]},
     {"message":{"source":"chat","text":"[支付] 有进展吗"},"candidates":[{"slot":1,"title":"支付"},{"slot":2,"title":"支付"}]},

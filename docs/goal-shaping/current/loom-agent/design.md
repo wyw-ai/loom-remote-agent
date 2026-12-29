@@ -16,7 +16,7 @@ RA 内嵌 Loom Core 管理通用事件与插件机制，自身保留运行状态
 
 支持[多 Pod 部署](../../../spec/architecture/runtime.md#multi-pod)。同一套 RA 的多个 Pod 共用 PostgreSQL 和 Redis。用户通过同一个站点访问 WebUI，请求落到任一健康的 WebUI 副本都能延续登录、对话、运行进度与管理操作，无需固定到某个 Pod。更换或增加副本不会改变已生效的配置。[跨副本验收](../../../spec/goals/project.md#multi-pod-tests)
 
-RA 发行程序可用脚本或 Compose 部署 RA 与 OI，也可复用独立 OI。RA 提供获准的 HOME 文件视图，分布式环境由各副本共用 PostgreSQL 中的资源和修订。仅在明确按文件维护 Agent 定义时开放 `ra-home`，与 WebUI 使用相同的校验。自动装包、发布和使用的范围见[设备接入共识](../oi-workspace-tools/design.md)。
+RA 可由脚本或 Compose 部署，也可复用独立 OI。共享 PostgreSQL 中的资源和修订由所有副本复用。首次以唯一可信管理员初始化时创建全量 Loom，嵌入式宿主按自己的工具上限初始化。已有 Agent 保留原有授权。自动装包与使用范围见[设备接入共识](../oi-workspace-tools/design.md)。
 
 RA 内嵌官方 OIC SDK，复用本进程 Core 实现 OIS 标准协议。它既可调用其他 App 实例，也可按授权把自己的能力登记为 App。独立 OIC 负责托管本机应用。两者共用实例的固定来源和授权规则，无需按产品或通信方式区分成员。
 
@@ -36,9 +36,9 @@ RA 内嵌官方 OIC SDK，复用本进程 Core 实现 OIS 标准协议。它既�
 
 ### 自己的配置与 RA 管理
 
-- **查看和调整自己。** RA 内置 `loom.self`，运行上下文确定当前 Agent。默认可自查，所有者按字段授权修改。所有者指令与自写指令分别保存，Agent 只维护后者。它可以在获准范围内调整工具绑定和默认选择，预览、查历史、恢复修订。指令可显式[刷新到当前 Run](../../../spec/reference/agent-management.md#refresh-context)，未刷新时由下一 Run 采用。模型从下一 Run 生效，默认能力选择用于新工作会话和自动管理的聊天的下一次运行。
-- **管理 RA 的其他资源。** 通过内嵌 OIC SDK 提供 `remote-agent` App。管理员限定成员和目标范围，使用者选择获准的实例或操作。Agent 沿用工具搜索与 Code Mode。管理其他 Agent、投递消息、查询或控制运行、查看目录和管理插件可以分别授权。日常会话历史、直接收件和 Note 仍按当前会话或 Agent 的权限读取。
-- **维护同一份定义。** 内置工具、WebUI/API、OI 管理操作和显式使用的 RA HOME 文件视图共享资源校验、修订和审计。普通项目文件不改变 RA 运行配置。模型无需选择文件路径或重复提交。停用原有特权模板，保留已有 Agent、历史和实际授权。[目标与验收](../../../spec/goals/agent-management.md) · [工具与旧配置迁移](../../../spec/reference/agent-management.md)
+- **查看和调整自己。** 标准助手默认带日常能力、唤醒和自写指令权限。运行时绑定当前身份，助手用 `inspect` 查看实际可改字段，在 `target=self` 上预览和提交。指令可显式[刷新到当前 Run](../../../spec/reference/agent-management.md#refresh-context)，未刷新时由下一 Run 采用。模型从下一 Run 生效，默认能力选择用于新工作会话和自动管理的聊天的下一次运行。
+- **管理 RA 与交办。** 本地与外部共用 `inspect`、`preview`、`apply`、`dispatch`、`control` 和 `track`。全量助手可管理同所有者的其他 Agent、会话、运行和插件，按真实授权自动装配应用。标准与自定义助手可向其他助手交办并查自己的交办结果。跨部署按需发布 `remote-agent` OIApp，独立限制委托范围。
+- **维护同一份定义。** WebUI/API、本地执行和对外发布共用资源校验、修订和审计。配置变更先预览再提交。普通项目文件不改变 RA 运行配置。保留已有 Agent、历史和实际授权。[目标与验收](../../../spec/goals/agent-management.md) · [工具与旧配置迁移](../../../spec/reference/agent-management.md)
 
 消费配置的插件包独立声明 `agent_config_schema`，其他提供方的模板也可预填相应字段。创建时按目标插件实例校验 `spec.extensions.<instance-id>`，宿主调用该实例时，只将当前 Agent 对应修订的那份数据传入其 `ctx.agent_config`。实例 Settings 继续由实例管理。同包的其他实例、同一实例处理的其他 Agent 各有自己的配置范围。
 
@@ -113,7 +113,7 @@ Rust 宿主定义扩展点、授权范围和调用结果，内嵌 Core 负责插
 
 外部动作需要启动、改变或停止 Agent 的工作时，优先通过 Event 上报与定向投递表达。给已有 Run 补充输入、请求取消统一投给所属 Session，并关联原 `run_id`。这两项只提供事件入口。宿主核验目标与操作权限，按实际消费结果更新运行状态。查询以及 Agent、插件和 Settings 的资源管理沿用 REST。
 
-客户端通过 REST 管理资源，运行中的实例用 `GET /api/openapi.json` 说明当前身份可用的入口。外部应用向 Agent 交办可以单独获授 `call_agent`，定向投给既有 Session 使用另授的 `send_message`。[接件与交付](../../../spec/architecture/oi-integration.md#inbound)
+客户端通过 REST 管理资源，运行中的实例用 `GET /api/openapi.json` 说明当前身份可用的入口。外部应用通过 `dispatch` 交办，按 Agent 和按 Session 投递分别授权。[接件与交付](../../../spec/architecture/oi-integration.md#inbound)
 
 ### 无会话解读
 
@@ -139,7 +139,7 @@ harness 提供统一的 settings 注册与管理机制。插件包声明配置�
 
 单机在 `LOOM_HOME` 管理实例定义和状态。多副本共享逻辑 HOME，生效定义和历史修订由同一部署的 PostgreSQL 维护。模型、工具和插件按生效修订装配，Note 与附件按授权引用读取。[目录与资源归属](../../../spec/reference/home.md)
 
-资源服务在写入时校验期望修订、内容、引用和权限，成功后才切换生效版本。`ra-home` 的文件路径寻址获准的 Agent 定义，不能访问 Pod 目录。失败时保留原生效版本并提供诊断。ToolCall 可追到实际采用的修订。
+资源服务在写入时校验期望修订、内容、引用和权限，成功后才切换生效版本。项目工作区不提供 Pod 上的配置访问。失败时保留原生效版本并提供诊断。ToolCall 可追到实际采用的修订。
 
 ## 云端执行
 

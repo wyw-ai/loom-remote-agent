@@ -111,6 +111,43 @@ impl Store {
         Ok(session)
     }
 
+    // Local calls use the same transaction and resource checks as an OI publication.
+    // The engine resolves the authorized Agent IDs and approved plan on the server.
+    pub(crate) fn local_session_action(
+        &self,
+        owner: &str,
+        agents: &Value,
+        action: &str,
+        args: &Value,
+        key: &str,
+        max_rounds: Option<u64>,
+    ) -> Result<Value> {
+        let op = contract::operation(action, args)?;
+        let entry = json!({"owner":owner,"agents":agents,"principal":"local"});
+        self.tx(|c| {
+            let mutation = matches!(action, "apply" | "control" | "dispatch");
+            let request = json!([action, args]);
+            if mutation
+                && let Some(result) = replay(c, owner, "local.session", Some(key), &request)?
+            {
+                return Ok(serde_json::from_str(&result)?);
+            }
+            let result =
+                self.manage_session(c, &entry, op, args, key, max_rounds, action == "preview")?;
+            if mutation {
+                remember(
+                    c,
+                    owner,
+                    "local.session",
+                    Some(key),
+                    &request,
+                    &result.to_string(),
+                )?;
+            }
+            Ok(result)
+        })
+    }
+
     pub(super) fn manage_session(
         &self,
         c: &Connection,
@@ -119,21 +156,44 @@ impl Store {
         args: &Value,
         key: &str,
         max_rounds: Option<u64>,
+        preview: bool,
     ) -> Result<Value> {
         let owner = field(entry, "owner")?;
+        let mut input = args.clone();
+        if let Some(target) = args.get("target") {
+            let key = match action {
+                "session.create" | "session.list" => "agent_id",
+                "session.read" | "session.update" => "session_id",
+                "run.read" => "run_id",
+                _ => return Err(invalid("invalid target")),
+            };
+            input[key] = target.clone();
+        }
+        if let Some(id) = args["operation_id"].as_str() {
+            if action != "run.read" || args.get("run_id").is_some() {
+                return Err(invalid("supply a single operation_id or run_id"));
+            }
+            let delivery = load(c, owner, "delivery", id)?;
+            input["run_id"] = delivery["run_id"].clone();
+        }
+        let args = &input;
         match action {
-            "list_sessions" | "list_runs" | "list_events" => page(c, entry, action, args),
-            "get_session" => Ok(project(
+            "session.list" | "run.list" | "run.events" => page(c, entry, action, args),
+            "session.read" => Ok(project(
                 &session_doc(&session_in(c, entry, field(args, "session_id")?)?),
                 SESSION_FIELDS,
             )),
-            "create_session" | "update_session" => {
-                let (before, patch, agent) = if action == "create_session" {
+            "session.create" | "session.update" => {
+                let (before, patch, agent) = if action == "session.create" {
                     check_target(entry, field(args, "agent_id")?)?;
-                    (None, args, args["agent_id"].clone())
+                    (
+                        None,
+                        args.get("desired").unwrap_or(&Value::Null),
+                        args["agent_id"].clone(),
+                    )
                 } else {
                     let old = session_in(c, entry, field(args, "session_id")?)?;
-                    let patch = &args["patch"];
+                    let patch = &args["desired"];
                     if !patch.as_object().is_some_and(|map| {
                         !map.is_empty()
                             && map
@@ -145,6 +205,12 @@ impl Store {
                     let aid = old["agent_id"].clone();
                     (Some(old), patch, aid)
                 };
+                if patch.as_object().is_some_and(|map| {
+                    map.keys()
+                        .any(|k| !matches!(k.as_str(), "title" | "selection"))
+                }) {
+                    return Err(invalid("unexpected session option"));
+                }
                 let catalog = self.catalog.as_ref().ok_or(StoreError::NotFound)?;
                 let snapshot = catalog
                     .get_agent(owner, false, agent.as_str().ok_or(StoreError::NotFound)?)
@@ -161,6 +227,12 @@ impl Store {
                         return Err(invalid("expected title text"));
                     }
                     next["title"] = title.clone();
+                }
+                let current = before.as_ref().map(session_doc);
+                if preview {
+                    return Ok(
+                        json!({"agent_id":agent, "revision":current.map(|s|s["revision"].clone()), "changes":next,"agent_revision":snapshot["revision"]}),
+                    );
                 }
                 let session = if let Some(before) = before {
                     next["expected_revision"] = args["expected_revision"].clone();
@@ -181,7 +253,7 @@ impl Store {
                 )?;
                 Ok(view)
             }
-            "get_run" => {
+            "run.read" => {
                 let run = run_in(c, entry, field(args, "run_id")?)?;
                 Ok(project(
                     &run,
@@ -194,15 +266,17 @@ impl Store {
                         "created_at",
                         "finished_us",
                         "result",
+                        "output",
+                        "error",
                         "delivery_status",
                     ],
                 ))
             }
-            "control_run" => {
+            "run.control" => {
                 let rid = field(args, "run_id")?;
                 let run = run_in(c, entry, rid)?;
                 let sid = field(&run, "session_id")?;
-                let body = match field(args, "action")? {
+                let body = match field(args, "operation")? {
                     "stop" => {
                         let mut v = json!({"action":"stop","run_id":rid});
                         if let Some(reason) = args.get("input") {
@@ -217,7 +291,7 @@ impl Store {
                 };
                 self.control_session_in(c, owner, sid, &body, key, max_rounds)
             }
-            "send_message" => {
+            "session.dispatch" => {
                 let sid = field(args, "session_id")?;
                 let session = session_in(c, entry, sid)?;
                 let event = emit(
@@ -228,16 +302,12 @@ impl Store {
                 )?;
                 let delivery =
                     self.deliver_to_session(c, &event, json!({"session_id":sid}), key, max_rounds)?;
-                Ok(project(
-                    &delivery,
-                    &[
-                        "delivery_id",
-                        "session_id",
-                        "event_id",
-                        "run_id",
-                        "received",
-                    ],
-                ))
+                let mut receipt =
+                    project(&delivery, &["session_id", "event_id", "run_id", "received"]);
+                receipt["delivery_id"] = delivery["id"].clone();
+                receipt["operation_id"] = delivery["id"].clone();
+                receipt["status"] = json!("accepted");
+                Ok(receipt)
             }
             _ => Err(StoreError::NotFound),
         }
@@ -276,15 +346,15 @@ fn page(c: &Connection, entry: &Value, action: &str, args: &Value) -> Result<Val
     // Filter before the limit, so sparsely authorized readers neither walk
     // the owner's entire history in memory nor paginate inaccessible rows.
     let (kind, projection, agent, joins, filters) = match action {
-        "list_sessions" => ("session", "o.doc", "o.doc->>'agent_id'", "", ""),
-        "list_runs" => (
+        "session.list" => ("session", "o.doc", "o.doc->>'agent_id'", "", ""),
+        "run.list" => (
             "run",
             "json_object('id',o.id,'run_id',o.id,'session_id',o.parent,'agent_id',o.doc->>'agent_id','status',o.doc->>'status','created_at',o.doc->>'created_at')",
             "o.doc->>'agent_id'",
             "",
-            "AND (f.sid IS NULL OR o.parent=f.sid) AND (f.state IS NULL OR o.doc->>'status'=f.state)",
+            "AND (f.sid IS NULL OR o.parent=f.sid) AND (f.rid IS NULL OR o.id=f.rid) AND (f.state IS NULL OR o.doc->>'status'=f.state)",
         ),
-        "list_events" => (
+        "run.events" => (
             "event",
             "json_object('id',o.id,'event_id',o.id,'type',o.doc->>'type','agent_id',coalesce(s.doc->>'agent_id',o.doc->>'agent_id'),'session_id',s.id,'run_id',r.id,'created_at',o.doc->>'created_at')",
             "coalesce(s.doc->>'agent_id',o.doc->>'agent_id')",

@@ -5,10 +5,11 @@ pub(crate) const OI_VERSION: &str = "2.0.0";
 mod access;
 mod bundled;
 mod device_apps;
-mod home;
 pub(crate) mod host_tools;
 mod management;
 mod matter_routing;
+mod modes;
+mod six;
 pub(crate) use management::{receipt as change_receipt, redact};
 pub(crate) use matter_routing::matter_route;
 mod install;
@@ -100,14 +101,6 @@ const AUTHOR: &[&str] = &[
     "plugins.install",
     "plugins.set_enabled",
 ];
-const SELF: &[&str] = &[
-    "self.get",
-    "self.capabilities",
-    "self.history",
-    "self.update",
-    "self.restore",
-    "context.preview",
-];
 const SETTINGS: &[&str] = &["settings.get", "settings.update"];
 fn builtin_limits() -> R<BTreeMap<String, BTreeSet<String>>> {
     let Some(raw) = std::env::var_os("LOOM_ALLOWED_BUILTINS_JSON") else {
@@ -124,9 +117,15 @@ fn builtin_limits() -> R<BTreeMap<String, BTreeSet<String>>> {
                 id != "set_wakeup"
                     && id != device_apps::NAME
                     && !access::NAMES.contains(&id.as_str())
-                    && ![DAILY, AUTHOR, SELF, SETTINGS, crate::store::matter::NAMES]
-                        .iter()
-                        .any(|set| set.contains(&id.as_str()))
+                    && ![
+                        DAILY,
+                        AUTHOR,
+                        six::NAMES,
+                        SETTINGS,
+                        crate::store::matter::NAMES,
+                    ]
+                    .iter()
+                    .any(|set| set.contains(&id.as_str()))
             })
         {
             return Err("invalid: unknown owner or builtin in LOOM_ALLOWED_BUILTINS_JSON".into());
@@ -145,8 +144,8 @@ fn builtin(name: &str) -> Value {
             "input_schema":crate::store::Store::wakeup_schema()
         });
     }
-    if SELF.contains(&name) {
-        return management::descriptor(name);
+    if six::NAMES.contains(&name) {
+        return six::descriptor(name);
     }
     if name == "ask_user" {
         return json!({"id":name,"description":"Pause the task for a reply only when required information is missing and only the user can supply it.","input_schema":{"type":"object","properties":{"question":{"type":"string","minLength":1}},"required":["question"],"additionalProperties":false},"direct":true,"source":"builtin","requires_approval":false,"revision":"1"});
@@ -256,6 +255,7 @@ impl Catalog {
             oi_http,
         };
         catalog.initialize()?;
+        catalog.migrate_capability_modes()?;
         if crate::database::shared() {
             // A separate transaction holds only this bootstrap row while the
             // catalog performs its own versioned commits. Crash releases the lock.
@@ -283,7 +283,7 @@ impl Catalog {
     }
     pub fn templates_for(&self, owner: &str, admin: bool) -> R<Value> {
         let mut result = vec![];
-        result.push(json!({"id":"standard","source":"loom","version":"1","spec":{"name":"standard","tools":[{"toolset":"loom.daily"},{"toolset":"loom.self"}]}}));
+        result.push(json!({"id":"standard","source":"loom","version":"1","spec":{"name":"standard","tools":modes::standard_tools()}}));
         for inst in self.all("plugin")? {
             let visible = admin
                 || !inst["allowed_owners"].is_array()
@@ -331,6 +331,11 @@ impl Catalog {
         management::normalized(a)
     }
     pub fn create_agent(&self, owner: &str, admin: bool, request: Value) -> R<Value> {
+        let agent = self.prepare_agent(owner, admin, request)?;
+        let key = string(&agent, "id")?.to_owned();
+        self.save_agent(&key, agent, Some(""), owner, false)
+    }
+    pub(crate) fn prepare_agent(&self, owner: &str, admin: bool, request: Value) -> R<Value> {
         let key = id(string(&request, "id")?)?;
         let t = request
             .get("template")
@@ -349,7 +354,13 @@ impl Catalog {
             return Err("invalid: ambiguous template source".into());
         }
         let mut agent = template["spec"].clone();
-        agent["self_management"] = json!({"enabled":false,"fields":[]});
+        // Neither a third-party template nor a nested spec can grant a management mode.
+        let mode = modes::requested_mode(
+            &request,
+            admin,
+            name == "standard" && template["source"] == "loom",
+        )?;
+        agent["self_management"] = modes::default_edit_policy(mode);
         let mut supplied = request.clone();
         if let Some(m) = supplied.as_object_mut() {
             for k in [
@@ -378,6 +389,7 @@ impl Catalog {
             management::owner_patch(&mut agent, &mut v)?;
             merge(&mut agent, &v)
         }
+        agent["capability_mode"] = mode.into();
         agent["id"] = json!(key);
         agent["kind"] = json!("Agent");
         agent["owner"] = json!(if admin {
@@ -395,7 +407,7 @@ impl Catalog {
         let mut agent = management::normalized(agent)?;
         self.apply_first_use(&mut agent)?;
         self.validate_agent(&agent, None)?;
-        self.save_agent(key, agent, Some(""), owner, false)
+        Ok(agent)
     }
     pub fn patch_agent(&self, owner: &str, admin: bool, key: &str, patch: Value) -> R<Value> {
         let previous = self.get_agent(owner, admin, key)?;
@@ -424,6 +436,7 @@ impl Catalog {
             .unwrap_or(string(&a, "revision")?)
             .to_string();
         management::owner_patch(&mut a, &mut p)?;
+        self.patch_mode(&mut a, &p, admin)?;
         merge(&mut a, &p);
         let a = management::normalized(a)?;
         self.validate_agent(&a, Some(&previous))?;
@@ -470,6 +483,7 @@ impl Catalog {
         Ok(result)
     }
     fn validate_agent(&self, a: &Value, previous: Option<&Value>) -> R<()> {
+        modes::validate(a)?;
         matter_routing::validate(a, previous)?;
         if a.get("refresh_context").is_some() || a.get("context_refresh").is_some() {
             return Err("invalid: refresh_context is a PATCH option, not an Agent field".into());
@@ -504,15 +518,24 @@ impl Catalog {
         let mut tools = ToolDefinitions::new();
         let mut sets = Toolsets::new();
         let mut automatic = BTreeSet::new();
+        if modes::full(a) {
+            automatic.insert("set_wakeup".to_owned());
+            automatic.extend(DAILY.iter().map(|id| id.to_string()));
+        }
         let mut managed_access = BTreeMap::new();
         let mut device_access = BTreeMap::new();
         let grants = &a["grants"];
         let workspace_enabled = !matches!(scope, OiScope::Exclude) && self.workspace_enabled();
-        // A wakeup may start a billable Run after this one ends. Daily tools
-        // and self-management alone must never enable that new capability.
+        // Wakeups are explicit template bindings. Migrating a daily toolset
+        // cannot start adding scheduled work to an existing Agent.
+        for &name in six::NAMES {
+            tools.insert(name.into(), builtin(name));
+            automatic.insert(name.to_owned());
+        }
         for name in std::iter::once("set_wakeup").chain(crate::store::matter::NAMES.iter().copied())
         {
-            if array(&a["tools"]).any(|b| b == name || b["tool"] == name)
+            if modes::full(a) && name == "set_wakeup"
+                || array(&a["tools"]).any(|b| b == name || b["tool"] == name)
                 || includes(&grants["tools"], name)
             {
                 tools.insert(name.into(), builtin(name));
@@ -521,23 +544,14 @@ impl Catalog {
         for (set, group) in [
             ("loom.daily", DAILY),
             ("plugins.authoring", AUTHOR),
-            ("loom.self", SELF),
             ("plugins.settings", SETTINGS),
         ] {
             let mut members = vec![];
             for &name in group {
-                let permitted = if SELF.contains(&name) {
-                    !matches!(name, "self.update" | "self.restore")
-                        || !management::self_fields(a).is_empty()
-                } else {
-                    DAILY.contains(&name)
-                        || matches!(name, "harness.docs" | "harness.inspect")
-                        || includes(&grants["operations"], name)
-                };
-                if permitted {
-                    if SELF.contains(&name) {
-                        automatic.insert(name.to_owned());
-                    }
+                if DAILY.contains(&name)
+                    || matches!(name, "harness.docs" | "harness.inspect")
+                    || includes(&grants["operations"], name)
+                {
                     tools.insert(name.to_owned(), builtin(name));
                     members.push(name.to_owned());
                 }
@@ -565,8 +579,7 @@ impl Catalog {
                 || src["id"]
                     .as_str()
                     .is_some_and(|n| crate::store::matter::NAMES.contains(&n))
-                || src["id"].as_str().is_some_and(|n| SELF.contains(&n))
-                || src["binding"]["source"]["app"] == "ra-home"
+                || src["id"].as_str().is_some_and(|n| six::NAMES.contains(&n))
             {
                 continue;
             }
@@ -630,6 +643,18 @@ impl Catalog {
                     oi_settings.insert(instance.to_owned(), self.get("settings", instance)?);
                 }
                 let settings = &oi_settings[instance];
+                if modes::full(a)
+                    && settings["workspace_owner"].is_string()
+                    && settings["workspace_owner"] != a["owner"]
+                    && !self.get("plugin", instance).is_ok_and(|p| {
+                        includes(
+                            &p["allowed_owners"],
+                            a["owner"].as_str().unwrap_or_default(),
+                        )
+                    })
+                {
+                    continue;
+                }
                 let Some(set) = active_sets.get(string(&src, "toolset")?) else {
                     continue;
                 };
@@ -644,7 +669,9 @@ impl Catalog {
                 }
                 // Only administrative discovery lists all candidates. Dispatch and
                 // pinned runs always enforce the Agent's current restriction.
-                permitted = if matches!(scope, OiScope::AllInstances | OiScope::Enrollment) {
+                permitted = if matches!(scope, OiScope::AllInstances | OiScope::Enrollment)
+                    || modes::full(a)
+                {
                     true
                 } else if let Some(choices) = a.get("allowed_selection") {
                     oi_workspace::contains_member(choices, &src, settings)?
@@ -771,8 +798,9 @@ impl Catalog {
         self.selected_tools(&a)
     }
     fn selected_tools(&self, a: &Value) -> R<Value> {
+        let defaults = self.default_choices(a)?;
         Ok(self
-            .project_selection(a, &json!({"selection":a["default_selection"]}), false)?
+            .project_selection(a, &json!({"selection":defaults}), false)?
             .0)
     }
     pub fn authorize(

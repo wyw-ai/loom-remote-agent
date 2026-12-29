@@ -307,7 +307,7 @@ impl Catalog {
             || !b["execution"].is_null()
             || matches!(
                 b["source"]["app"].as_str(),
-                Some("oic" | "workspace" | "code-mode" | "ra-home" | "remote-agent")
+                Some("oic" | "workspace" | "code-mode" | "remote-agent")
             )
         {
             return Ok(false);

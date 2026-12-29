@@ -18,6 +18,18 @@ fn route_detail(t: &Value) -> Value {
 
 impl Catalog {
     pub fn freeze_selection(&self, agent: &Value, session: &Value) -> R<Value> {
+        let mut effective;
+        let session = if modes::full(agent) && !Self::fixed_access(&Value::Null, session) {
+            effective = session.clone();
+            effective["selection"] = self.default_choices(agent)?;
+            &effective
+        } else {
+            session
+        };
+        self.freeze_exact(agent, session)
+    }
+
+    fn freeze_exact(&self, agent: &Value, session: &Value) -> R<Value> {
         let mut projects = selectors(session);
         let mut pins = Vec::new();
         let mut diagnostic = None;
@@ -91,7 +103,13 @@ impl Catalog {
     ) -> R<(Value, Value)> {
         let mut agent = self.get_agent(string(run, "owner")?, false, string(run, "agent_id")?)?;
         self.apply_run_access(&mut agent, run)?;
-        let scoped = Self::effective_session(run, session)?;
+        let mut scoped = Self::effective_session(run, session)?;
+        if modes::full(&agent)
+            && !Self::fixed_access(run, session)
+            && !run["capability_access"].is_object()
+        {
+            scoped["selection"] = self.default_choices(&agent)?;
+        }
         self.reselect_for_agent(&agent, run, &scoped, previous)
     }
 
@@ -102,7 +120,7 @@ impl Catalog {
         session: &Value,
         previous: &[Value],
     ) -> R<(Value, Value)> {
-        let mut updated = self.freeze_selection(agent, session)?;
+        let mut updated = self.freeze_exact(agent, session)?;
         let mut reserved = run["reserved_oi_names"]
             .as_object()
             .cloned()

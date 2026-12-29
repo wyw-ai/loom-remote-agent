@@ -273,7 +273,7 @@ One 可以从经历、当前认知和 Matter 提出待确认的问题。RA 不�
 
 ## 在当前 Run 刷新工具
 
-[`self_update`](agent-management.md#fields) 修改默认选择时，已有工作会话和单独选过能力的聊天保留原选择。自动管理的聊天从下一次运行起使用新默认值。`remote-agent` 的 `refresh_catalog` 只更新 RA 候选目录。项目工作区不包含 RA 配置，`ra-home` 作为独立的[文件维护入口](home.md#ra-home)按需使用。
+通过[管理计划](agent-management.md#fields)修改默认选择时，已有工作会话和单独选过能力的聊天保留原选择。自动管理的聊天从下一次运行起使用新默认值。管理动作 `control` 的 `refresh_catalog` 只更新 RA 候选目录。项目工作区不包含 RA 配置。
 
 [`refresh_context`](agent-management.md#refresh-context) 的 `tools` 范围只更新当前 Run 的可用工具目录，不申请授权、不替用户选择实例或工作区，也不提交 HOME 配置。后台自动同步只更新候选目录。
 
@@ -297,7 +297,7 @@ RA 在同一份授权目录上生成模型工具名和可选目标。原生函�
 
 | 工具来源 | 名称和默认使用方式 |
 | --- | --- |
-| RA 内置工具 | `ask_user`、`self_get`、`device_apps` 等按各自权限和入口装配。设备安装管理仍用 `device_apps` 的 `host` 指定设备。 |
+| RA 内置工具 | `ask_user`、`remote_agent_inspect`、`device_apps` 等按各自权限和入口装配。设备安装管理仍用 `device_apps` 的 `host` 指定设备。 |
 | 所选工作区的标准操作 | 用 `read_file`、`exec_command` 等标准名。获授且可用时默认进入原生 `tools[]`，也可在 Lua 调用。可配置为仅 Code Mode。 |
 | 普通 App | 按稳定的 App 标识（优先采用包名）和实际发布的 Action 名组成 `{app}_{action}`，如 `browser_navigate`。通过 `search_tools` 发现，按返回的 `direct` 选择入口。 |
 | 工作区扩展、执行入口和另授的管理成员 | 仍按各自的调用限制执行。缺少执行器不会把这些成员改成可直接调用。 |
@@ -372,7 +372,7 @@ RA 处理顶层调用和委托回调时，先按外层目标选路。若扁平�
 
 - **提交与收件。** 原生配对后，RA 内嵌 OIC SDK，复用本进程 Core 直连所选 OIS 的 Redis Streams。工具和工作区管理 Action 都用定向命令，回执沿原请求返回。[HTTP 适配器](../../../src/catalog/oi_http.rs)处理发现、配对和授权目录。对没有原生绑定的已配置 HTTP 连接，派发前选定 `POST /api/v1/exec`。同一请求不会因缺少回执换协议重发。
 - **回到原 Run。** RA 在同一事务保存工具外发状态与待发命令。回执通过校验后，由本地运行事件推进原 ToolCall 对应的等待。前端仍通过 `GET /api/runs/{run_id}/stream` 读取该 Run 的输出。[完整时序](../architecture/oi-integration.md#outbound)
-- **开放 Agent 入口。** RA 可另行授权，通过同一 SDK 登记自身能力，交由 OIS 发布。外部应用调用获准的 `call_agent` 后，RA 自行决定投递与会话。普通 OI 事实可以刷新目录或由订阅者处理，不自动进入对话。[收件与投递](../architecture/oi-integration.md#inbound)
+- **开放 Agent 入口。** RA 可另行授权，通过同一 SDK 登记自身能力，交由 OIS 发布。外部应用调用获准的 `dispatch` 后，RA 自行决定投递与会话。普通 OI 事实可以刷新目录或由订阅者处理，不自动进入对话。[收件与投递](../architecture/oi-integration.md#inbound)
 
 <a id="session-skills"></a>
 
@@ -408,7 +408,7 @@ OI 可独立运行。RA 发行层可通过脚本手动部署，也可用 Docker 
 | 来源 | `GET /api/v1/consumer/services` 提供获授成员，按 OIS 实例和 `service_id` 区分，可包含多台 Host 的成员。账号和凭据的权限分别核验。 |
 | 发布 | 安装计划可含 `publish: true`，包清单可声明 `service.name`、`service.actions`。OIC 代申请托管发布，工作区管理入口和各项目执行入口分别发布。 |
 | 插件 | [现行目录](../../../src/catalog/oi_workspace.rs)将工作区管理与执行分开。项目按 OIS 实例与 `workspace_id` 汇合，执行入口不在普通 Service 中重复列出。普通 Service 按一项一个 Toolset 加载。 |
-| 选择 | 用户可分别多选工作区与普通 Service，已有会话按[管理 API](agent-management.md#service-baseline)显式更新。 |
+| 选择 | 新实现按[管理 API](agent-management.md#selection)维护同一份选择。 |
 | 模型 | [现行环境目录](../../../src/engine/discovery.rs)按 `target` 聚合，`kind` 为 `workspace` 或 `service`。项目使用 `workspace_aliases`，普通入口使用 `service_aliases`。 |
 
 **目标切换。** 导出原选择、授权、主体、真实成员来源和修订，分别核对每个 Agent 的允许范围、默认项及每个 Session 的实际选择。逐项映射到同一实例或同一项目内的同一执行范围。旧集合只覆盖部分操作时写入固定成员集，不升级为整实例权限。保留显式空集。不能证明等价的项标记待确认并禁用，不按名称、路径或顺序配对。

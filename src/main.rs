@@ -210,6 +210,21 @@ async fn main() -> Result<()> {
         if let Err(error) = api::oi_connect::bootstrap_local(&app).await {
             eprintln!("Local OIS workspace setup failed: {error}");
         }
+        // Only the API role sees the authenticated administrator identities.
+        // Several API replicas compete for one bootstrap marker in the catalog.
+        let pinned_owner = std::env::var("LOOM_OI_LOCAL_OWNER").ok();
+        let owners = cfg
+            .tokens
+            .values()
+            .filter(|id| id.admin && !id.source)
+            .map(|id| id.owner.as_str())
+            .filter(|owner| pinned_owner.as_deref().is_none_or(|p| p == *owner))
+            .collect::<std::collections::BTreeSet<_>>();
+        if owners.len() == 1 {
+            app.catalog
+                .initialize_assistant(owners.first().unwrap())
+                .map_err(anyhow::Error::msg)?;
+        }
         tokio::spawn(app.catalog.clone().sync_oi_instances());
         let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
         println!("loom-harness listening on {}", listener.local_addr()?);

@@ -65,6 +65,9 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
     if call["access_review"].is_object() && call["access_review"] != review {
         bail!("Access request expired because the target or permission changed")
     }
+    if receipt["unchanged"] == true {
+        return Ok(receipt);
+    }
     if review["needs_admin"] == true {
         if call["status"] != "approved" {
             app.db.update_call(

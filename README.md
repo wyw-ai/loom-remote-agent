@@ -67,7 +67,7 @@ cargo run --locked
 
 左下角的齿轮打开管理页。总览展示当前账号的运行状态和最近会话，管理导航按身份提供 Agent、插件、工具和调度入口。打开管理页后，可随时回到原会话继续编辑草稿或查看回复。「搜索」（Ctrl K，macOS 上为 ⌘ K）可跳到资源、会话或 OI 接入。官方 WebUI 的插件版本对应入口与资源清单。仅修改已有前端资源内容时随镜像发布，不变更插件版本。变更插件契约时按[发布规则](docs/spec/goals/webui.md#webui-release)显式切换。
 
-[Agent 管理](docs/spec/goals/agent-management.md)默认允许新建的 Agent 查看自身配置，所有者可按字段允许它修改。在资源详情点「与 Agent 讨论」，从有相应权限的 Agent 中选择，确认草稿后再发送。管理其他 Agent 需要单独获授 OI Service 的相应操作。[自我管理与 OI 管理契约](docs/spec/reference/agent-management.md)
+新装站点在唯一可信管理员名下生成全量 Loom。常规新建的 Agent 默认使用标准能力，可维护自写指令和交办任务。在设置中选择标准、自定义或全量，查看实际授权和会话选择。当前部署使用同一套[六个管理动作](docs/spec/reference/agent-management.md#actions)，无需先连接 OIS。要让其他应用或另一套 RA 管理本站，可按范围发布 `remote-agent` OIApp。[绘图助手与验收](docs/spec/goals/agent-management.md) · [已有数据迁移](docs/spec/reference/agent-management.md#migration)
 
 当前对话的一轮回复完成后，如果输入框为空且没有待发图片，WebUI 会自动请求一次下一句推荐。灰色占位文字只作提示，按 Tab 或点「采纳」可填入草稿，编辑后再发送。按 Esc 或直接打字即可忽略。已有草稿、运行失败或取消时跳过，打开历史会话不会补跑。需要时仍可点「推荐」手动生成。
 

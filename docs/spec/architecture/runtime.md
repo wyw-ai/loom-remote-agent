@@ -38,7 +38,7 @@ worker 可在并发额度内同时处理多个 Run。等待 CI 最终报告或�
 | 数据与登录 | [数据库适配](../../../src/database.rs)按部署选择 SQLite 或 PostgreSQL，供[运行库](../../../src/store.rs)、[资源目录](../../../src/catalog/store.rs)与[配对存储](../../../src/api/oi_connect/state.rs)使用。多副本设置相同的 `LOOM_DATABASE_URL` 与 `LOOM_NAMESPACE`，按一致的账号、权限和配置版本校验[浏览器会话](../../../src/api/webui_session.rs)。 |
 | 消息和执行权 | 同一 Session 的并发变更需要按版本或事务排定顺序。领取 Run、回复任务及定时触发必须支持多写者竞争。数据库提交时校验有效租约，停止、接管和迟到写入有明确先后。一次外部调用沿原标识核对，不能仅凭租约失效判断未执行。 |
 | 实时输出 | 保留 [Run 输出记录](../../../src/store/stream.rs) 和 [SSE 游标](../../../src/api/stream.rs)。按 Run 与执行尝试识别文本，游标只推进到连续可见的位置。通知用于唤醒读取，遗漏通知后仍能从库中补读。模型请求中断时按尝试和已提交结果恢复，不能承诺续接原生成连接。 |
-| 资源文件 | 定义、插件包、设置和脚本按部署写入 PostgreSQL，副本按修订读取。内置自我管理、WebUI/API、获准的管理 App 操作和按需发布的 [RA HOME 维护入口](../reference/home.md#ra-home)共用资源服务，均核对权限与期望修订。其他副本也能以原引用按权限取回图片和 Note。 |
+| 资源文件 | 定义、插件包、设置和脚本按部署写入 PostgreSQL，副本按修订读取。[本地管理](../reference/agent-management.md#actions)、WebUI/API 与对外发布的管理 App 操作共用资源服务，均核对权限与期望修订。其他副本也能以原引用按权限取回图片和 Note。 |
 | 副本生命周期 | 接流量前核验存储版本、必要配置和 WebUI 资源。滚动退出时停止领取新任务，允许连接重建和未完成工作接管。后台 OIS 同步及首次引导按逻辑连接协调，不能将各 Pod 的回环地址当成同一台工作区主机。 |
 
 ## 从收到消息到发起推理
@@ -378,4 +378,4 @@ Rust 宿主通过[插件适配](../../../src/catalog/lua.rs)接入 Core 的受�
 | 一次插件调用 | 宿主把调用相关身份、作用域、已生效的插件配置及获准使用的接口交给 `ctx`。模型或外部调用方提供业务参数。 |
 | 工具调用 | Code Mode 可调用当轮获准的业务工具。`direct` 为同一工具增加模型原生入口。两条路径按同一工具名和目标解析逻辑 Tool ID，共用宿主授权、执行者绑定和回执处理，每次调用各有独立 ToolCall。第三方 MCP 工具须从 OI 接入。外部工具按[实例目录目标](oi-integration.md#instance-catalog)装配。 |
 
-自我管理、跨 Agent 管理与插件开发分别授权。当前 Agent 通过内置工具维护自己的定义，通过 [OI 管理入口](oi-integration.md#ra-management)操作其他获准目标。插件开发按版本核对指南并通过真实调用验证。Run 内按需开启、文档注册的具体接口、工具命名和订阅映射仍可在实现时细化。[Agent 操作契约](../reference/contracts.md#agent-操作-harness)
+自我管理、跨 Agent 管理与插件开发分别授权。本地 Agent 用六个动作处理获准的管理任务。跨部署通过 [OI 管理入口](oi-integration.md#ra-management)核对调用方授权。插件开发按版本核对指南并通过真实调用验证。Run 内按需开启、文档注册的具体接口、工具命名和订阅映射仍可在实现时细化。[Agent 操作契约](../reference/contracts.md#agent-操作-harness)
