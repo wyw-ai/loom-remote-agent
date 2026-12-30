@@ -32,8 +32,8 @@ RUN mkdir -p /dist/oi/scripts && cp /src/loom-oi/deploy/seed/bootstrap.py /src/l
     sed -i 's/\r$//' /dist/oi/scripts/*.py /dist/ra/scripts/*.py
 WORKDIR /src
 RUN mkdir loom-devops-use && cd loom-devops-use && git init -q . && \
-    (for attempt in 1 2 3; do git -c http.version=HTTP/1.1 fetch -q --depth=1 --no-tags https://github.com/wyw-ai/loom-devops-use.git c4c569c8efab6333fe139093b70de8a983fc9f21 && exit 0; sleep 3; done; exit 1) && \
-    test "$(git rev-parse FETCH_HEAD)" = c4c569c8efab6333fe139093b70de8a983fc9f21 && git checkout -q --detach FETCH_HEAD && rm -rf .git
+    (for attempt in 1 2 3; do git -c http.version=HTTP/1.1 fetch -q --depth=1 --no-tags https://github.com/wyw-ai/loom-devops-use.git 154024e7184dca4827c6dcee10b8b572ab5ab28b && exit 0; sleep 3; done; exit 1) && \
+    test "$(git rev-parse FETCH_HEAD)" = 154024e7184dca4827c6dcee10b8b572ab5ab28b && git checkout -q --detach FETCH_HEAD && rm -rf .git
 WORKDIR /src/loom-devops-use
 RUN test -f host/standard.py && test -f app/app.yaml
 
