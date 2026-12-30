@@ -964,7 +964,8 @@ async fn route(
             let call = db.get(o, "tool_call", cid)?;
             let needs_admin = call["tool_id"] == "request_access"
                 || call["access_review"].is_object()
-                || call["install_review"]["needs_admin"] == true;
+                || call["install_review"]["needs_admin"] == true
+                || call["update_review"]["needs_admin"] == true;
             if (needs_admin && !who.admin) || (!needs_admin && !who.approve) {
                 return Err(deny());
             }

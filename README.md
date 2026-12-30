@@ -100,6 +100,8 @@ Lua 插件在 `loom.register_tool({...})` 的同一张工具声明表中设置 `
 
 管理员登录后，工作台会查找 **RA 所在机器** 的 OIS，发现后点「一键连接」。其他地址从「OI 连接 → 连接 Loom OI」输入 URL。公开的 Service 可以直接发现。受保护的 Service 由 OIS 管理员在 OIS 授权页核对验证码、选择范围。连接完成后，点普通 Service 的「连接到 Agent」绑定工具集。旧连接沿用原配置。自定义本机端口可为 RA 设置 `LOOM_OI_LOCAL_URL`。[连接、发现及授权接口](docs/spec/reference/oi-http-workspaces.md#首次接入与多个-ois)
 
+在「我的设备」中选择目标设备，可以检查已安装 OIApp 与 Bundle 的更新、选择更新策略并回滚。管理员可以把指定包的更新单独委托给 Agent。已有安装许可不包含更新权。让 Agent 帮忙时，可以说「检查这台电脑的工具包，有更新就告诉我会重启哪些实例」。详见[设备更新与回滚](docs/spec/reference/oi-http-workspaces.md#device-updates)。
+
 ### 通过 API 发送消息
 
 从另一个终端用同一 `LOOM_TEST_TOKEN` 调用服务。

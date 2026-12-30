@@ -134,12 +134,32 @@
 .da-grant { margin-top: 6px; color: var(--secondary); font-size: var(--text-sm); }
 .da-grant summary { padding: 2px 5px; cursor: pointer; color: var(--accent-ink); }
 .da-grant .da-access { margin-top: 12px; }
-.da-install .da-access { margin-inline: 0; min-width: 0; }
-.da-install .da-run { margin-top: 0; color: var(--ink); }
+.da-grant fieldset.da-access { margin-inline: 0; min-width: 0; }
+.da-grant .da-run { margin-top: 0; color: var(--ink); }
 .da-install-fields { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,2fr); gap: 12px 16px; }
 .da-install-fields .da-field { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; }
 .da-install-fields input { font-size: var(--text-sm); }
-.da-install .da-note .desk-button { margin-inline-start: 10px; }
+.da-grant .da-note .desk-button { margin-inline-start: 10px; }
+.da-grant-choices { display: grid; gap: 8px 14px; grid-template-columns: repeat(auto-fit,minmax(min(170px,100%),1fr)); }
+.da-grant-choices > span { grid-column: 1 / -1; }
+.da-grant-choices .da-run { min-width: 0; }
+.da-delegate .da-install-fields { align-items: start; }
+.da-check, .da-update-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 14px;
+  padding: 10px 20px;
+  color: var(--secondary);
+  font-size: var(--text-sm);
+}
+.da-check { margin-top: 18px; border-radius: var(--radius-md); background: var(--accent-soft); color: var(--accent-ink); }
+.da-check + .da-filters { margin-top: 16px; }
+.da-update-info { border-top: 1px solid var(--line); }
+.da-update-info .desk-link { font-size: inherit; }
+.da-warning { color: var(--warning); }
+.da-reason { width: 100%; }
 .da-access textarea, .da-access code {
   display: block;
   width: 100%;
@@ -175,7 +195,7 @@
   .da-grid { grid-template-columns: minmax(0,1fr); }
   .da-list .da-overview { display: grid; grid-template-columns: minmax(0,1fr); padding: 15px 16px; }
   .da-list .desk-controls { justify-content: start; }
-  .da-member, .da-instance, .da-instances summary { padding-inline: 16px; }
+  .da-member, .da-instance, .da-instances summary, .da-check, .da-update-info { padding-inline: 16px; }
   .da-access .da-icon { display: none; }
 }
 @media (prefers-reduced-motion: no-preference) {

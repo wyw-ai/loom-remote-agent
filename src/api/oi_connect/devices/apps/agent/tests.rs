@@ -113,3 +113,41 @@ fn agent_receipts_pin_the_host_and_plan_without_exposing_private_settings() {
         assert!(agent_result("desk", "install_app", &body, &bad).is_err());
     }
 }
+
+#[test]
+fn update_requests_exclude_policy_changes_and_unpinned_mutations() {
+    let req =
+        json!({"name":"bundle:tools","version":"1.2.3","sha256":"a".repeat(64),"dry_run":true});
+    assert!(agent_route("desk", "upgrade_app", &req).is_ok());
+    let policy = json!({"name":"bundle:tools","policy":"idle"});
+    assert!(route("POST", &["desk", "upgrade_app"], &policy).is_ok());
+    assert!(agent_route("desk", "upgrade_app", &policy).is_err());
+    let mut args = req.clone();
+    for (field, value) in [
+        ("policy", json!("idle")),
+        ("restart", json!(true)),
+        ("subject", json!("u")),
+        ("approve_delegation", json!(true)),
+        ("version", json!("latest")),
+        ("name", json!("bundle:oic")),
+        ("sha256", json!("bad")),
+    ] {
+        let mut bad = req.clone();
+        bad[field] = value;
+        assert!(agent_route("desk", "upgrade_app", &bad).is_err());
+    }
+    args.as_object_mut().unwrap().remove("dry_run");
+    args["restart"] = json!(false);
+    assert!(agent_route("desk", "upgrade_app", &args).is_ok());
+    assert!(agent_route("desk", "list_apps", &json!({"check_updates":true})).is_err());
+    assert!(agent_route("desk", "list_apps", &json!({})).is_ok());
+    assert!(agent_route("desk", "list_instances", &json!({})).is_ok());
+    let out=project_result(&json!({"recovery":{"status":"pending","pending":["child"],"private":"secret"},"busy":["server"],"bundles":[{"update":{"policy":"idle","latest":{"version":"1.2.3","sha256":"s","url":"secret"},"previous":{"version":"1.2.2","sha256":"x","key":"secret"},"token":"secret"}}]})).unwrap_or_else(|e| panic!("{}",e.1));
+    assert_eq!(out["bundles"][0]["update"]["previous"]["version"], "1.2.2");
+    assert_eq!(out["busy"][0], "server");
+    assert_eq!(
+        out["recovery"],
+        json!({"status":"pending","pending":["child"]})
+    );
+    assert!(!out.to_string().contains("secret"));
+}

@@ -83,6 +83,7 @@ async function run() {
     }
     assert.equal((await grants('other')).length,0);
     await page.locator('#desk-nav [data-section=devices]').click();
+    await button(panel,'检查更新').click();
     await button(card,'升级').click();
     await dialog.getByText(/升级会暂停/).waitFor();
     await shot('upgrade');

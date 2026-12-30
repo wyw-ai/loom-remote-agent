@@ -4,6 +4,8 @@
 
 [Agent 操作应用商店](goals/oi-http-workspaces.md) · [接口与验收](reference/oi-http-workspaces.md)
 
+[设备更新与 Agent 代管目标](goals/oi-http-workspaces.md#device-updates) · [更新策略、预览与回滚](reference/oi-http-workspaces.md#device-updates)
+
 [应用部署与共享依赖](reference/application-deployment.md)
 
 RA 的主干构建、DevOps 签收与滚动更新见[更新目标](goals/project.md#server-update)和[构建、版本追溯及交付](reference/server-build.md)。Agent 操作文件、服务和 Registry 时，参见[不同交付目标的验收](reference/server-build.md#delivery)。

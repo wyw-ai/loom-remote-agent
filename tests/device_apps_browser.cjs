@@ -33,7 +33,12 @@ const catalog = [
 const bundles = [], apps = [{name:'registry',version:'2026.1215.1',manageable:false}];
 let instances = [], listed = devices, corruptPreview = false, admin = true, onRead;
 const requests = [], errors = [];
-let plan;
+let plan, busy = false, approval;
+const nextRelease = {version:'2026.1223.1002',sha256:'c'.repeat(64)};
+const updateCall = {id:'device-approval',agent_id:'desk',status:'awaiting_approval',tool_id:'device_apps',
+  arguments:{operation:'rollback',plan_id:'p-123',restart:true},
+  update_review:{operation:'rollback',host:'windows',app:'bundle:workspace',publisher:'polaris-b',needs_admin:true,
+    requires_stop:['workspace-manager'],from:nextRelease,to:{version:'2026.1223.1001',sha256:'b'.repeat(64)}}};
 async function serve(route) {
   const request = route.request(), url = new URL(request.url());
   if (url.origin !== 'http://127.0.0.1:7360') return route.abort();
@@ -49,6 +54,8 @@ async function serve(route) {
   if (dest === 'identity') return send({owner:'qa',admin});
   if (dest === 'openapi.json') return send({paths:{}});
   if (dest === 'agents') return send([agent,agents[1]]);
+  if (dest === 'tool-calls/device-approval') return send({...updateCall,status:approval ? 'accepted' : 'awaiting_approval'});
+  if (dest === 'tool-calls/device-approval/approval') {approval = body; return send({});}
   if (dest === 'agents/desk') {
     if (request.method() === 'PATCH') {
       if (body.expected_revision !== agent.revision)
@@ -66,7 +73,12 @@ async function serve(route) {
   if (action === 'get_host') return send(device);
   if (action === 'search_packages') return send(body.cursor ?
     {items:catalog.slice(10)} : {items:catalog.slice(0,10),next_cursor:'page2'});
-  if (action === 'list_apps') return send({apps,bundles});
+  if (action === 'list_apps') {
+    if (body.check_updates) {
+      Object.assign(bundles[0].update,{status:'available',checked_at:'2026-12-25T11:30:00Z',latest:nextRelease});
+    }
+    return send({apps,bundles});
+  }
   if (action === 'list_instances') return send({instances:instances.map(i=>({
     ...i,agent_available:i.published && i.ready && dest.startsWith('agents/desk/'),
   }))});
@@ -78,7 +90,8 @@ async function serve(route) {
     return send({...plan,sha256:corruptPreview ? 'c'.repeat(64) : body.sha256});
   }
   if (action === 'install_app') {
-    const pkg = {name:plan.name,version:plan.version,manageable:true,registry:{publisher:plan.publisher}};
+    const pkg = {name:plan.name,version:plan.version,sha256:plan.sha256,manageable:true,
+      registry:{publisher:plan.publisher,kind:plan.kind,package:plan.name}};
     if (plan.kind === 'bundle') {
       const packages = ['workspace','filesystem'];
       bundles.push({...pkg,name:'bundle:' + plan.name,packages});
@@ -91,9 +104,24 @@ async function serve(route) {
     return send({installed:true,refresh:body.grant ? 'ready' : 'synced'});
   }
   if (action === 'upgrade_app') {
-    const pkg = apps.find(row=>row.name === body.name);
-    if (!body.dry_run) pkg.version = body.version;
-    return send({...body,packages:[{...pkg,version:body.version}],requires_stop:[pkg.name]});
+    const pkg = [...apps,...bundles].find(row=>row.name === body.name);
+    if (body.policy) {
+      pkg.update.policy = body.policy;
+      return send({name:pkg.name,update:pkg.update});
+    }
+    const requires_stop = [pkg.packages ? 'workspace-manager' : pkg.name];
+    if (!body.dry_run) {
+      if (pkg.update) {
+        const rollback = body.sha256 === pkg.update.previous?.sha256;
+        pkg.update = {...pkg.update,status:rollback ? 'unchecked' : 'current',
+          reason:rollback ? 'rollback_held' : undefined,latest:rollback ? null : pkg.update.latest,
+          previous:{version:pkg.version,sha256:pkg.sha256}};
+      }
+      Object.assign(pkg,{version:body.version,sha256:body.sha256});
+    }
+    return send({...body,packages:[{...pkg,version:body.version}],requires_stop,
+      recovery:pkg.update?.reason==='rollback_held' && !body.dry_run ? {status:'pending',pending:['worker-1']} : undefined,
+      busy:busy ? requires_stop : [],restarted:!body.dry_run ? requires_stop : []});
   }
   if (action === 'uninstall_app') {
     const list = body.name.startsWith('bundle:') ? bundles : apps;
@@ -288,8 +316,83 @@ async function test(page) {
   assert.deepEqual(requests.filter(r=>r.action==='install_app').at(-1).body,{plan_id:plan.plan_id});
   assert.equal(plan.inputs.root,'E:/Work');
   assert.equal(plan.inputs.read_only,true);
+  const wsRelease = {version:plan.version,sha256:plan.sha256};
+  Object.assign(bundles[0],wsRelease,{update:{policy:'manual',status:'unchecked'}});
+  catalog.push(app('workspace',nextRelease.version,{kind:'bundle',sha256:'d'.repeat(64)}));
   await navigate('devices');
   const ws = card('bundle:workspace');
+  await ws.getByText('尚未检查').waitFor();
+  assert.equal(await ws.getByRole('button',{name:'升级'}).count(),0);
+  assert.equal(requests.filter(r=>r.action==='list_apps' && r.body.check_updates).length,0);
+  await click(page.locator('.da-check'),'检查更新');
+  await ws.getByText('→ ' + nextRelease.version).waitFor();
+  assert.deepEqual(requests.filter(r=>r.action==='list_apps').at(-1).body,{check_updates:true});
+  assert.equal(await card('filesystem').getByRole('button',{name:'升级'}).count(),0);
+  const delegate = page.locator('.da-delegate');
+  await delegate.locator('summary').click();
+  await delegate.getByRole('checkbox',{name:'委托 Agent 升级和回滚'}).check();
+  await click(delegate,'保存授权');
+  await delegate.getByText(/请选择至少一项/).waitFor();
+  assert.equal(await delegate.getByRole('checkbox',{name:'filesystem'}).count(),0);
+  await delegate.getByRole('checkbox',{name:'workspace · Bundle'}).check();
+  await page.setViewportSize({width:375,height:810});
+  await assertFitsHorizontally(page,'#desk-panel','.da-panel','.da-delegate','.da-update-info','.da-check');
+  await screenshot('agent-update-mobile');
+  await page.setViewportSize({width:1350,height:890});
+  const revision = agent.revision;
+  await click(delegate,'保存授权');
+  await delegate.getByText('已保存更新委托。').waitFor();
+  assert.deepEqual(patches.at(-1),{expected_revision:revision,grants:{...originalGrants,
+    device_updates:{windows:{publisher:'polaris-b',packages:['bundle:workspace']}}}});
+  await delegate.locator('summary').click();
+  await screenshot('device-updates');
+  await click(ws,'更新方式 · 手动检查');
+  await dialog.locator('select[name=policy]').selectOption('idle');
+  await submit('保存更新方式');
+  await ws.getByText('更新方式 · 空闲时自动升级').waitFor();
+  assert.deepEqual(requests.filter(r=>r.action==='upgrade_app').at(-1).body,{name:'bundle:workspace',policy:'idle'});
+  busy = true;
+  await click(ws,'升级');
+  await dialog.getByText(/仍有任务正在使用/).waitFor();
+  assert.ok(await dialog.getByRole('button',{name:'确认升级'}).isDisabled());
+  busy = false;
+  await click(dialog,'重新预览');
+  await dialog.getByText(/升级会暂停并重启 workspace-manager/).waitFor();
+  // Simulate an idle update landing during confirmation. No stale write.
+  const callsBefore = requests.filter(r=>r.action==='upgrade_app').length;
+  Object.assign(bundles[0],{version:'2026.1223.1003',sha256:'d'.repeat(64)});
+  await click(dialog,'确认升级');
+  await dialog.getByText(/安装版本或更新目标已变化/).waitFor();
+  assert.ok(await dialog.getByRole('button',{name:'确认升级'}).isDisabled());
+  assert.equal(requests.filter(r=>r.action==='upgrade_app').length,callsBefore);
+  await click(dialog,'取消');
+  Object.assign(bundles[0],wsRelease);
+  await click(ws,'升级');
+  await submit('确认升级');
+  await page.getByText(/已重启 workspace-manager/).waitFor();
+  await click(ws,'回滚到 ' + wsRelease.version);
+  await dialog.getByText(/回滚会暂停并重启 workspace-manager/).waitFor();
+  await screenshot('device-rollback');
+  await submit('确认回滚');
+  await page.getByText(/部分实例或发布尚未恢复.*worker-1/).waitFor();
+  await ws.getByText('已回滚，暂停此版本的自动升级').waitFor();
+  assert.equal(await ws.getByRole('button',{name:/回滚到/}).count(),0);
+  assert.equal(bundles[0].version,wsRelease.version);
+  assert.deepEqual(requests.filter(r=>r.action==='upgrade_app' && r.body.name==='bundle:workspace' && !r.body.policy).map(r=>r.body),[
+    {name:'bundle:workspace',...nextRelease,dry_run:true},{name:'bundle:workspace',...nextRelease,dry_run:true},
+    {name:'bundle:workspace',...nextRelease,dry_run:true},{name:'bundle:workspace',...nextRelease,restart:true},
+    {name:'bundle:workspace',...wsRelease,dry_run:true},{name:'bundle:workspace',...wsRelease,restart:true},
+  ]);
+  device.online = false;
+  await navigate('devices');
+  await page.getByText('设备离线',{exact:true}).waitFor();
+  await delegate.locator('summary').click();
+  await delegate.getByRole('checkbox',{name:'委托 Agent 升级和回滚'}).uncheck();
+  await click(delegate,'撤销授权');
+  await delegate.getByText('已撤销此设备的更新委托。').waitFor();
+  assert.deepEqual(agent.grants,{...originalGrants,device_updates:{}});
+  device.online = true;
+  await navigate('devices');
   for (const action of ['停止','移除']) {
     await click(ws,'卸载');
     assert.ok(await dialog.getByRole('button',{name:'确认卸载'}).isDisabled());
@@ -324,6 +427,13 @@ async function test(page) {
     r.dest === 'agents/other/device-apps/windows/' + r.action)));
   assert.deepEqual(requests.filter(r=>r.dest.startsWith('agents/other/') && !['get_host','list_apps','list_instances','search_packages'].includes(r.action))
     .map(r=>r.action),['stop_instance','start_instance']);
+  await page.goto(base + '#view=toolcall&id=device-approval');
+  await click(page,'批准回滚');
+  await dialog.getByText('workspace-manager',{exact:true}).waitFor();
+  await dialog.getByText(nextRelease.sha256,{exact:true}).waitFor();
+  await dialog.getByText(wsRelease.sha256,{exact:true}).waitFor();
+  await submit('确认批准');
+  assert.deepEqual(approval,{allow:true,arguments:updateCall.arguments});
   const before = requests.length;
   admin = false;
   await page.reload();
@@ -340,6 +450,6 @@ async function test(page) {
     page.on('pageerror',e=>errors.push(e.message));
     page.setDefaultTimeout(5000);
     await test(page);
-    console.log('PASS device switch, scoped Agent install grants and revocation, Registry filtering, pinned approvals, upgrade, instances and uninstall');
+    console.log('PASS device switch, scoped install/update grants and revocation, Registry filtering, policy, busy preview, upgrade, rollback, approvals, instances and uninstall');
   } finally { await browser.close(); }
 })().catch(e=>{console.error(e,errors);process.exitCode=1;});

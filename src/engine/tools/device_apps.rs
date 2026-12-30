@@ -5,6 +5,8 @@ use crate::api::oi_connect::{agent_device_action, agent_devices};
 use anyhow::ensure;
 use std::collections::BTreeSet;
 
+mod updates;
+
 fn stable(version: &str) -> Option<[u64; 3]> {
     let parts = version
         .split('.')
@@ -20,6 +22,10 @@ fn stable(version: &str) -> Option<[u64; 3]> {
 }
 
 fn eligible(row: &Value, publisher: &str) -> bool {
+    trusted(row, publisher, false)
+}
+
+fn trusted(row: &Value, publisher: &str, updating: bool) -> bool {
     let valid = |field: &str| {
         row[field].as_str().is_some_and(|s| {
             !s.is_empty()
@@ -30,7 +36,7 @@ fn eligible(row: &Value, publisher: &str) -> bool {
                 && !s.eq_ignore_ascii_case("oic")
         })
     };
-    (row["kind"] == "app" || row["kind"] == "bundle" && valid("entry_app"))
+    (row["kind"] == "app" || row["kind"] == "bundle" && (updating || valid("entry_app")))
         && valid("name")
         && row["publisher_allowed"] == true
         && row["publisher"] == publisher
@@ -95,6 +101,7 @@ async fn packages(
     host: &str,
     publisher: &str,
     keyword: &str,
+    updating: bool,
 ) -> Result<Vec<Value>> {
     let mut cursor = String::new();
     let mut matches = Vec::new();
@@ -108,11 +115,13 @@ async fn packages(
             &json!({"keyword":keyword,"limit":100,"cursor":cursor}),
         )
         .await?;
-        matches.extend(
-            objects(&data["items"])
-                .into_iter()
-                .filter(|p| eligible(p, publisher)),
-        );
+        matches.extend(objects(&data["items"]).into_iter().filter(|p| {
+            if updating {
+                trusted(p, publisher, true)
+            } else {
+                eligible(p, publisher)
+            }
+        }));
         let Some(next) = data["next_cursor"].as_str().filter(|s| !s.is_empty()) else {
             return Ok(matches);
         };
@@ -305,6 +314,7 @@ async fn prepare(app: &App, work: &Work, args: &Value, conn: &str, agent: &Value
             .strip_prefix("bundle:")
             .unwrap_or(query)
             .to_ascii_lowercase(),
+        false,
     )
     .await?;
     if search {
@@ -453,6 +463,12 @@ pub(super) async fn execute(app: &App, work: &Work, call: &Value) -> Result<Valu
         .catalog
         .device_install_scope(run)
         .map_err(anyhow::Error::msg)?;
+    if matches!(
+        call["arguments"]["action"].as_str(),
+        Some("check_updates" | "preview_update" | "upgrade" | "rollback")
+    ) {
+        return updates::execute(app, work, call, &conn, &agent).await;
+    }
     let session = app.db.get(owner, "session", sid)?;
     let review = if call["install_review"].is_object() {
         call["install_review"].clone()

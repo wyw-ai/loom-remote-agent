@@ -1,5 +1,5 @@
-/* OI's device catalog is queried only when an administrator opens one of these pages.
- * Device delegation is a ceiling. Only an explicit operator edit can grant Agent installs. */
+/* Read device state only while the operator is on this page. Device delegation is
+ * a ceiling. Agent install and update permissions require separate explicit edits. */
 'use strict';
 window.createLoomDeviceApps = function createLoomDeviceApps({
   client, node, button, open, link, edit, field, controls, facts, editor, getActor,
@@ -82,9 +82,30 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
   }
   const id = encodeURIComponent;
   const packageName = row => row.kind === 'bundle' ? 'bundle:' + row.name : row.name;
+  const membersOf = installed => new Set([...installed.values()].flatMap(b => b.packages || []));
+  const isMember = (pkg,members) => !pkg.name.startsWith('bundle:') &&
+    (pkg.registry?.kind === 'bundle' || members.has(pkg.name));
+  const policies = new Map([['manual','手动检查'],['notify','有更新时提醒'],['idle','空闲时自动升级']]);
+  const statuses = new Map([['unchecked','尚未检查'],['current','已是最新'],['available','有可用更新'],
+    ['blocked','暂时无法升级'],['failed','更新失败'],['unavailable','无法检查更新']]);
+  const reasons = new Map([
+    ['registry_check_failed','未能读取发布版本，请检查网络和软件源后重试。'],
+    ['original_registry_unavailable','原来的软件源不可用，请先恢复连接。'],
+    ['explicit_version_required','无法自动比较版本，请在设备上核对版本号。'],
+    ['same_version_digest_changed','同版本的包内容发生变化，已停止升级。请向发布者核实。'],
+    ['installed_version_newer','这台设备的版本高于软件源中的最新版本。'],
+    ['operator_unavailable','原来的设备管理连接不可用，请核对本机授权。'],
+    ['owner_changed','管理归属已变更，请重新核对授权。'],
+    ['automatic_upgrade_failed','自动升级失败，已暂停重试。请检查实例后手动预览。'],
+    ['recovery_pending','版本已切换，部分实例或发布尚未恢复，请检查运行状态。'],
+    ['rollback_held','已回滚，暂停此版本的自动升级。'],
+    ['busy','有任务正在使用此应用，空闲后再升级。'],
+  ]);
   const display = pkg => pkg.startsWith('bundle:') ? pkg.slice(7) + ' · Bundle' : pkg;
   const labelOf = device => device.name || device.host || device.channel;
   const numeric = value => /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value);
+  const pinned = release => release && typeof release.version === 'string' && !!release.version &&
+    release.version !== 'latest' && /^[a-f0-9]{64}$/i.test(release.sha256);
   const versions = new Intl.Collator('en', { numeric:true });
   const compare = (a,b) => Number(numeric(b.version)) - Number(numeric(a.version)) ||
     versions.compare(b.version, a.version);
@@ -95,6 +116,8 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
   }
   function readable(error) {
     const msg = error.message || String(error);
+    if (/\bbusy\b|active calls|in-flight/i.test(msg))
+      return '设备上还有任务运行，请等任务完成后重新预览。';
     if (/requires local approval|delegated scope changed/i.test(msg))
       return '需要在设备本机确认权限变更。' + msg;
     if (/not managed by|another owner/i.test(msg))
@@ -160,19 +183,33 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
     return more;
   }
 
-  function agentInstallPanel(agentId, device, catalog, signal, currentView) {
+  function agentGrantPanel(agentId, device, catalog, signal, currentView, installed) {
     const path = 'agents/' + id(agentId);
-    const panel = node('details','da-grant da-install');
-    const summary = node('summary','','允许 Agent 安装应用');
+    const updates = !!installed;
+    const scope = updates ? 'device_updates' : 'device_apps';
+    const title = updates ? '委托 Agent 升级和回滚' : '允许 Agent 安装应用';
+    const panel = node('details','da-grant ' + (updates ? 'da-delegate' : 'da-install'));
+    const summary = node('summary','',title);
     const status = node('div','da-note');
     status.setAttribute('role','status');
     const form = node('fieldset','da-access');
     form.hidden = true;
     panel.append(summary,form,status);
-    // OIC marks approved publishers in this device's catalog. Never infer a
-    // publisher from the device label, current connection or installed apps.
-    const publishers = new Set(catalog.map(group => group[0])
-      .filter(row => (row.kind === 'app' || (row.kind === 'bundle' && row.entry_app)) && row.publisher_allowed === true).map(row => row.publisher));
+    // Updates are scoped to the installed origin. A catalogue entry with the
+    // same name, or a Bundle member, cannot independently receive this grant.
+    const members = updates && membersOf(installed);
+    const eligible = updates ? [...installed.values()].filter(pkg => pkg.manageable && pinned(pkg) &&
+      pkg.registry?.publisher && pkg.registry.package === pkg.name.replace(/^bundle:/,'') &&
+      pkg.registry.kind === (pkg.name.startsWith('bundle:') ? 'bundle' : 'app') &&
+      !isMember(pkg,members) && !/^(?:bundle:)?oic$/i.test(pkg.name)) : [];
+    const publishers = new Set(updates ? eligible.map(pkg => pkg.registry.publisher) :
+      catalog.map(group => group[0]).filter(row => (row.kind === 'app' || (row.kind === 'bundle' && row.entry_app)) &&
+        row.publisher_allowed === true).map(row => row.publisher));
+    function showSummary(grant) {
+      summary.textContent = title + ' · ' + (grant ? (updates ? grant.packages.length + ' 项' : '已开启') : '未开启');
+    }
+    const listed = client.listAgents().find(agent => agent.id === agentId)?.grants?.[scope];
+    if (listed && Object.hasOwn(listed,device.channel)) showSummary(listed[device.channel]);
     function report(message, error = false) {
       status.textContent = message;
       status.classList.toggle('error',error);
@@ -180,15 +217,15 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
     function render(agent) {
       if (agent.id !== agentId || !agent.revision) throw Error('请刷新后核对 Agent 和当前修订。');
       const grants = agent.grants || {};
-      const devices = {__proto__:null,...grants.device_apps};
+      const devices = {__proto__:null,...grants[scope]};
       const grant = devices[device.channel];
-      summary.textContent = '允许 Agent 安装应用 · ' + (grant ? '已开启' : '未开启');
+      showSummary(grant);
       const toggle = node('label','da-run');
       const enabled = node('input');
       enabled.type = 'checkbox';
       enabled.checked = !!grant;
       enabled.disabled = !grant && !publishers.size;
-      toggle.append(enabled,node('strong','','允许 Agent 安装应用'));
+      toggle.append(enabled,node('strong','',title));
       const publisher = select('发布者');
       for (const name of publishers) publisher.add(new Option(name,name,false,name === grant?.publisher));
       if (grant && !publishers.has(grant.publisher)) {
@@ -196,38 +233,71 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
         previous.disabled = true;
         publisher.add(previous);
       }
-      const packages = node('input');
-      packages.spellcheck = false;
-      packages.disabled = publisher.disabled = !publishers.size;
-      packages.value = grant ? grant.packages.join(', ') : '';
-      packages.placeholder = '留空时每次安装都要管理员批准';
-      publisher.onchange = () => { packages.value = ''; };
+      publisher.disabled = !publishers.size;
       const fields = node('div','da-install-fields');
-      fields.append(labeled('发布者',publisher),labeled('免确认应用包名',packages));
+      fields.append(labeled('发布者',publisher));
+      let selectedNames;
+      if (updates) {
+        const choices = node('div','da-grant-choices');
+        const renderPackages = () => {
+          const saved = grant?.publisher === publisher.value ? grant.packages : [];
+          const rows = eligible.filter(pkg => pkg.registry.publisher === publisher.value);
+          choices.replaceChildren(node('span','','允许代管的已装应用'));
+          for (const pkg of rows) {
+            const checkbox = node('input');
+            checkbox.type = 'checkbox';
+            checkbox.value = pkg.name;
+            checkbox.checked = saved.includes(pkg.name);
+            const label = node('label','da-run');
+            label.append(checkbox,node('span','',display(pkg.name)));
+            choices.append(label);
+          }
+          const missing = saved.filter(name => !rows.some(pkg => pkg.name === name));
+          if (missing.length) choices.append(node('span','da-caption','当前不可用，重新保存时将移除 · ' + missing.map(display).join('、')));
+        };
+        publisher.onchange = renderPackages;
+        renderPackages();
+        fields.append(choices);
+        selectedNames = () => [...choices.querySelectorAll('input:checked')].map(input => input.value);
+      } else {
+        const packages = node('input');
+        packages.spellcheck = false;
+        packages.disabled = !publishers.size;
+        packages.value = grant ? grant.packages.join(', ') : '';
+        packages.placeholder = '留空时每次安装都要管理员批准';
+        publisher.onchange = () => { packages.value = ''; };
+        fields.append(labeled('免确认应用包名',packages));
+        selectedNames = () => packages.value.trim() ? packages.value.split(',').map(s => s.trim()) : [];
+      }
       const body = node('div');
       body.append(toggle,node('p','', '仅允许「' + (agent.name || agent.id) + '」在「' + labelOf(device) +
-        '」查找和安装所选发布者的应用。不能升级或卸载，也不会扩大本机授权。'));
-      if (!publishers.size) body.append(node('p','','请检查设备连接和本机授权。当前仅可撤销已有授权。'));
-      const help = node('p','','用英文逗号分隔。应用填包名，单入口 Bundle 填 bundle:包名。清单外的安装需管理员批准，留空则每次都要批准。');
+        (updates ? '」检查、升级和回滚选中的应用。此授权不包含安装、卸载或扩大本机权限。' :
+          '」查找和安装所选发布者的应用。不能升级或卸载，也不会扩大本机授权。')));
+      if (!publishers.size) body.append(node('p','',grant ? '设备或应用暂不可用。当前仅可撤销已有授权。' :
+        updates ? '没有可委托的已装应用，请核对设备上的应用管理范围和发布者。' : '请检查设备连接和本机授权。'));
+      const help = node('p','',updates ? '除非站点另有审批要求，否则 Agent 可以直接操作，相关实例可能重启。Bundle 整体更新，无需单独勾选成员。' :
+        '用英文逗号分隔。应用填包名，单入口 Bundle 填 bundle:包名。清单外的安装需管理员批准，留空则每次都要批准。');
       const save = button('保存授权',async () => {
         if (!currentView()) return;
         const next = {__proto__:null,...devices};
         if (enabled.checked) {
           if (!publishers.has(publisher.value)) return report('请选择已获本机授权的发布者。',true);
-          const names = packages.value.trim() ? packages.value.split(',').map(s => s.trim()) : [];
+          const names = selectedNames();
+          if (updates && !names.length) return report('请选择至少一项要委托的应用或 Bundle。',true);
           if (names.some(name => !/^(?:bundle:)?[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(name)))
             return report('请填应用包名或 bundle:包名，用英文逗号分隔，不支持通配符。',true);
-          if (names.some(name => /^(?:bundle:)?oic$/i.test(name))) return report('不能授权安装设备管理程序。',true);
+          if (names.some(name => /^(?:bundle:)?oic$/i.test(name))) return report('不能委托管理 OIC 本身。',true);
           next[device.channel] = {publisher:publisher.value,packages:[...new Set(names)]};
         } else delete next[device.channel];
         form.disabled = true;
         report('正在保存…');
         try {
           const saved = await client.request(path,{method:'PATCH',signal,
-            body:{expected_revision:agent.revision,grants:{...grants,device_apps:next}}});
+            body:{expected_revision:agent.revision,grants:{...grants,[scope]:next}}});
           if (!currentView()) return;
           render(saved);
-          report(enabled.checked ? '已保存安装授权。' : '已撤销此设备的安装授权。');
+          const permission = updates ? '更新委托' : '安装授权';
+          report((enabled.checked ? '已保存' : '已撤销此设备的') + permission + '。');
           await client.reloadAgents(saved);
         } catch (e) {
           if (currentView()) report('请重新读取授权后核对。' + readable(e),true);
@@ -334,7 +404,7 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
           }
         }
       }
-      async function loadDevice(result = '') {
+      async function loadDevice(result = '', checkUpdates = false) {
         const current = reset();
         const device = rows.find(row => row.channel === host.value);
         if (!device) return;
@@ -352,14 +422,17 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
         const note = node('span','','设备归当前账号管理。可为每个 Agent 单独授权。');
         meta.append(online,node('span','',device.host || device.channel),note);
         area.append(meta);
-        const showGrant = (catalog = []) => {
+        const showGrant = (catalog = [], installed = new Map()) => {
           if (discover || !actor.admin) return;
           // A disconnected Host no longer reports delegation. Keep revocation available.
           const listed = client.listAgents().find(a => a.id === agent.value);
-          const delegated = device.online && device.managed && device.host === device.channel &&
-            ['search_packages','plan_install','install_app'].every(action => actions.has(action));
-          if (delegated || Object.hasOwn(listed?.grants?.device_apps || {},device.channel))
-            area.append(agentInstallPanel(agent.value,device,delegated ? catalog : [],current,currentView));
+          const delegated = device.online && device.managed && device.host === device.channel;
+          const install = delegated && ['search_packages','plan_install','install_app'].every(a => actions.has(a));
+          const updates = delegated && ['list_apps','upgrade_app','search_packages'].every(a => actions.has(a));
+          if (install || Object.hasOwn(listed?.grants?.device_apps || {},device.channel))
+            area.append(agentGrantPanel(agent.value,device,install ? catalog : [],current,currentView));
+          if (updates || Object.hasOwn(listed?.grants?.device_updates || {},device.channel))
+            area.append(agentGrantPanel(agent.value,device,[],current,currentView,updates ? installed : new Map()));
         };
         if (!device.online || !device.managed) {
           notify('');
@@ -369,30 +442,30 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
           return;
         }
         if (!discover) area.append(accessPanel(device,loadHosts));
-        notify(result || '正在读取设备应用和可用版本…', false, !result);
+        notify(result || (checkUpdates ? '正在检查这台设备上的更新…' : '正在读取设备应用和可用版本…'), false, !result);
         try {
           const info = device.platform && device.arch ? device : await call('get_host');
           if (!currentView()) return;
           if (!info.platform || !info.arch) throw Error('缺少目标设备的平台信息。');
           note.before(node('span','',info.platform + ' / ' + info.arch));
           const [catalog, packages, instances] = await Promise.allSettled([
-            releases(call,info),
-            call('list_apps'),
+            actions.has('search_packages') ? releases(call,info) : [],
+            call('list_apps',checkUpdates ? {check_updates:true} : {}),
             actions.has('list_instances') ? call('list_instances') : {instances:[]},
           ]);
           if (!currentView()) return;
-          showGrant(catalog.value);
+          const installed = new Map([...(packages.value?.apps || []),...(packages.value?.bundles || [])].map(p => [p.name,p]));
+          showGrant(catalog.value,installed);
           if (discover && catalog.status === 'rejected') throw catalog.reason;
           if (!discover && packages.status === 'rejected') throw packages.reason;
           const errors = [catalog,packages,instances].filter(e => e.status === 'rejected');
           notify([result,...errors.map(e => readable(e.reason))].filter(Boolean).join(' '), !!errors.length);
-          const installed = new Map([...(packages.value?.apps || []),...(packages.value?.bundles || [])].map(p => [p.name,p]));
           const context = {discover,title,device,actions,info,call,currentView,loadDevice,installed,agentName:agent.selectedOptions[0].text,
             catalog:catalog.value || [],instances:instances.value?.instances || [],hasInventory:packages.status === 'fulfilled'};
           area.append(directory(context));
         } catch (e) {
           if (!currentView()) return;
-          if (!area.querySelector('.da-install')) showGrant();
+          if (!area.querySelector('.da-install,.da-delegate')) showGrant();
           notify([result,'读取应用失败。' + readable(e)].filter(Boolean).join(' '),true);
           area.append(button('重新检查', loadHosts));
         }
@@ -417,6 +490,7 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
 
   function directory(context) {
     const {discover,catalog,installed,instances} = context;
+    const members = membersOf(installed);
     // A bundle and an app may share a name. Resolve updates from the original
     // publisher only, and only compare numeric versions as OIC does.
     const match = (pkg, group) => (!pkg.registry?.publisher || pkg.registry.publisher === group[0].publisher) &&
@@ -432,13 +506,17 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
       const pkg = installed.get(key);
       // A retained child belongs to the original Bundle release. Its
       // standalone catalog entry is not a valid source for an upgrade.
-      const childPackage = row.kind === 'app' && pkg?.registry?.kind === 'bundle';
-      const newer = !!(pkg && !childPackage && match(pkg,group) &&
-        catalog.filter(g => match(pkg,g)).length === 1 && numeric(pkg.version) &&
-        numeric(row.version) && versions.compare(row.version,pkg.version) > 0);
+      const childPackage = pkg && isMember(pkg,members);
+      // Device checks are authoritative, including when a manual check has not
+      // yet run or when the device has suppressed a failed automatic update.
+      const state = !childPackage && pkg?.update;
+      const candidate = state ? ['available','failed'].includes(state.status) && state.latest :
+        pkg && catalog.filter(g => match(pkg,g)).length === 1 && row;
+      const newer = !!(pkg && !childPackage && match(pkg,group) && pinned(candidate) && numeric(candidate.version) &&
+        numeric(pkg.version) && versions.compare(candidate.version,pkg.version) > 0);
       const update = newer && pkg.manageable && context.actions.has('upgrade_app');
       const children = instances.filter(i => row.kind === 'bundle' ? i.bundle === row.name : i.package === key);
-      return {group,row,key,pkg,newer,update,children};
+      return {group,row,key,pkg,newer,update,children,candidate,state,childPackage};
     });
     entries.sort((a,b) => Number(b.update) - Number(a.update) ||
       Number(b.row.kind === 'bundle') - Number(a.row.kind === 'bundle') || a.key.localeCompare(b.key));
@@ -485,13 +563,23 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
     search.oninput = filter;
     bar.append(tabs,searchBox);
     filter();
+    if (!discover && entries.some(entry => entry.state)) {
+      const strip = node('div','da-check');
+      const count = entries.filter(entry => entry.update).length;
+      const issue = entries.filter(entry => ['failed','unavailable','blocked'].includes(entry.state?.status)).length;
+      const current = entries.filter(entry => entry.state?.status === 'current').length;
+      const message = [count && count + ' 项可升级',issue && issue + ' 项需要留意',current && current + ' 项已是最新'];
+      strip.append(node('span','',message.filter(Boolean).join(' · ') || '检查这台设备上的应用和 Bundle'),
+        button('检查更新',() => context.loadDevice('',true)));
+      section.append(strip);
+    }
     section.append(bar,summary,list);
     return section;
   }
 
   function card(context, item) {
     const {discover,actions,hasInventory} = context;
-    const {group,row,key,pkg,newer,update,children} = item;
+    const {group,row,key,pkg,newer,update,children,candidate,state} = item;
     const bundle = row.kind === 'bundle';
     const tile = node('article','da-card');
     tile.dataset.package = key;
@@ -514,7 +602,7 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
       buttons.append(link('查看','devices'));
     } else if (pkg) {
       body.append(node('span','',pkg.version || '未标注版本'));
-      if (newer) body.append(node('span','da-update','→ ' + row.version));
+      if (newer) body.append(node('span','da-update','→ ' + candidate.version));
       if (discover) {
         if (!update)
           buttons.append(button('已安装', () => open('devices'), 'desk-link'));
@@ -523,7 +611,7 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
         if (disabled) buttons.append(node('span','da-caption','仅查看'));
         else if (actions.has('uninstall_app')) buttons.append(action('卸载', () => uninstall(context,pkg,children), 'da-danger'));
       }
-      if (update) buttons.append(action('升级',() => review(context,row,pkg),'primary'));
+      if (update) buttons.append(action('升级',() => review(context,{...row,version:candidate.version,sha256:candidate.sha256},pkg),'primary'));
     } else {
       const labels = version => [version.version,size(version.size_bytes)].filter(Boolean).join(' · ');
       let chosen = row;
@@ -546,6 +634,8 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
     rowDetails.append(body,buttons);
     tile.append(rowDetails);
     if (!discover) {
+      if (state) tile.append(updateInfo(context,item));
+      else if (item.childPackage) tile.append(node('div','da-member','来自 Bundle，不能单独更新'));
       if (bundle && pkg.packages?.length) {
         tile.append(node('div','da-member','包含 ' + pkg.packages.join('、')));
       }
@@ -560,6 +650,50 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
       }
     }
     return tile;
+  }
+
+  function updateInfo(context,{pkg,row,state}) {
+    const line = node('div','da-update-info');
+    const status = node('span','da-caption',statuses.get(state.status) || '更新状态未知');
+    if (['failed','unavailable','blocked'].includes(state.status)) status.classList.add('da-warning');
+    if (state.checked_at && Number.isFinite(Date.parse(state.checked_at))) {
+      const when = new Date(state.checked_at);
+      const timestamp = node('time','',when.toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}) + ' 检查');
+      timestamp.dateTime = state.checked_at;
+      timestamp.title = when.toLocaleString('zh-CN');
+      status.append(' · ',timestamp);
+    }
+    line.append(status);
+    const policy = policies.get(state.policy);
+    if (pkg.manageable && context.actions.has('upgrade_app')) {
+      const actions = controls();
+      if (policy) actions.append(button('更新方式 · ' + policy,() => editPolicy(context,pkg),'desk-link'));
+      const prev = state.previous;
+      if (pinned(prev) && prev.sha256 !== pkg.sha256 && prev.version !== pkg.version &&
+          !(numeric(prev.version) && numeric(pkg.version) && versions.compare(prev.version,pkg.version) > 0)) {
+        actions.append(button('回滚到 ' + prev.version,() =>
+          review(context,{...row,version:prev.version,sha256:prev.sha256},pkg,null,true),'desk-link'));
+      }
+      line.append(actions);
+    } else if (policy) line.append(node('span','da-caption',policy));
+    if (state.reason) line.append(node('span','da-reason',reasons.get(state.reason) || state.reason));
+    return line;
+  }
+
+  function editPolicy(context,pkg) {
+    const valid = () => context.currentView() && policies.has(pkg.update.policy);
+    edit('更新方式 · ' + display(pkg.name),[
+      reviewField('变更范围',facts([...targetFacts(context),['当前版本',pkg.version],['发布者',pkg.registry?.publisher]])),
+      field('policy','在这台设备上',pkg.update.policy,'select',{options:[...policies],
+        hint:'手动检查只在主动检查时查找新版本。提醒模式会定期检查，等你确认后升级。空闲模式会在设备空闲时自动升级，相关实例可能重启。'}),
+    ],async ({policy}) => {
+      if (!valid() || !policies.has(policy)) throw Error('请重新核对设备和更新方式。');
+      if (policy === pkg.update.policy) return;
+      const response = await context.call('upgrade_app',{name:pkg.name,policy});
+      if (!context.currentView()) return;
+      if (response.name !== pkg.name || response.update?.policy !== policy) throw Error('设备未确认更新方式，请刷新后核对。');
+      await context.loadDevice(display(pkg.name) + ' 已设为「' + policies.get(policy) + '」。');
+    },'保存更新方式',valid);
   }
 
   function instance(context,i) {
@@ -618,6 +752,18 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
     try {
       const result = await context.call(action,body);
       if (!context.currentView()) return;
+      if (action === 'upgrade_app') {
+        if (result.busy?.length) throw Error('仍在使用中，请稍后重试。' + result.busy.join('、'));
+        if (result.version !== body.version || result.sha256 !== body.sha256)
+          throw Error('设备尚未确认目标版本及摘要，请重新检查已安装版本。');
+        if (result.recovery?.status === 'pending') {
+          const pending = result.recovery.pending?.join('、');
+          await context.loadDevice('已切换到 ' + result.version + '，部分实例或发布尚未恢复' +
+            (pending ? '（' + pending + '）' : '') + '。请刷新核对，避免重复操作。');
+          return;
+        }
+        if (result.restarted?.length) message += '。已重启 ' + result.restarted.join('、');
+      }
       if (result.retained_packages?.length) message += '。保留 ' + result.retained_packages.join('、');
       if (result.refresh === 'ready') message += '。「' + context.agentName + '」已获授权，已有会话保留原选择。';
       else if (result.refresh === 'available') message += '。已发布到当前账号。「' + context.agentName + '」尚未获授权，可在外部能力设置中授权。';
@@ -646,14 +792,15 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
       () => commit(context,'uninstall_app',{name:pkg.name},name + ' 已卸载'),
       '确认卸载',() => context.currentView() && !blocked);
   }
-  function review(context,row,pkg,inputs) {
+  function review(context,row,pkg,inputs,rollback = false) {
     const key = packageName(row), description = display(key);
-    const verb = pkg ? '升级' : '安装';
+    const verb = rollback ? '回滚' : pkg ? '升级' : '安装';
     const release = {version:row.version,sha256:row.sha256};
     const details = node('div','da-review-content');
     details.append(facts([...targetFacts(context),['发布者',row.publisher],
       ['版本',(pkg ? pkg.version + ' → ' : '') + row.version],
       ['工作区',inputs?.name],['只读目录',inputs?.root]]));
+    if (rollback) details.append(node('p','da-caption','将切换回上一个版本。回滚只更换应用包，不还原工作区文件。'));
     const receipt = node('div','da-receipt');
     receipt.setAttribute('role','status');
     const run = node('input');
@@ -678,6 +825,20 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
       if (!pkg && run.checked && grant.checked) payload.grant = true;
       if (pkg && plan.requires_stop?.length) payload.restart = true;
       try {
+        if (pkg?.update) {
+          // An idle update or another operator may have replaced the release
+          // while the confirmation was open. Never turn a stale preview into
+          // an implicit downgrade, or follow a newly assigned rollback slot.
+          const inventory = await context.call('list_apps');
+          if (!context.currentView() || !save.isConnected || !editor.open) return;
+          const live = (row.kind === 'bundle' ? inventory.bundles : inventory.apps)?.find(p => p.name === key);
+          const target = rollback ? live?.update?.previous : live?.update?.latest;
+          if (!live?.manageable || live.version !== pkg.version || live.sha256 !== pkg.sha256 ||
+              live.registry?.publisher !== row.publisher || target?.version !== row.version || target.sha256 !== row.sha256) {
+            plan = null;
+            throw Error('安装版本或更新目标已变化，请关闭窗口并重新检查。');
+          }
+        }
         await commit(context,pkg ? 'upgrade_app' : 'install_app',payload,
           description + ' 已' + verb + ' · ' + row.version + (pkg || inputs || run.checked ? '' : ' · 未启动实例'));
       } finally {
@@ -702,11 +863,16 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
             !result.packages?.length || (!pkg && !result.plan_id))
           throw Error('计划与所选版本或摘要不一致，请刷新目录后重试。');
         receipt.replaceChildren();
+        if (pkg && result.busy?.length) {
+          receipt.append(node('p','da-restart','仍有任务正在使用 ' + result.busy.join('、') + '。请等任务结束后重新预览。'),
+            button('重新预览',preview));
+          return;
+        }
         if (run.checked && !result.instances?.some(i=>i.exports?.instance_ref && i.exports.actions?.length))
           throw Error('设备未返回实例的操作范围，请刷新目录后重试。');
         const names = result.instances?.map(i => i.instance_id || i.name).filter(Boolean) || [];
         if (result.requires_stop?.length) receipt.append(node('p','da-restart',
-          '升级会暂停并重启 ' + result.requires_stop.join('、') + '，正在执行的操作可能中断。'));
+          verb + '会暂停并重启 ' + result.requires_stop.join('、') + '，正在执行的操作可能中断。'));
         else if (names.length) receipt.append(node('p','',(pkg ? '关联实例' : '创建实例') + ' · ' + names.join('、')));
         else if (!pkg) receipt.append(node('p','','仅安装应用包，不会启动实例。'));
         for (const i of result.instances || []) {
