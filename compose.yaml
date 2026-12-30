@@ -2,7 +2,7 @@
 name: loom-seed
 x-loom-discovery: {infer: false}
 x-runtime: &runtime
-  image: loom-seed:5a09176ee32a97d6
+  image: loom-seed:0bd28d99cee5fb53
   pull_policy: never
   init: true
   restart: unless-stopped
@@ -12,7 +12,7 @@ x-runtime: &runtime
 
 services:
   prepare:
-    image: loom-seed:5a09176ee32a97d6
+    image: loom-seed:0bd28d99cee5fb53
     pull_policy: build
     build:
       context: .
@@ -27,12 +27,31 @@ services:
       LOOM_REDIS_UID: "${LOOM_REDIS_UID:-999}"
     volumes:
       - state:/state
+      - registry-build:/run/registry-build
       - "${LOOM_DELIVERY:-delivery}:/opt/loom-delivery:ro"
       - manager-init:/run/seed-manager
       - pg-init:/run/seed-postgres
       - redis-init:/run/seed-redis
       - pg:/check/postgres:ro
       - cache:/check/redis:ro
+  registry-builder:
+    <<: *runtime
+    depends_on:
+      prepare: {condition: service_completed_successfully}
+    user: "10001:10001"
+    read_only: true
+    networks: [build-egress]
+    cpus: 2
+    mem_limit: 2g
+    pids_limit: 192
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=1g,mode=1777"]
+    environment:
+      HOME: /tmp
+      GOMAXPROCS: "2"
+      GOPROXY: "${GOPROXY:-https://proxy.golang.org,direct}"
+    entrypoint: [python, -B, /opt/devops/catalog/build_socket.py, serve, /run/registry-build/executor.sock]
+    volumes:
+      - registry-build:/run/registry-build
   sandbox:
     <<: *runtime
     depends_on:
@@ -114,8 +133,12 @@ services:
       - state:/state
       - "${LOOM_DELIVERY:-delivery}:/opt/loom-delivery:ro"
       - manager-init:/run/seed-manager:ro
+      - registry-build:/run/registry-build:ro
       - bus:/bus
+networks:
+  build-egress: {}
 volumes:
+  registry-build: {}
   bus: {}
   project: {}
   delivery: {}

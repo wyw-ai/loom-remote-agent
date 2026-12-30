@@ -10,7 +10,9 @@ RA 同时是可部署的服务和 DevOps 的调用方。能力从 OI 发现，�
 - 从应用查构建来源与结果，通过 `inspect` 查询 `artifacts`、`releases` 和 `dependencies`。制品以摘要和平台核对，Release 固定选用的制品和依赖。应用当前运行版本、下载可见性、Registry 推荐及设备实装版本各自回读。上游 GitHub Release 和站点的 Release 分开标识。
 - 用 `options` 找到符合用户目的的操作，按候选的 `ref` 做 `preview`，核对具体目标、版本和影响范围后才 `apply`。断线时以原 `operation_id` 调用 `get_operation`，保留其归属环境与会话。结果不明时先核对实际去向，不重复发布。
 - PIE 只要求构建时保留私有文件。明确要求开放下载才对指定 Release 执行 `distribute`，目标为 `download`。撤回后核对原公开链接失效且私有文件仍在。RA 发布走指定环境的服务部署，回读运行版本、健康和回滚来源。
-- filesystem 更新须核对 `registry` 分发范围、平台和依赖它的 Bundle。Workspace Bundle 的新 Release 要能追溯每个成员的具体摘要，先核对影响再变更推荐。除非另行指定设备安装，不触发已有设备更新。
+- 标准 OI 统一装配 Registry 和独立的构建服务。RA 沿用原 OIS 连接、DevOps 实例和操作，不保存发布凭据。旧环境升级后从原 DevOps 实例刷新工具描述，已有 Agent 的显式选择和设备安装状态保持不变。
+- 在已选 DevOps 上用 `inspect(view="distribution", application="filesystem")` 查获准的 Registry、平台、候选和依赖它的 Bundle。没有适用候选时，取 `options(intent="build", target="registry", application="filesystem", package_kind="app")`，核对仓库、固定提交和平台后走预览、确认及回读。仅请求构建时，在候选完成后停止。
+- 上架时使用 `options(intent="distribute", target="registry", application="filesystem")`，多目标时指定已选 Registry。核对受影响的 Bundle 后确认。回读每个平台的发布结果，用 `inspect(view="dependencies", application="workspace")` 核对 Workspace Bundle 替换的成员与保留的摘要。缺平台、缺授权、无配方或构建服务离线时说明受阻环节，保留原操作号。其他 OIApp 和 Bundle 沿用同一流程。除非另行指定设备安装，不触发已有设备更新。
 
 ## 构建与追溯
 

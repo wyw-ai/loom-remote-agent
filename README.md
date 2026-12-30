@@ -8,7 +8,7 @@ Loom Remote Agent 的项目目标是管理 Agent 和上下文，RA 保留管理�
 
 只克隆本仓，在根目录运行 `docker compose up`。标准 OI 会带上 DevOps，随后 DevOps 从应用商店安装本仓构建的 RA。首次构建需要联网获取固定版本的公开依赖，无需登录 GitHub。已有标准 OI 时，可直接在已有 DevOps 的应用商店安装 Remote Agent。安装后在 [WebUI](http://127.0.0.1:7331/webui/) 新建标准 Agent 即可使用当前环境的 DevOps。
 
-可以让 Agent 安装官方软件源的「Loom 全家桶」，补齐 Chat、Registry 等应用。其他软件源需要另行添加，套件独立安装。详见[单仓快速启动](deploy/README.md#单仓快速启动)。
+可以让 Agent 安装官方软件源的「Loom 全家桶」，补齐 Chat 等应用。标准安装已包含本机 Registry 和构建服务。可以请 Agent 通过 DevOps 构建、上架 OIApp 和 Bundle。上架不改变已有设备。其他软件源需要另行添加，套件独立安装。详见[单仓快速启动](deploy/README.md#单仓快速启动)。
 
 已有独立工作区部署继续使用 `docker compose -f compose.workspace.yaml up -d`，保留原项目名和卷。详见[首次登录、独立部署和复用已有 OIS](deploy/README.md)。跨仓库的 [Core、OI 与 Remote Agent 联验](docs/acceptance/core-oi.md) 覆盖旧 HOME、设备重连、权限、浏览器和多副本接手。
 
