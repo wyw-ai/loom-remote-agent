@@ -10,7 +10,7 @@ docker compose ps
 docker compose logs --tail=30 devops
 ```
 
-OI 准备 PostgreSQL、Redis、OIS、OIC、工作区和 Code Mode，DevOps 接管这些基础服务后安装本仓构建的 RA。管理台默认位于 [DevOps](http://127.0.0.1:8850/)，RA 位于 [WebUI](http://127.0.0.1:7331/webui/)。如有端口冲突可设置 `LOOM_DEVOPS_PORT` 和 `LOOM_WEB_PORT`。在私密终端分别查看两个登录令牌，请勿粘贴到聊天或日志中。
+OI 准备 PostgreSQL、Redis、OIS、OIC、工作区和 Code Mode，DevOps 接管这些基础服务并装配本机 Registry 后，安装本仓构建的 RA。管理台默认位于 [DevOps](http://127.0.0.1:8850/)，RA 位于 [WebUI](http://127.0.0.1:7331/webui/)。如有端口冲突可设置 `LOOM_DEVOPS_PORT` 和 `LOOM_WEB_PORT`。在私密终端分别查看两个登录令牌，请勿粘贴到聊天或日志中。
 
 ```sh
 docker compose exec devops cat /state/devops/console.token
@@ -22,6 +22,8 @@ docker compose exec devops cat /state/devops/ra.token
 如果标准 OI 在连接文件中提供了 `workspace_id`，安装账号的 Agent 可以在普通会话里发现该共享工作区。文件、技能和 Shell 操作按任务申请，批准后只对本次运行有效。没有该字段时继续沿用原来的工作区配置。安装程序不会把其他项目加入发现范围。
 
 进入空白会话后可直接让 Agent 安装「Loom 全家桶」。官方套件包含 PostgreSQL、Redis、OIS、OIC、Registry、RA、Chat 和 DevOps，全部支持匿名读取。标准安装会登记本机执行器、构建和运行位置。DevOps 按部署清单复用已就绪的服务，为缺少的应用分配资源并安装。
+
+要更新软件包，可让 Agent「通过 DevOps 把 filesystem 更新到最新版并上架，保留已装设备的版本」。可用范围以当前软件源、构建配方和分发授权为准。首次发布 Workspace Bundle 时须备齐成员，已有组合则按依赖关系重组。已有标准环境升级保留原 Registry 索引，详见[交付验收](../docs/spec/reference/server-build.md#delivery)。
 
 如需私有应用，先在 DevOps「设置 → GitHub App 绑定」授权读取软件源仓库和所需的应用仓库，再到「设置 → 软件源管理」添加软件源地址。绑定 GitHub 不会自动订阅私有源。添加后可让 Agent 按来源选择应用或套件，官方套件的成员保持不变。预览提示缺少权限时，核对具体仓库的读取授权后重新预览。
 
