@@ -2,7 +2,7 @@
 name: loom-seed
 x-loom-discovery: {infer: false}
 x-runtime: &runtime
-  image: loom-seed:f47c583e1bdb6798
+  image: loom-seed:448ebd8e93d20929
   pull_policy: never
   init: true
   restart: unless-stopped
@@ -12,7 +12,7 @@ x-runtime: &runtime
 
 services:
   prepare:
-    image: loom-seed:f47c583e1bdb6798
+    image: loom-seed:448ebd8e93d20929
     pull_policy: build
     build:
       context: .
