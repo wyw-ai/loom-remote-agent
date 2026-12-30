@@ -41,7 +41,14 @@ fn managed_devices(list: &Value, target: Option<(&str, &str)>) -> Value {
                         .is_some_and(|a| a.iter().any(|v| v == action))
             })
         })
-        .map(|d| projection(d, &["name", "host", "channel", "managed", "online"]))
+        .map(|d| {
+            projection(
+                d,
+                &[
+                    "name", "host", "channel", "managed", "online", "platform", "arch",
+                ],
+            )
+        })
         .collect::<Vec<_>>();
     json!({"items":items})
 }
@@ -96,6 +103,17 @@ pub(super) fn publication_plan(plan: &Value) -> Option<&str> {
 fn agent_route(host: &str, action: &str, body: &Value) -> Result<String, ApiError> {
     let (path, _) = route("POST", &[host, action], body)?;
     let ok = match action {
+        "list_apps" | "list_instances" => only(body, &[]),
+        "upgrade_app" => {
+            let name = body["name"].as_str().unwrap_or_default();
+            let pkg = name.strip_prefix("bundle:").unwrap_or(name);
+            resource_id(&json!({"id":pkg}), "id").is_ok()
+                && !pkg.eq_ignore_ascii_case("oic")
+                && ((only(body, &["name", "version", "sha256", "dry_run"])
+                    && body["dry_run"] == true)
+                    || (only(body, &["name", "version", "sha256", "restart"])
+                        && body["restart"].is_boolean()))
+        }
         "search_packages" => {
             only(body, &["keyword", "limit", "cursor"])
                 && body["keyword"].is_string()
@@ -115,9 +133,7 @@ fn agent_route(host: &str, action: &str, body: &Value) -> Result<String, ApiErro
         _ => false,
     };
     if !ok {
-        return Err(bad(
-            "仅支持在受托设备上搜索、预览和安装已固定版本的应用或单入口 Bundle。",
-        ));
+        return Err(bad("请在受托设备上选择允许的应用或 Bundle 操作。"));
     }
     Ok(path)
 }
@@ -127,8 +143,20 @@ fn agent_result(host: &str, action: &str, body: &Value, data: &Value) -> ApiResu
     if action == "search_packages" {
         return Ok(projection(&out, &["items", "next_cursor"]));
     }
+    if action == "list_apps" {
+        return Ok(projection(&out, &["apps", "bundles"]));
+    }
+    if action == "list_instances" {
+        return Ok(projection(&out, &["instances"]));
+    }
     if out["host"] != host || out["channel"] != host {
         return Err(upstream("设备回执与请求的目标不一致。"));
+    }
+    if action == "upgrade_app" {
+        if out["sha256"] != body["sha256"] || out["version"] != body["version"] {
+            return Err(upstream("设备更新回执与已选版本不一致，请重新核对。"));
+        }
+        return Ok(out);
     }
     if action == "plan_install" {
         if publication_plan(&out["plan_id"]).is_none()

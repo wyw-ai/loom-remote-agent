@@ -12,6 +12,7 @@ mod chat;
 mod compaction;
 mod continuation;
 mod delivery;
+mod device_updates;
 mod delivery_evidence;
 mod dispatch;
 mod extensions;

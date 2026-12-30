@@ -53,9 +53,16 @@ fn route(method: &str, rest: &[&str], body: &Value) -> Result<(String, bool), Ap
             if body.get("publish").is_some() {
                 return Err(bad("应用实例启动后自动发布，请单独选择授权范围。"));
             }
-            // A modification must refer to a release the operator actually saw.
-            // OIS validates the argument schema and OIC binds an install to its plan.
-            if matches!(*action, "plan_install" | "upgrade_app")
+            // Setting a policy never replaces a release. Any installation or
+            // update must refer to a release the operator actually reviewed.
+            if *action == "upgrade_app" && body.get("policy").is_some() {
+                if !matches!(body["policy"].as_str(), Some("manual" | "notify" | "idle"))
+                    || !body["name"].is_string()
+                    || body.as_object().is_none_or(|obj| obj.len() != 2)
+                {
+                    return Err(bad("更新策略只能与目标应用或 Bundle 一起设置。"));
+                }
+            } else if matches!(*action, "plan_install" | "upgrade_app")
                 && (!body["sha256"]
                     .as_str()
                     .is_some_and(|v| v.len() == 64 && v.bytes().all(|c| c.is_ascii_hexdigit()))
@@ -125,6 +132,19 @@ fn projection(v: &Value, fields: &[&str]) -> Value {
             .collect(),
     )
 }
+fn project_update(row: &Value, out: &mut Value) {
+    let update = &row["update"];
+    if update.is_object() {
+        let mut state = projection(update, &["policy", "status", "checked_at", "reason"]);
+        for field in ["latest", "previous"] {
+            if update[field].is_object() {
+                state[field] = projection(&update[field], &["version", "sha256"]);
+            }
+        }
+        out["update"] = state;
+    }
+}
+
 fn project_result(value: &Value) -> ApiResult {
     if !value.is_object() {
         return Err(upstream("设备未返回有效操作结果。请刷新设备状态。"));
@@ -143,6 +163,7 @@ fn project_result(value: &Value) -> ApiResult {
             "installed",
             "bundle",
             "requires_stop",
+            "busy",
             "restarted",
             "uninstalled",
             "retained_packages",
@@ -159,6 +180,10 @@ fn project_result(value: &Value) -> ApiResult {
         ],
     );
     project_instance(value, &mut result);
+    project_update(value, &mut result);
+    if let Some(recovery) = value.get("recovery").filter(|r| r.is_object()) {
+        result["recovery"] = projection(recovery, &["status", "pending", "verified_children"]);
+    }
     for field in ["items", "apps", "packages", "bundles", "instances"] {
         if let Some(rows) = value[field].as_array() {
             result[field] = Value::Array(
@@ -195,6 +220,7 @@ fn project_result(value: &Value) -> ApiResult {
                                 "revision",
                             ],
                         );
+                        project_update(row, &mut item);
                         if field == "instances" {
                             project_instance(row, &mut item);
                         }
@@ -254,7 +280,7 @@ fn changing(action: &str, body: &Value) -> bool {
     matches!(
         action,
         "install_app" | "start_instance" | "stop_instance" | "remove_instance" | "uninstall_app"
-    ) || action == "upgrade_app" && body["dry_run"] != true
+    ) || action == "upgrade_app" && body["dry_run"] != true && body.get("policy").is_none()
 }
 
 async fn reconcile_device(
@@ -383,6 +409,8 @@ async fn response(rsp: Response) -> ApiResult {
         || message.contains("delegated scope")
     {
         "此操作需要在设备本机确认权限。"
+    } else if message.contains("busy") {
+        "设备正在执行任务，请稍后重新检查更新。"
     } else if message.contains("already installed") {
         "应用已经安装，请在「我的设备」查看可用更新。"
     } else if message.contains("plan") {
