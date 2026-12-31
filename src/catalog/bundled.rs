@@ -3,7 +3,7 @@ use loom_core::db::TransactionBehavior;
 
 const WEBUI_MANIFEST: &str = include_str!("bundled/webui/plugin.yaml");
 const WEBUI_ENTRYPOINT: &str = include_str!("bundled/webui/plugin.lua");
-const WEBUI_VERSION: &str = "1.20.0";
+const WEBUI_VERSION: &str = "1.19.1";
 
 enum WebuiState {
     Disabled,
