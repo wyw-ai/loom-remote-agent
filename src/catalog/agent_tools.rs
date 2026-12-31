@@ -5,6 +5,7 @@ use loom_core::db::{OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
 pub(super) const NAMES: &[&str] = &[
     "remote_agent.inspect",
+    "remote_agent.access",
     "remote_agent.preview",
     "remote_agent.apply",
     "remote_agent.dispatch",
@@ -25,7 +26,7 @@ pub(super) fn descriptor(name: &str) -> Value {
         .unwrap()
         .to_string();
     desc.push_str(match action {
- "inspect"=>" For yourself use target=self. For creating an Agent, go straight to preview; matching, permission and model checks are automatic. For apps use resource=capability, view=apps and query=app name. Here target is an Agent, never an app. For session history use track with view=events and session_id. view=docs searches the management guide.",
+ "inspect"=>" For yourself use target=self. For creating an Agent, go straight to preview; matching, permission and model checks are automatic. To find actions, access status, device IDs or hosts use resource=capability, view=discover and optional query. Use view=access for permissions, pending requests, built-ins and administrator tools. Request the corresponding admin action via remote_agent_access before managing another agent if needed. Use view=apps to browse configurations. Here target is an Agent, never an app. For session history use track with view=events and session_id. view=docs searches the management guide.",
  "preview"=>" Create in one preview: {resource:'agent',operation:'create',desired:{name:'Helper',instructions:{owner:'...'},capabilities:['example-app']}}. Both resource and operation are required. Omit target on create. To change yourself use operation=update, target=self and desired.instructions.self. Never invent refs. Choose only what the new agent needs.",
  "dispatch"=>" Use the id returned by apply. Ask the recipient to verify requested outputs and return short receipts (exact paths, sizes, hashes or record references) in the reply. Respect the producing app's storage scope. Track the operation before reporting completion.",
  "track"=>" Set wait=true and keep tracking the same operation until terminal. For your completed handoffs, check delivery_evidence before making more calls. Use verified file receipts and exact record references. An app exchange path is relative to its producer, not a workspace or shell path.",
@@ -96,13 +97,17 @@ impl Catalog {
         if !page["limit"].is_number() {
             page["limit"] = 5.into()
         }
-        let rows = include_str!("../../docs/spec/reference/agent-management.md")
-            .replace("\r\n", "\n")
-            .split("\n\n")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| json!(s))
-            .collect();
+        let rows = concat!(
+            include_str!("../../docs/spec/reference/agent-management.md"),
+            "\n\n",
+            include_str!("../../docs/spec/reference/agent-access.md")
+        )
+        .replace("\r\n", "\n")
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| json!(s))
+        .collect();
         management::page(rows, &page)
     }
     pub(crate) fn management_agents(&self, owner: &str, args: &Value) -> R<Value> {
@@ -440,7 +445,9 @@ impl Catalog {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(err)?;
-        let current = self.get_agent(owner, false, string(actor, "id")?)?;
+        let mut current = self.get_agent(owner, false, string(actor, "id")?)?;
+        if !self.elevated(&current,"remote_agent.apply")? {return Err("forbidden: management permission changed".into())}
+        current["capability_mode"]="full".into();
         let mut checked = self.plan_managed_agent(&current, request)?;
         if sha(&checked) != *expected {
             return Err("conflict: Agent or available capabilities changed, preview again".into());

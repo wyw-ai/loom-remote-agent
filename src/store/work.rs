@@ -396,10 +396,7 @@ impl Store {
             let owner = field(&work.run, "owner")?;
             let call = load(c, owner, "tool_call", cid)?;
             let access = call["entry"] == "direct"
-                && matches!(
-                    call["tool_id"].as_str(),
-                    Some("request_access" | "select_capabilities")
-                )
+                && matches!(call["tool_id"].as_str(), Some("remote_agent.access"))
                 && selection.is_some_and(|s| s["capability_access"]["run_id"] == run["id"]);
             if call["run_id"] != run["id"] || (call["entry"] != "refresh" && !access) {
                 return Err(StoreError::NotFound);
@@ -877,7 +874,8 @@ pub(super) fn tool_history(
     if let Some(summary) = operation::public_receipt(content) {
         operation::register(c, owner, run, call, &call["directory"], &summary)?;
         evidence["result"] = summary;
-    } else if call["tool_id"] == "code_exec" && operation::has_watch(c, owner, field(call, "id")?)? {
+    } else if call["tool_id"] == "code_exec" && operation::has_watch(c, owner, field(call, "id")?)?
+    {
         evidence["result"] = json!({"contains_operation":true});
     } else if let Some(note) = note {
         evidence["note_ref"] = note.clone()

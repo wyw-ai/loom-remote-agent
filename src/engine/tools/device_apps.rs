@@ -332,7 +332,7 @@ async fn prepare(app: &App, work: &Work, args: &Value, conn: &str, agent: &Value
         let (status, next) = if items.is_empty() {
             (
                 "no_matching_release",
-                "No matching release from this trusted source. Use discover_capabilities to review the intended target's existing actions and approval boundaries. Only ask for missing permissions actually needed.",
+                "No matching release from this trusted source. Use remote_agent_inspect resource=capability view=discover to review the intended target's existing actions and approval boundaries. Only ask for missing permissions actually needed.",
             )
         } else {
             (

@@ -89,13 +89,13 @@ class ManagedWorkspaces(unittest.TestCase):
             initial, = agent["default_selection"]
             self.assertEqual(set(initial["actions"]), {"inspect", "apply"})
             sid = app.api("POST", "sessions", {"agent_id": "blank"})["id"]
-            rid = app.send(sid, 'use ["discover_capabilities",{}]')["run_id"]
+            rid = app.send(sid, 'use ["remote_agent_inspect",{"resource":"capability","view":"discover"}]')["run_id"]
             self.assertEqual(app.wait(rid, timeout=15)["status"], "completed")
             call, = app.api("GET", f"runs/{rid}/tool-calls")
             project, = [r for r in call["result"]["items"] if r["kind"] == "workspace"]
             self.assertEqual(expected["ref"], project["ref"])
             self.assertEqual({a["id"] for a in project["actions"]}, set(expected["actions"]))
-            self.assertTrue(all(a["status"] == "requestable" for a in project["actions"]))
+            self.assertTrue(all(a["status"] == "ask" and not a["active"] for a in project["actions"]))
             self.assertFalse(peer.calls)
             self.assertEqual(agent, app.api("GET", "agents/blank"))
 

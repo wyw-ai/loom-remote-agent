@@ -65,6 +65,20 @@ fn obsolete(v: &Value) -> bool {
 }
 
 pub(super) fn validate(a: &Value) -> R<()> {
+    if let Some(ids) = a.get("basic_tools_disabled") {
+        if !ids.is_array()
+            || array(ids).any(|v| {
+                !v.as_str().is_some_and(|id| {
+                    DAILY.contains(&id)
+                        || agent_tools::NAMES.contains(&id)
+                        || id == "set_wakeup"
+                        || id == oi_docs::NAME
+                })
+            })
+        {
+            return Err("invalid: basic_tools_disabled expects basic tool IDs".into());
+        }
+    }
     if a.get("capability_mode")
         .is_some_and(|v| !matches!(v.as_str(), Some("full" | "standard" | "custom")))
     {

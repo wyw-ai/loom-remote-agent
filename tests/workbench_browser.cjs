@@ -1344,6 +1344,46 @@ async function sidebarCreation(p) {
   agent.name = edited.name;
   await checkAvatar('thread-sheep-bean');
 
+  // Basic capabilities are inherited even in a custom configuration. An
+  // explicit disable takes precedence over existing bindings, without erasing them.
+  const historyTool = agentScope.getByLabel('查看会话历史',{exact:true});
+  const historyAvailable = async () => (await read('agents/' + agent.id + '/tools'))
+    .some(tool => tool.id === 'sessions.history');
+  await openSettings();
+  await tab('工具权限');
+  await agentScope.getByText(/项待处理 · \d+ 个工具/).waitFor();
+  const permissionsPath = 'agents/' + agent.id + '/access';
+  const action = 'remote_agent.apply';
+  const permission = async () => (await read(permissionsPath)).items
+    .find(r => r.ref === 'admin' && r.actions[0] === action);
+  const change = agentScope.getByRole('article').filter({hasText:action});
+  const state = label => change.getByRole('button',{name:label,exact:true,pressed:true});
+  const initial = await permission();
+  assert.equal(initial.status, 'ask');
+  await state('待询问').waitFor();
+  await capture(p, 'agent-settings-permissions');
+  for (const [operation,label] of [['allow','放行'], ['ban','禁止'], ['ask','待询问']]) {
+    const committed = p.waitForResponse(r => r.request().method() === 'POST' &&
+      r.url() === base + '/api/' + permissionsPath + '/' + initial.id + '/' + operation);
+    await button(change,label).click();
+    assert.ok((await committed).ok());
+    await state(label).waitFor();
+    assert.equal((await permission()).status, operation);
+  }
+  await tab('基础能力');
+  assert.ok(await historyTool.isChecked());
+  await historyTool.uncheck();
+  assert.deepEqual((await saveSettings()).basic_tools_disabled,['sessions.history']);
+  assert.ok(!await historyAvailable());
+  const restricted = await read('agents/' + agent.id);
+  assert.equal(restricted.capability_mode, 'custom');
+  assert.deepEqual(restricted.tools, edited.tools);
+  await openSettings();
+  await tab('基础能力');
+  await historyTool.check();
+  assert.deepEqual((await saveSettings()).basic_tools_disabled,[]);
+  assert.ok(await historyAvailable());
+
   await openSettings();
   await tab('模型与运行');
   assert.equal(await field(p,'max_rounds').inputValue(), '12');
@@ -1469,6 +1509,9 @@ async function inaccessibleLinks(p) {
     const ownScope = p.locator('#desk-dialog');
     const ownSettings = p.locator('.agent-heading:has(.agent-row[data-agent-id="desktop"]) .agent-access');
     await ownSettings.click();
+    assert.equal(await ownScope.getByRole('tab',{name:'工具权限'}).count(),0);
+    await ownScope.getByRole('tab',{name:'基础能力'}).click();
+    assert.ok(await ownScope.getByLabel('读取会话笔记',{exact:true}).isDisabled());
     await ownScope.getByRole('tab',{name:'能力模式'}).click();
     assert.ok(await ownScope.getByRole('radio',{name:'全部能力'}).isDisabled());
     assert.ok(await ownScope.getByRole('radio',{name:'自定义'}).isChecked());
@@ -1488,7 +1531,9 @@ async function inaccessibleLinks(p) {
     await ownScope.getByRole('tab',{name:'工具管理'}).click();
     await button(ownScope,'已生效').click();
     await ownScope.locator('.agent-tool-option[data-id="remote_agent.inspect"]').waitFor();
-    assert.equal(await ownScope.locator('.agent-tool-option[data-id^="remote_agent."]').count(), 6);
+    assert.deepEqual(await ownScope.locator('.agent-tool-option[data-id^="remote_agent."]')
+      .evaluateAll(rows => rows.map(row => row.dataset.id).sort()),
+      ['access','apply','control','dispatch','inspect','preview','track'].map(name => 'remote_agent.' + name));
     await ownScope.getByRole('tab',{name:'外部能力'}).click();
     await ownScope.locator('.cap-guide').first().waitFor();
     assert.equal(await ownScope.locator('input[data-col=allow]:enabled').count(), 0);

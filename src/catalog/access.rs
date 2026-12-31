@@ -1,11 +1,7 @@
 //! Account inventory ≠ permission. Only the server can mint a Run overlay.
 use super::*;
 
-pub(super) const NAMES: [&str; 3] = [
-    "discover_capabilities",
-    "select_capabilities",
-    "request_access",
-];
+pub(super) const NAMES: [&str; 2] = ["remote_agent.inspect", "remote_agent.access"];
 
 const FIXED_SCOPE: &str = "This Session has a fixed selection. Only active actions can run here. Use search_tools for their signatures. Refresh can reload selected bindings but cannot expand the selection.";
 
@@ -76,30 +72,6 @@ fn parse_policies(raw: &str) -> R<BTreeMap<String, Policy>> {
     Ok(owners)
 }
 
-pub(super) fn descriptor(name: &str) -> Value {
-    let mut schema = json!({"type":"object","additionalProperties":false,"required":["ref","actions"],
-        "properties":{"ref":{"type":"string","minLength":1},"actions":{"type":"array","uniqueItems":true,"minItems":1,"maxItems":16,"items":{"type":"string","minLength":1}}}});
-    let description = match name {
-        "discover_capabilities" => {
-            schema = json!({"type":"object","additionalProperties":false,"properties":{
-                "query":{"type":"string","maxLength":160},
-                "connection":{"type":"string","minLength":1,"maxLength":160,"description":"Exact connection ID from discovery."},
-                "host":{"type":"string","minLength":1,"maxLength":160,"description":"Copy the exact host ID from the host field. Never use host_name or a display label. Omit when the ID is unknown."}}});
-            "Discover visible capabilities, actions, targets and approval boundaries. Search by app or action, optionally limited to one connection and host. active = selected, available = select_capabilities, requestable = request_access. A search miss does not mean the target has no other capabilities."
-        }
-        "select_capabilities" => {
-            "Only select actions marked available. Actions marked active are ready to call. Copy ref and action IDs from discover_capabilities. Make a single standalone call to change the current Run selection."
-        }
-        _ => {
-            schema["properties"]["new_file"] = json!({"type":"string","minLength":1,"maxLength":200,"description":"For a new file, supply only its exact filename under the destination root. Request write_file alone, then use mode=create."});
-            schema["properties"]["reason"] = json!({"type":"string","minLength":1,"maxLength":420});
-            schema["required"] = json!(["ref", "actions", "reason"]);
-            "Request the minimum missing actions for this Run. Use the discovered ref and action IDs. Explain the intended operation and destination to the user. Call alone, wait for approval. After approval use the returned target. Respect denial."
-        }
-    };
-    json!({"id":name,"description":description,"input_schema":schema,"direct":true,"source":"builtin","requires_approval":false,"revision":if name == "discover_capabilities" { "4" } else { "1" }})
-}
-
 fn contains(choices: &Value, key: &Value, id: &Value) -> bool {
     array(choices).any(|r| {
         r["ref"] == *key
@@ -115,21 +87,11 @@ pub(super) fn private_workspace(row: &Value) -> bool {
         && row["directory_policy"]["subject_kind"] == "agent"
 }
 
-fn leaf(path: &str) -> bool {
-    !path.is_empty()
-        && path.len() <= 255
-        && path.trim() == path
-        && !path.ends_with('.')
-        && !path.contains(['/', '\\', ':'])
-        && !path.chars().any(char::is_control)
-}
-
 fn standard(a: &Value) -> bool {
     a["template"]["source"] == "loom"
         && a["template"]["id"] == "standard"
         && array(&a["tools"]).any(|t| t["toolset"] == "loom.daily")
 }
-
 fn ordinary_app(binding: &Value) -> bool {
     binding["transport"] == "http"
         && binding["app_instance"].is_string()
@@ -207,7 +169,7 @@ fn filter_target(rows: &mut Vec<Value>, args: &Value) -> Option<Value> {
 fn visible_scopes(rows: &[Value]) -> Value {
     let items = rows.iter().take(24).map(|row| {
         let actions = array(&row["actions"]).take(16).map(|a|
-            json!({"id":a["id"],"status":a["status"],"requires_approval":a["requires_approval"]==true})
+            json!({"id":a["id"],"status":a["status"],"active":a["active"],"requires_approval":a["requires_approval"]==true})
         ).collect::<Vec<_>>();
         json!({"connection":row["connection"],"host":row["host"],"target":row["target"],
             "app":row["app"],"ref":row["ref"],"actions":actions,
@@ -226,14 +188,11 @@ impl Catalog {
     }
 
     pub(super) fn access_enabled(&self, a: &Value) -> bool {
-        (modes::full(a) || standard(a))
-            && (self
-                .first_use
-                .contains_key(a["owner"].as_str().unwrap_or(""))
-                || self.all("plugin").is_ok_and(|v| {
-                    v.iter()
-                        .any(|p| p["enabled"] == true && p["package"] == "internal-tools")
-                }))
+        !includes(&a["basic_tools_disabled"], "remote_agent.inspect")
+            && self
+                .builtin_limits
+                .get(a["owner"].as_str().unwrap_or(""))
+                .is_none_or(|l| l.contains("remote_agent.inspect"))
     }
 
     fn initial_app(&self, a: &Value, rows: &Value, app: &InitialApp) -> R<Value> {
@@ -355,6 +314,12 @@ impl Catalog {
         Ok(())
     }
 
+    pub(crate) fn access_description() -> String {
+        builtin("remote_agent.access")["description"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
     pub(crate) fn access_tool(tool: &Value) -> bool {
         tool["source"] == "builtin" && tool["id"].as_str().is_some_and(|id| NAMES.contains(&id))
     }
@@ -370,11 +335,9 @@ impl Catalog {
             if !Self::access_tool(tool) {
                 return true;
             }
-            if tool["id"] != "discover_capabilities" {
-                return false;
-            }
+            if tool["id"] != "remote_agent.inspect" { return false; }
             tool["description"] = json!(format!(
-                "Discover selected actions by app, action, connection or host. {FIXED_SCOPE}"
+                "Inspect agents or use resource=capability, view=discover to see selected actions. {FIXED_SCOPE}"
             ));
             true
         });
@@ -434,6 +397,7 @@ impl Catalog {
         };
         let mut visible = Vec::new();
         let mut authenticated = BTreeMap::new();
+        let mut peer_selections = None;
         for t in members.iter().filter(|t| t["source"] == "oi") {
             let b = &t["binding"];
             let key = &t["capability_ref"];
@@ -464,6 +428,18 @@ impl Catalog {
                             (conn.to_owned(), string(b, "instance_ref")?.to_owned()),
                             b["host"].clone(),
                         );
+                    }
+                    // An ordinary tool explicitly connected by a sibling is
+                    // discoverable for this owner. Neither the sibling's
+                    // permission nor any workspace or manager is copied.
+                    if ordinary_app(b) {
+                        if peer_selections.is_none() {
+                            peer_selections = Some(self.peer_selections(owner, string(&a, "id")?)?);
+                        }
+                        if contains(peer_selections.as_ref().unwrap(), key, member) {
+                            visible.push(t.clone());
+                            continue;
+                        }
                     }
                     if !self.first_use.get(owner).is_some_and(|p| {
                         p.require_approval && p.discover_connections.contains(conn)
@@ -496,6 +472,7 @@ impl Catalog {
             members: visible,
             ..
         } = self.visible_members(run, session, false)?;
+        let states = self.tool_overrides(&a)?;
         let mut identities = BTreeMap::new();
         for t in &visible {
             let b = &t["binding"];
@@ -522,7 +499,7 @@ impl Catalog {
             for act in array(&row["actions"]) {
                 let mut action = act.clone();
                 let key = &row["ref"];
-                let id = &action["id"];
+                let id = &act["id"];
                 let active = identities
                     .get(&(
                         string(row, "ref")?.to_owned(),
@@ -533,19 +510,30 @@ impl Catalog {
                             pin["id"] == v[0] && pin["revision"] == v[1] && pin["target"] == v[4]
                         })
                     });
-                action["status"] = json!(if !contains(&available, key, id) {
-                    "requestable"
-                } else if active {
-                    "active"
+                let default = if contains(&available, key, id) {
+                    "allow"
                 } else {
-                    "available"
-                });
+                    "ask"
+                };
+                let status = states
+                    .get(&(
+                        string(row, "ref")?.to_owned(),
+                        string(act, "id")?.to_owned(),
+                    ))
+                    .map(String::as_str)
+                    .unwrap_or(default);
+                action["status"] = json!(status);
+                action["active"] = json!(active && status == "allow");
                 actions.push(action);
             }
             item["actions"] = json!(actions);
             rows.push(item);
         }
         Ok(Inventory { rows, identities })
+    }
+
+    pub(super) fn tool_inventory(&self, run: &Value, session: &Value) -> R<Vec<Value>> {
+        Ok(self.inventory(run, session)?.rows)
     }
 
     pub(crate) fn visible_on_host(
@@ -589,16 +577,41 @@ impl Catalog {
             .rows
             .iter()
             .filter(|r| {
-                let text = r.to_string().to_lowercase();
+                // Inspect only identifiers, not arbitrary words in JSON schemas.
+                let text = format!(
+                    "{} {} {} {} {} {} {} {}",
+                    r["app"],
+                    r["name"],
+                    r["kind"],
+                    r["host"],
+                    r["target"],
+                    r["host_name"],
+                    r["os"],
+                    array(&r["actions"])
+                        .map(|a| format!("{} {} {}", a["id"], a["name"], a["model_name"]))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )
+                .to_lowercase();
                 query.split_whitespace().all(|term| text.contains(term))
             })
             .collect();
         if rows.is_empty() {
             return Ok(json!({"items":[],"status":"no_matching_capability",
                 "visible":visible_scopes(&inventory.rows),
-                "next":if fixed { "No match among the selected actions. Check visible actions on the intended target. Do not substitute another target." } else { "No exact match. Review the existing capabilities for the intended target. Use discover_capabilities with its app name for the exact actions. Only active actions can run. Available actions need select_capabilities and requestable actions need request_access. Respect per-call approvals and target boundaries." }}));
+                "next":if fixed { "No match among the selected actions. Check visible actions on the intended target. Do not substitute another target." } else { "No exact match. Review the existing capabilities for the intended target. Use remote_agent_inspect with resource=capability and view=discover with its app name for the exact actions. Only active actions can run. Use remote_agent_access to activate allow tools or request ask tools. Never request ban tools. Respect per-call approvals and target boundaries." }}));
         }
-        Ok(json!({"items":rows}))
+        let mut result = json!({"items":rows});
+        if !fixed
+            && rows
+                .iter()
+                .any(|r| array(&r["actions"]).any(|a| a["status"] == "ask"))
+        {
+            result["next"] = json!(
+                "For ask use remote_agent_access(operation=acquire, ref, actions, reason) with one exact action ID. If pending, ask in plain language. Respect refusals and never request a ban."
+            );
+        }
+        Ok(result)
     }
 
     pub(crate) fn describe_hosts(
@@ -617,7 +630,7 @@ impl Catalog {
         }
         let Some(tool) = directory
             .iter_mut()
-            .find(|t| t["source"] == "builtin" && t["id"] == "discover_capabilities")
+            .find(|t| t["source"] == "builtin" && t["id"] == "remote_agent.inspect")
         else {
             return;
         };
@@ -666,7 +679,7 @@ impl Catalog {
             || access["agent_revision"] != agent["revision"]
             || access["policy"] != self.policy_id(string(agent, "owner")?)
         {
-            return Err("forbidden: temporary access expired after scope change".into());
+            return Err("forbidden: mounted tools changed; refresh the selection".into());
         }
         let mut allowed = self.allowed_before_install(agent)?;
         for choice in array(&access["grants"]) {
@@ -720,9 +733,9 @@ impl Catalog {
         Ok(scoped)
     }
 
-    // Run-only grants never get a local executor shortcut. This also applies
+    // On-demand routes never get a local executor shortcut. This also applies
     // to the member callback of a Code Mode program.
-    pub(crate) fn temporary_member(run: &Value, t: &Value) -> bool {
+    pub(crate) fn mounted_member(run: &Value, t: &Value) -> bool {
         t["source"] == "oi"
             && contains(
                 &run["capability_access"]["grants"],
@@ -731,36 +744,19 @@ impl Catalog {
             )
     }
 
-    pub(crate) fn check_access_args(run: &Value, t: &Value, args: &Value) -> R<()> {
-        if !Self::temporary_member(run, t) {
-            return Ok(());
-        }
-        let access = &run["capability_access"];
-        let instance = string(t, "capability_ref")?;
-        let member = string(&t["binding"], "member")?;
-        if access["bindings"][instance][member]
-            != json!([
-                t["id"],
-                t["revision"],
-                t["settings_revision"],
-                t["agent_config_revision"],
-                t["target"]
-            ])
+    pub(crate) fn check_access_binding(run: &Value, t: &Value) -> R<()> {
+        if Self::mounted_member(run, t)
+            && run["capability_access"]["bindings"][string(t, "capability_ref")?]
+                [string(&t["binding"], "member")?]
+                != json!([
+                    t["id"],
+                    t["revision"],
+                    t["settings_revision"],
+                    t["agent_config_revision"],
+                    t["target"]
+                ])
         {
             return Err("forbidden: approved binding changed".into());
-        }
-        if let Some(limit) = access["create_only"]
-            .get(instance)
-            .filter(|_| t["binding"]["source"]["action"] == "write_file")
-        {
-            let path = string(args, "path")?;
-            if args["mode"] != "create"
-                || args["create_parents"] == true
-                || !leaf(path)
-                || limit.as_str().is_some_and(|allowed| path != allowed)
-            {
-                return Err("forbidden: create only the approved file at the selected workspace root using mode=create".into());
-            }
         }
         Ok(())
     }
@@ -801,15 +797,12 @@ impl Catalog {
         }
         let mut names = vec![];
         let mut identities = vec![];
+        let mut members = vec![];
         let mut already_active = true;
         let mut needs_approval = false;
-        let mut create_only = false;
-        let new_file = args.get("new_file");
-        if new_file.is_some_and(|v| !v.as_str().is_some_and(leaf)) {
-            return Err("expected a filename at the workspace root".into());
-        }
         for op in array(&args["actions"]) {
-            let mut found = array(&row["actions"]).filter(|a| a["id"] == *op || a["name"] == *op);
+            let mut found = array(&row["actions"])
+                .filter(|a| a["id"] == *op || a["name"] == *op || a["model_name"] == *op);
             let action = found
                 .next()
                 .ok_or("unavailable action on requested instance")?;
@@ -817,16 +810,18 @@ impl Catalog {
                 return Err("ambiguous action; use the exact action ID".into());
             }
             let id = string(action, "id")?;
-            already_active &= action["status"] == "active";
-            if action["status"] == "requestable" {
-                if call["tool_id"] != "request_access" {
-                    return Err("forbidden: use request_access for missing permissions".into());
-                }
-                needs_approval = true;
-                if row["kind"] == "workspace" && action["name"] == "write_file" {
-                    create_only = true;
-                    access["create_only"][key] = new_file.cloned().unwrap_or(json!(true));
-                }
+            if action["status"] == "ban" {
+                return Err(
+                    "tool banned by the user. Do not request it or offer a substitute.".into(),
+                );
+            }
+            already_active &= action["active"] == true;
+            if members.contains(&id) {
+                return Err("duplicate action on the same instance".into());
+            }
+            members.push(id);
+            needs_approval |= action["status"] == "ask";
+            if action["active"] != true {
                 access["bindings"][key][id] =
                     inv.identities[&(key.to_owned(), id.to_owned())].clone();
                 install::extend(&mut access["grants"], key, id)?;
@@ -835,28 +830,28 @@ impl Catalog {
             names.push(action["name"].clone());
             identities.push(inv.identities[&(key.to_owned(), id.to_owned())].clone());
         }
-        if new_file.is_some() && (!create_only || names.len() != 1) {
-            return Err("new_file requires one unapproved workspace write_file action".into());
-        }
         if names.is_empty() {
             return Err("choose at least one action".into());
         }
         // Selecting a subset of the current bindings is a read. Do not rewrite
         // a concurrent tool's directory or narrow a whole-app selection.
-        if already_active && call["tool_id"] == "select_capabilities" {
-            let receipt = json!({"status":"active","scope":"run","unchanged":true,
+        if already_active {
+            let receipt = json!({"status":"allow","active":true,"unchanged":true,
                 "target":row["target"],"kind":row["kind"],"actions":names,
                 "next":"Already active. Call the selected action directly."});
             return Ok((Value::Null, Value::Null, receipt));
         }
+        if needs_approval && names.len() != 1 {
+            return Err("request one tool at a time".into());
+        }
         if call["batch_size"].as_u64().unwrap_or(1) > 1 {
             return Err("change one capability selection per turn, without other calls".into());
         }
-        if needs_approval && string(args, "reason")?.trim().is_empty() {
+        if needs_approval && args["reason"].as_str().is_none_or(|v| v.trim().is_empty()) {
             return Err("explain the purpose of access".into());
         }
-        let review = json!({"scope":"run","host":row["host"],"host_name":row["host_name"],"target":row["target"],"name":row["name"],"ref":key,
-            "actions":names,"reason":args["reason"],"create_only":create_only,"new_file":new_file,"needs_admin":needs_approval,"fingerprint":sha(&json!([identities,access,scoped["selection"],call["id"]]))});
+        let review = json!({"app":row["app"],"connection":row["connection"],"identity":identities,"members":members,"host":row["host"],"host_name":row["host_name"],"target":row["target"],"name":row["name"],"ref":key,
+            "actions":names,"reason":args["reason"],"needs_admin":needs_approval,"fingerprint":sha(&json!([identities,access,scoped["selection"],call["id"]]))});
         let mut scoped_run = run.clone();
         scoped_run["capability_access"] = access.clone();
         self.apply_run_access(&mut agent, &scoped_run)?;
@@ -877,12 +872,8 @@ impl Catalog {
         receipt["target"] = row["target"].clone();
         receipt["kind"] = row["kind"].clone();
         receipt["actions"] = json!(names);
-        receipt["scope"] = json!("run");
-        if create_only {
-            receipt["create_only"] = true.into();
-            receipt["new_file"] = json!(new_file);
-        }
-        receipt["status"] = json!("active");
+        receipt["status"] = json!("allow");
+        receipt["active"] = json!(true);
         Ok((review, selection, receipt))
     }
 }

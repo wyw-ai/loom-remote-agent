@@ -24,10 +24,60 @@ fn with_installation(mut result: Value, mut installation: Value) -> Value {
     result
 }
 
+pub(super) fn handles(id: &str, args: &Value) -> bool {
+    id == "remote_agent.access"
+        || id == "remote_agent.inspect"
+            && args["resource"] == "capability"
+            && (args["target"].is_null() || args["target"] == "self")
+            && (args["view"].is_null()
+                || matches!(args["view"].as_str(), Some("access" | "discover")))
+}
 pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> {
     let run = &w.run;
     let cid = s(call, "id")?;
-    if call["tool_id"] == "discover_capabilities" {
+    if call["tool_id"] == "remote_agent.inspect" {
+        if call["arguments"]["view"] == "access" {
+            let session = app
+                .db
+                .get(s(run, "owner")?, "session", s(run, "session_id")?)?;
+            if crate::catalog::Catalog::fixed_access(run, &session) {
+                return Ok(app
+                    .catalog
+                    .discover_capabilities(run, &session, &call["arguments"])
+                    .map_err(anyhow::Error::msg)?);
+            }
+            let mut ledger = app.db.access_rows(s(run, "owner")?, s(run, "agent_id")?)?;
+            let pending = app
+                .db
+                .reply_channel(run)?
+                .filter(|(trusted, _)| *trusted)
+                .map(|(_, items)| items)
+                .unwrap_or_default();
+            if let Some(items) = ledger["items"].as_array_mut() {
+                let query = call["arguments"]["query"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_lowercase();
+                items.retain(|r| {
+                    query.is_empty()
+                        || [&r["ref"], &r["name"], &r["actions"][0]].iter().any(|v| {
+                            v.as_str()
+                                .is_some_and(|s| s.to_lowercase().contains(&query))
+                        })
+                });
+                for item in items {
+                    item.as_object_mut().unwrap().remove("id");
+                    if !pending
+                        .iter()
+                        .any(|p| p["request_id"] == item["request_id"])
+                    {
+                        item.as_object_mut().unwrap().remove("reason");
+                        item.as_object_mut().unwrap().remove("request_id");
+                    }
+                }
+            }
+            return Ok(ledger);
+        }
         let query = call["arguments"]["query"].as_str().unwrap_or("").trim();
         let session = app
             .db
@@ -36,8 +86,9 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
             .catalog
             .discover_capabilities(run, &session, &call["arguments"])
             .map_err(anyhow::Error::msg)?;
-        if let Some(docs) =
-            oi_docs::suggest(app, run, &objects(&call["directory"]), &call["arguments"])
+        if !query.is_empty()
+            && let Some(docs) =
+                oi_docs::suggest(app, run, &objects(&call["directory"]), &call["arguments"])
         {
             if docs["next"].is_string() && result["status"] == "no_visible_capabilities" {
                 result["next"] = docs["next"].clone();
@@ -55,6 +106,13 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
         if result["status"] == "no_visible_target" && result["reason"].is_string() {
             return Ok(result);
         }
+        if result["status"] == "no_matching_capability"
+            && result["visible"]["items"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        {
+            return Ok(result);
+        }
         if result["items"].as_array().is_some_and(Vec::is_empty) {
             return Ok(with_installation(
                 result,
@@ -66,10 +124,47 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
     let session = app
         .db
         .get(s(run, "owner")?, "session", s(run, "session_id")?)?;
-    let (review, selection, receipt) = app
-        .catalog
-        .access_plan(run, &session, call)
-        .map_err(anyhow::Error::msg)?;
+    let args = &call["arguments"];
+    if crate::catalog::Catalog::fixed_access(run, &session)
+        || call["entry"] != "direct"
+        || call["batch_size"].as_u64().unwrap_or(1) > 1
+    {
+        bail!("call access alone in a session following Agent defaults")
+    }
+    let op = args["operation"].as_str().unwrap_or("acquire");
+    let mut effective = call.clone();
+    if op != "acquire" {
+        let mut decision = app.db.channel_decision(run, args, cid)?;
+        decision.as_object_mut().unwrap().remove("id");
+        if op != "allow" {
+            decision["next"] = json!(if op == "deny" {
+                "Declined this time. Stop. Do not ask again now."
+            } else if op == "ban" {
+                "Tool banned. Do not use it or request it."
+            } else {
+                "Prohibition lifted. Tool remains ask."
+            });
+            return Ok(decision);
+        }
+        effective["arguments"] = json!({"ref":decision["ref"],"actions":decision["actions"]});
+    }
+    let args = &effective["arguments"];
+    let local = matches!(args["ref"].as_str(), Some("admin" | "builtin"));
+    let (review, selection, receipt) = if local {
+        let review = app
+            .catalog
+            .local_tool_review(run, args)
+            .map_err(anyhow::Error::msg)?;
+        (
+            review,
+            Value::Null,
+            json!({"status":"allow","ref":args["ref"],"actions":args["actions"],"next":"Permission saved. Use the corresponding tool. New built-ins load on the next run."}),
+        )
+    } else {
+        app.catalog
+            .access_plan(run, &session, &effective)
+            .map_err(anyhow::Error::msg)?
+    };
     if call["access_review"].is_object() && call["access_review"] != review {
         bail!("Access request expired because the target or permission changed")
     }
@@ -77,6 +172,20 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
         return Ok(receipt);
     }
     if review["needs_admin"] == true {
+        if let Some((can_reply, _)) = app.db.reply_channel(run)? {
+            let mut row = app.db.request_tool(run, &review)?;
+            row.as_object_mut().unwrap().remove("id");
+            row["next"] = json!(if row["pending"] != true {
+                "Permissions changed. Inspect the current status before proceeding."
+            } else if row["request_id"].is_null() {
+                "Already requested elsewhere. Do not ask again here."
+            } else if can_reply {
+                "Ask once for this tool. Say permission persists until revoked, in a short plain-text reply. End this turn. Do not show IDs. On an actual response call remote_agent_access with request_id and operation allow, deny (this time), or ban (explicit prohibition). Never act until allowed."
+            } else {
+                "Wait for the owner in Agent settings → Tool permissions. Do not retry."
+            });
+            return Ok(row);
+        }
         if call["status"] != "approved" {
             app.db.update_call(
                 w,
@@ -87,8 +196,12 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
             return Ok(pending(cid));
         }
         if call["approval_decision"]["allow"] != true || call["access_review"] != review {
-            bail!("The requested action has not been approved")
+            bail!("The requested tool has not been approved")
         }
+        app.db.approve_inline(run, &review)?;
+    }
+    if local {
+        return Ok(receipt);
     }
     let saved = app
         .db

@@ -19,8 +19,11 @@ pub(super) async fn invoke(app: &App, w: &Work, dir: &Value, call: &Value) -> Re
         .strip_prefix("remote_agent.")
         .context("unknown management action")?;
     let cat = &app.catalog;
-    let actor = catalog(cat.get_agent(owner, false, aid))?;
-    let full = granted(&actor) && granted(&run["agent_snapshot"]);
+    let mut actor = catalog(cat.get_agent(owner, false, aid))?;
+    let full = catalog(cat.elevated(&actor,s(call,"tool_id")?))? && (!granted(&actor)||granted(&run["agent_snapshot"]));
+    // Only this managed operation sees the wider target set. Never write
+    // this projection back into the caller's actual mode or self policy.
+    if full { actor["capability_mode"]="full".into(); }
     let args = &call["arguments"];
     let mut request = args.clone();
     let mut key = cid;
@@ -56,7 +59,7 @@ pub(super) async fn invoke(app: &App, w: &Work, dir: &Value, call: &Value) -> Re
     {
         let a = catalog(cat.management_target(owner, name, aid))?;
         if !full && a["id"] != aid && action != "dispatch" {
-            bail!("forbidden: only your own settings are visible")
+            bail!("forbidden: only your own settings are visible. Check remote_agent_inspect(resource=capability,view=access) for admin tools")
         }
         target = Some(s(&a, "id")?.to_owned());
         request["target"] = a["id"].clone();
@@ -189,7 +192,7 @@ pub(super) async fn invoke(app: &App, w: &Work, dir: &Value, call: &Value) -> Re
         }
         "control" if op == "refresh_catalog" => {
             if !full {
-                bail!("forbidden: refreshing the shared catalog requires full mode")
+                bail!("forbidden: request admin remote_agent.control to refresh the shared catalog")
             }
             let plugin = target
                 .as_deref()
@@ -265,7 +268,7 @@ pub(super) async fn invoke(app: &App, w: &Work, dir: &Value, call: &Value) -> Re
             info
         }
         _ => bail!(
-            "forbidden: for self changes use target=self, for managing other Agents ask the owner to enable full capabilities"
+            "forbidden: for self changes use target=self. To manage another Agent request this admin tool with remote_agent_access(ref=admin, actions=[remote_agent.{action}], reason), unless banned"
         ),
     };
     if summary["status"] == "needs_input" {

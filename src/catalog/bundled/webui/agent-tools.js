@@ -100,7 +100,7 @@ window.LoomAgentTools = async function({agent, admin, read, goToWorkspaces}) {
     for (const b of filters.children) b.setAttribute('aria-pressed', String(b.dataset.filter === filter));
     explanation.textContent = checking ?
       '这里显示已保存配置下实际可用的工具。具体会话还会受外部能力选择影响。' :
-      '按授权绑定工具集或单个工具。工具和 Skill 变更从下次运行生效，Agent 可调用 refresh_context 刷新当前运行。';
+      '这里管理额外绑定。默认继承的工具在「基础能力」中开关，关闭后单独绑定也不生效。工具和 Skill 变更从下次运行生效，Agent 可调用 refresh_context 刷新当前运行。';
     extra.hidden = checking;
     const sections = new Map();
     for (const row of rows) {
@@ -135,6 +135,7 @@ window.LoomAgentTools = async function({agent, admin, read, goToWorkspaces}) {
       copy.append(node('strong', '', id), summary);
       line.append(copy);
       const status = checking ? (live.get(id).direct ? '原生 + Code Mode' : 'Code Mode') :
+        kind === 'tool' && agent.basic_tools_disabled?.includes(id) ? '基础能力已关闭' :
         kind === 'toolset' && item?.members ? item.members.length + ' 项' :
           kind === 'tool' && live.has(id) ? '已生效' : '';
       if (status) line.append(node('span', 'agent-tool-state', status));

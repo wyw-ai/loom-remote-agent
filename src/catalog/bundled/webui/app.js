@@ -1524,7 +1524,10 @@
     } else if (pending.length) {
       for (const call of pending.filter(c=>c.status==='awaiting_approval')) {
         const review = call.access_review;
-        const title = review ? '查看授权申请 · '+(review.host_name || review.host)+' / '+review.name :
+        const title = review ? '查看授权申请 · '+[review.host_name || review.host,
+          review.name || review.target || review.ref || resources.toolLabel(call)].filter(Boolean).join(' / ') :
+          call.tool_id === 'remote_agent.apply' && call.approval_reason?.requires_approval ?
+            '查看全部能力申请 · ' + (call.approval_reason.name || call.approval_reason.id) :
           call.update_review ? '查看'+(call.update_review.operation === 'rollback' ? '回滚' : '升级')+'审批 · '+call.update_review.app :
           call.install_review ? '查看安装审批 · '+call.install_review.host : '查看审批 · '+resources.toolLabel(call);
         action(title,()=>desk.open('toolcall',call.id));

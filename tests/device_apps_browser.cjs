@@ -229,7 +229,7 @@ async function test(page) {
   await card('code-mode').locator('summary').click();
   await click(card('code-mode'),'启动');
   await submit('确认启动实例');
-  await page.getByText(/已发布到当前账号.*开发助手.*外部能力设置/).waitFor();
+  await page.getByText(/已发布到当前账号.*开发助手.*工具权限/).waitFor();
   await scope.selectOption('desk');
   assert.equal(await card('registry').locator('button').count(),0);
   await target.selectOption('desktop');

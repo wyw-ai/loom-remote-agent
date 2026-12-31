@@ -74,7 +74,7 @@ class Wakeup(unittest.TestCase):
         self.assertEqual(replay.pop("original_receipt"), receipt)
         self.assertEqual(replay, cancelled)
 
-    def test_daily_tools_do_not_grant_a_new_run(self):
+    def test_wakeup_inherited_unless_disabled(self):
         for name, settings in (
             ("standard", {}),
             ("daily", {"tools": [{"toolset": "loom.daily"}]}),
@@ -82,11 +82,15 @@ class Wakeup(unittest.TestCase):
         ):
             self.api("POST", "agents", {"id": name, **settings})
             path = f"agents/{name}/tools"
-            self.assertNotIn("set_wakeup", [t["id"] for t in self.api("GET", path)])
-            self.api("PATCH", f"agents/{name}", {"tools": [{"tool":"set_wakeup"}]})
             self.assertIn("set_wakeup", [t["id"] for t in self.api("GET", path)])
+            self.api("PATCH", f"agents/{name}", {"basic_tools_disabled": ["set_wakeup"]},
+                     token="admin-token")
+            self.assertNotIn("set_wakeup", [t["id"] for t in self.api("GET", path)])
+            self.reject(403, "PATCH", f"agents/{name}", {"basic_tools_disabled": []})
             self.api("PATCH", f"agents/{name}", {"tools": []})
             self.assertNotIn("set_wakeup", [t["id"] for t in self.api("GET", path)])
+            self.api("PATCH", f"agents/{name}", {"basic_tools_disabled": []}, token="admin-token")
+            self.assertIn("set_wakeup", [t["id"] for t in self.api("GET", path)])
 
     def test_agent_sets_and_host_resumes_session_once_after_offline_deadline(self):
         first = {"key": "report", "at": at(int(time.time()) + 600), "reason": "Review build"}

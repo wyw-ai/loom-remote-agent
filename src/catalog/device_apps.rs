@@ -87,9 +87,7 @@ impl Catalog {
         tool["source"] == "builtin"
             && (tool["id"] == NAME
                 || tool["id"] == oi_docs::NAME
-                || tool["id"]
-                    .as_str()
-                    .is_some_and(|id| access::NAMES.contains(&id)))
+                || tool["id"] == "remote_agent.access")
     }
 
     /// Resolve the official paired instance on use, never during prompt assembly.

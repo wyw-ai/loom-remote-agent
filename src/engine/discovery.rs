@@ -16,7 +16,7 @@ pub(super) fn refreshable(directory: &[Value]) -> bool {
         tool["source"] == "oi"
             || matches!(
                 tool["id"].as_str(),
-                Some("remote_agent.inspect" | "discover_capabilities" | "oi.docs")
+                Some("remote_agent.inspect" | "oi.docs")
             )
     })
 }
@@ -312,7 +312,7 @@ pub(super) fn close(messages: &mut Vec<Value>) {
 
 // An external tool cannot nominate names by returning a lookalike receipt.
 pub(super) fn activates(directory: &[Value], id: &str) -> bool {
-    matches!(id, "device_apps" | "request_access" | "select_capabilities")
+    matches!(id, "device_apps" | "remote_agent.access")
         && directory
             .iter()
             .any(|t| t["source"] == "builtin" && t["id"] == id)
@@ -331,10 +331,10 @@ pub(super) fn disclose_activation(previous: &mut Value, active: &Value, id: &str
         {
             (&result["tools"], None)
         }
-        "request_access" | "select_capabilities"
-            if result["status"] == "active"
+        "remote_agent.access"
+            if result["status"] == "allow"
+                && result["active"] == true
                 && result["kind"] == "app"
-                && result["scope"] == "run"
                 && result["revision"].is_number()
                 && result["target"].is_string() =>
         {
@@ -1076,8 +1076,8 @@ mod tests {
 
     #[test]
     fn run_access_nominates_only_confirmed_app_routes_within_the_shared_limit() {
-        let id = "request_access";
-        let mut receipt = json!({"kind":"app","status":"active","scope":"run","target":"desk/docs",
+        let id = "remote_agent.access";
+        let mut receipt = json!({"kind":"app","status":"allow","active":true,"target":"desk/docs",
             "revision":2,"added_routes":[{"name":"other","target":"lab/docs"}]});
         for n in 0..9 {
             receipt["added_routes"]
@@ -1089,9 +1089,11 @@ mod tests {
         assert!(activates(&[json!({"id":id,"source":"builtin"})], id));
         let mut visible = json!(["prior"]);
         for (field, value) in [
-            ("status", json!("denied")),
+            ("status", json!("ask")),
+            ("status", json!("ban")),
             ("revision", Value::Null),
-            ("scope", json!("other")),
+            ("active", json!(false)),
+            ("active", Value::Null),
             ("kind", json!("workspace")),
         ] {
             let mut invalid = receipt.clone();
@@ -1101,16 +1103,14 @@ mod tests {
         }
         disclose_activation(&mut visible, &Value::Null, "refresh_context", &receipt);
         assert_eq!(visible, json!(["prior"]));
-        for action in [id, "select_capabilities"] {
-            disclose_activation(&mut visible, &Value::Null, action, &receipt);
-            assert_eq!(
-                visible,
-                json!([
-                    "docs_0", "docs_1", "docs_2", "docs_3", "docs_4", "docs_5", "docs_6", "docs_7",
-                    "prior"
-                ])
-            );
-        }
+        disclose_activation(&mut visible, &Value::Null, id, &receipt);
+        assert_eq!(
+            visible,
+            json!([
+                "docs_0", "docs_1", "docs_2", "docs_3", "docs_4", "docs_5", "docs_6", "docs_7",
+                "prior"
+            ])
+        );
     }
 
     #[test]

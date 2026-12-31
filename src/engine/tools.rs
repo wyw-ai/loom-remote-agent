@@ -6,8 +6,8 @@ mod device_apps;
 pub(super) mod errors;
 mod host;
 pub(crate) mod install;
-mod refresh;
 mod management;
+mod refresh;
 mod skill_refresh;
 use crate::catalog::ToolScope;
 use crate::context::NoteReadOptions;
@@ -190,7 +190,7 @@ pub(super) async fn top(
     args: Value,
     key: &str,
     batch_size: usize,
-) -> Result<(String, Value)> {
+) -> Result<(String, String, Value)> {
     let dir = offer.directory;
     let discoverable = || w.run["refresh_base_call_id"].is_string() || discovery::enabled(dir);
     let mut args = args;
@@ -255,7 +255,13 @@ pub(super) async fn top(
     } else {
         invoke(app, w, dir, &entry).await?
     };
-    Ok((cid, output))
+    // Report the resolved ID, also when replaying a recorded call. A provider
+    // name may differ from the catalog ID and may be shared across targets.
+    Ok((
+        cid,
+        entry["tool_id"].as_str().unwrap_or_default().to_owned(),
+        output,
+    ))
 }
 fn matches_workspace(tool: &Value, project: &Value) -> bool {
     let workspace = &tool["binding"]["workspace"];
@@ -332,6 +338,9 @@ fn search(app: &App, w: &Work, directory: &[Value], call: &Value) -> Result<Valu
                 app.cfg.note_threshold,
                 result_budget(w, call),
             )?;
+            if page["items"].as_array().is_some_and(Vec::is_empty) && directory.iter().any(|t|t["id"]=="remote_agent.access"){
+                page["next"]=json!("No active match. Call remote_agent_inspect(resource='capability',view='discover') without query. Activate allow tools or request ask tools via remote_agent_access. Respect ban.");
+            }
             if let Some(docs) = oi_docs::suggest(app, &w.run, directory, &call["arguments"]) {
                 page["documentation"] = docs;
                 let raw = page.to_string();
@@ -558,10 +567,10 @@ async fn invoke(app: &App, w: &Work, dir: &[Value], call: &Value) -> Result<Valu
         if tool["source"]=="builtin" && id==crate::catalog::oi_docs::NAME {
             return oi_docs::invoke(app,&w.run,dir,args).await;
         }
-        if tool["source"]=="builtin" && matches!(id,"discover_capabilities"|"select_capabilities"|"request_access"){
+        if tool["source"]=="builtin" && access::handles(id,args){
             return access::execute(app,w,call).await;
         }
-        crate::catalog::Catalog::check_access_args(&w.run,&tool,args).map_err(anyhow::Error::msg)?;
+        crate::catalog::Catalog::check_access_binding(&w.run,&tool).map_err(anyhow::Error::msg)?;
         if install::prepare(app,w,&tool,call)?{return Ok(pending(s(call,"id")?))}
         let host_review=tool["source"]=="oi" && match app.catalog.native_config(&tool).map_err(anyhow::Error::msg)? {
             Some(endpoint) => endpoint.requires_approval(&tool),
@@ -658,7 +667,7 @@ async fn invoke(app: &App, w: &Work, dir: &[Value], call: &Value) -> Result<Valu
         }
     }.await;
     // A verified installation selects the exact instance and advances this Run.
-    if matches!(id, "select_capabilities" | "request_access")
+    if matches!(id, "remote_agent.access")
         && outcome.as_ref().is_ok_and(|v| v["revision"].is_number())
     {
         return outcome;
@@ -713,7 +722,8 @@ mod alias_tests {
     #[test]
     fn public_names_are_unambiguous_and_raw_ids_are_not_an_alternate_spelling() {
         let dir = [
-            json!({"id":"remote_agent.inspect","direct":true}),
+            json!({"id":"remote_agent.inspect","source":"builtin","direct":true}),
+            json!({"id":"remote_agent.access","source":"builtin","direct":true}),
             json!({"id":"device_apps","source":"builtin","direct":true}),
             json!({"id":"office.docs.lookup","source":"oi","model_name":"documents_lookup","direct":false}),
         ];
@@ -723,10 +733,19 @@ mod alias_tests {
             })
             .ok()
         };
-        assert_eq!(program("remote_agent_inspect"), Some("remote_agent.inspect"));
+        assert_eq!(
+            program("remote_agent_inspect"),
+            Some("remote_agent.inspect")
+        );
         assert_eq!(program("documents_lookup"), Some("office.docs.lookup"));
-        for old in ["remote_agent.inspect", "self_dget", "office.docs.lookup", "device_apps"] {
-            assert_eq!(program(old), None);
+        for unavailable in [
+            "remote_agent.inspect",
+            "remote_agent_access",
+            "self_dget",
+            "office.docs.lookup",
+            "device_apps",
+        ] {
+            assert_eq!(program(unavailable), None);
         }
     }
 

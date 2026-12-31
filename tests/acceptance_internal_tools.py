@@ -280,7 +280,7 @@ class InternalTools(unittest.TestCase):
             sid = app.api("POST", "sessions", {"agent_id": "blank"})["id"]
             before = peer.directory_reads
             read = {"app": "atlas", "doc": "spec", "connection": key}
-            peer.steps = [("discover_capabilities", {"query": "crystalpack"}),
+            peer.steps = [("remote_agent_inspect", {"resource":"capability", "view":"discover", "query": "crystalpack"}),
                           ("search_tools", {"query": "crystalpack"}), ("oi_docs", read)]
             rid = app.send(sid, "如何使用 Crystal-Pack 编写记录？")["run_id"]
             self.assertEqual(app.wait(rid, timeout=15)["status"], "completed")
@@ -314,7 +314,7 @@ class InternalTools(unittest.TestCase):
             admin("POST", f"plugins/{key}/refresh", {})
             self.assertNotIn("oi.docs", {t["id"] for t in app.api("GET", "agents/blank/tools")})
 
-    def test_oi_docs_existing_custom_agent_can_read_platform_without_discovery(self):
+    def test_oi_docs_existing_custom_agent_picks_up_platform_with_basic_tools(self):
         peer, _, env = self.start_peer(DocumentationPeer)
         peer.instances = {"docs": ["lookup"]}
         peer.reads = []
@@ -324,6 +324,7 @@ class InternalTools(unittest.TestCase):
             self.assertEqual(agent["capability_mode"], "custom")
             sid = app.api("POST", "sessions", {"agent_id": "custom"})["id"]
             before = {t["id"] for t in app.api("GET", "agents/custom/tools")}
+            self.assertTrue({"remote_agent.inspect", "remote_agent.access", "write_note"}.issubset(before))
             self.assertTrue(before.isdisjoint({"oi.docs", "discover_capabilities",
                                                 "select_capabilities", "request_access"}))
 
@@ -373,7 +374,7 @@ class InternalTools(unittest.TestCase):
             app.api("POST", "agents", {"id": "newcomer"})
             sid = app.api("POST", "sessions", {"agent_id": "newcomer"})["id"]
             read = {"app": "docs", "doc": "intro", "target": "docs"}
-            peer.steps = [("discover_capabilities", {"query": "guide"}), ("oi_docs", read)]
+            peer.steps = [("remote_agent_inspect", {"resource":"capability", "view":"discover", "query": "guide"}), ("oi_docs", read)]
             rid = app.send(sid, "Public guide")["run_id"]
             self.assertEqual(app.wait(rid, timeout=25)["status"], "completed")
             self.assertIn("Public guide", str(peer.models[0]["tools"]))
@@ -478,7 +479,32 @@ class InternalTools(unittest.TestCase):
                 self.fail("unknown HTTP outcome was recorded as terminal or lost its OI call ID")
             self.assertEqual(len(peer.calls), 3)
 
-    def test_scoped_paired_discovery_run_grant_then_execution_review(self):
+    def test_fixed_session_keeps_management_without_activating_an_unselected_action(self):
+        peer, _, env = self.start_peer()
+        peer.instances = {"docs": ["lookup", "publish"]}
+        with Instance(env) as app:
+            _, admin = self.connection(app)
+            selected = self.choices(admin, "reader")["docs"]
+            allowed = {**selected, "actions": ["lookup", "publish"]}
+            admin("PATCH", "agents/reader", {"allowed_selection": [allowed], "default_selection": []})
+            fixed = [{**selected, "actions": ["lookup"]}]
+            sid = app.api("POST", "sessions", {"agent_id": "reader", "selection": fixed})["id"]
+            acquire = {**selected, "actions": ["publish"], "reason": "publish the draft"}
+            rid = app.send(sid, "use " + json.dumps(["remote_agent_access", acquire]))["run_id"]
+            self.assertEqual(app.wait(rid)["status"], "completed")
+            names = {t["function"]["name"] for t in peer.models[0]["tools"]}
+            self.assertIn("remote_agent_inspect", names)
+            self.assertNotIn("remote_agent_access", names)
+            call, = app.api("GET", f"runs/{rid}/tool-calls")
+            # A stale model call is rejected before resolving a dispatchable tool.
+            self.assertEqual(call["tool_id"], "")
+            self.assertEqual(call["status"], "failed")
+            self.assertEqual(app.api("GET", "sessions/" + sid)["selection"], fixed)
+            permissions = admin("GET", "agents/reader/access")["items"]
+            self.assertFalse(any(row.get("pending") for row in permissions))
+            self.assertFalse(peer.calls)
+
+    def test_paired_discovery_persistent_permission_then_execution_review(self):
         peer, _, env = self.start_peer()
         peer.instances = {"docs":["lookup","publish"], "hidden":["read_file"]}
         conn = "oi-" + hashlib.sha256(b"ois-native").hexdigest()[:16]
@@ -493,12 +519,12 @@ class InternalTools(unittest.TestCase):
             self.assertFalse(app.api("GET","agents/newcomer/capabilities"))
             sid = app.api("POST", "sessions", {"agent_id":"newcomer"})["id"]
             peer.steps = [
-                ("request_access", {**choices["docs"],"actions":["lookup"],"reason":"check one item"}),
+                ("remote_agent_access", {**choices["docs"],"actions":["lookup"],"reason":"check one item"}),
                 ("docs_lookup", {"n":7}),
                 ("refresh_context", {"scopes":["tools"]}),
-                ("discover_capabilities", {"connection":key,"host":"mac","query":"viewer"}),
+                ("remote_agent_inspect", {"resource":"capability", "view":"discover", "connection":key,"host":"mac","query":"viewer"}),
             ]
-            rid = app.send(sid, 'use ["discover_capabilities",{"query":"missing"}]')["run_id"]
+            rid = app.send(sid, 'use ["remote_agent_inspect",{"resource":"capability","view":"discover","query":"missing"}]')["run_id"]
             def pending():
                 self.assertEqual(app.wait(rid, ("waiting","completed","failed"))["status"], "waiting")
                 calls = app.api("GET", "runs/" + rid + "/tool-calls")
@@ -509,9 +535,9 @@ class InternalTools(unittest.TestCase):
             self.assertEqual(visible["connection"], key)
             self.assertEqual(visible["ref"], choices["docs"]["ref"])
             self.assertEqual({a["id"] for a in visible["actions"]}, {"lookup","publish"})
-            self.assertTrue(all(a["status"]=="requestable" and a["requires_approval"]
+            self.assertTrue(all(a["status"]=="ask" and not a["active"] and a["requires_approval"]
                                 for a in visible["actions"]))
-            self.assertEqual(grant["tool_id"], "request_access")
+            self.assertEqual(grant["tool_id"], "remote_agent.access")
             self.assertFalse(peer.calls)
             path = "tool-calls/" + grant["id"] + "/approval"
             body = {"allow":True,"arguments":grant["arguments"]}
@@ -519,7 +545,7 @@ class InternalTools(unittest.TestCase):
                 app.api("POST",path,body,token="approve-token",key="ordinary")
             self.assertEqual(denied.exception.code,403)
             denied.exception.close()
-            app.api("POST",path,body,token="admin-token",key="run-grant")
+            app.api("POST",path,body,token="admin-token",key="tool-grant")
             _, action = pending()
             self.assertEqual(action["arguments"], {"n":7})
             self.assertFalse(peer.calls)
@@ -535,11 +561,29 @@ class InternalTools(unittest.TestCase):
             self.assertEqual([x["status"] for x in calls], ["completed"]*5)
             published, = calls[-1]["result"]["items"]
             self.assertEqual(published["app"], "viewer")
-            self.assertEqual(published["actions"][0]["status"], "requestable")
-            self.assertFalse(app.api("GET","agents/newcomer/capabilities"))
-            rid = app.send(sid, 'use ["docs_lookup",{}]')["run_id"]
-            self.assertEqual(app.wait(rid)["status"],"completed")
-            self.assertEqual(len(peer.calls),1)
+            self.assertEqual(published["actions"][0]["status"], "ask")
+            # The approved tool can be mounted in another session. A different
+            # member still needs consent and the host still reviews execution.
+            sid = app.api("POST", "sessions", {"agent_id":"newcomer"})["id"]
+            peer.steps = []
+            peer.search_only = True
+            rid = app.send(sid, 'use ["remote_agent_inspect",{"resource":"capability","view":"discover","query":"docs"}]')["run_id"]
+            self.assertEqual(app.wait(rid)["status"], "completed")
+            discovered, = app.api("GET", f"runs/{rid}/tool-calls")
+            row, = discovered["result"]["items"]
+            self.assertEqual({a["id"]:a["status"] for a in row["actions"]},
+                             {"lookup":"allow", "publish":"ask"})
+            peer.models.clear()
+            peer.steps = [("docs_lookup", {"n":9})]
+            lookup = {**choices["docs"], "actions":["lookup"]}
+            rid = app.send(sid, "use " + json.dumps(["remote_agent_access", lookup]))["run_id"]
+            _, action = pending()
+            self.assertTrue(action["tool_id"].endswith(".lookup"))
+            self.assertEqual(action["arguments"], {"n":9})
+            app.api("POST", f"tool-calls/{action['id']}/approval",
+                    {"allow":True, "arguments":action["arguments"]}, token="approve-token", key="op-again")
+            self.assertEqual(app.wait(rid)["status"], "completed")
+            self.assertEqual([call[1]["arguments"] for call in peer.calls], [{"n":7}, {"n":9}])
 
     def test_run_activation_keeps_new_app_signatures_when_the_fourth_action_is_selected(self):
         peer, _, env = self.start_peer()
@@ -555,17 +599,18 @@ class InternalTools(unittest.TestCase):
                 peer.calls.clear()
                 agent = "reviewed" if review else "selected"
                 choice = self.choices(admin, agent)["docs"]
-                first, added = ["lookup", "publish"], ["review", "update"]
+                first, added = ["lookup", "publish", "review"], ["update"]
                 allowed = first if review else first + added
                 admin("PATCH", f"agents/{agent}", {
                     "allowed_selection": [{**choice, "actions": allowed}], "default_selection": [],
                 })
                 sid = app.api("POST", "sessions", {"agent_id":agent})["id"]
-                activate = ("request_access", {**choice, "actions": added, "reason": "edit document"}) if review else (
-                    "select_capabilities", {**choice, "actions": added})
+                request = {**choice, "actions": added}
+                if review:
+                    request["reason"] = "edit document"
                 arguments = {"ref": "draft", "changes": {"title": "published"}}
-                peer.steps = [activate, ("docs_update", arguments)]
-                start = json.dumps(["select_capabilities", {**choice, "actions": first}])
+                peer.steps = [("remote_agent_access", request), ("docs_update", arguments)]
+                start = json.dumps(["remote_agent_access", {**choice, "actions": first}])
                 rid = app.send(sid, "use " + start)["run_id"]
 
                 def pending():
@@ -576,7 +621,7 @@ class InternalTools(unittest.TestCase):
 
                 if review:
                     grant = pending()
-                    self.assertEqual(grant["tool_id"], "request_access")
+                    self.assertEqual(grant["tool_id"], "remote_agent.access")
                     app.api("POST", f"tool-calls/{grant['id']}/approval",
                             {"allow":True, "arguments":grant["arguments"]}, token="admin-token", key="grant")
                 action = pending()
@@ -585,7 +630,7 @@ class InternalTools(unittest.TestCase):
                 self.assertFalse(peer.calls)
                 signatures = [{t["function"]["name"] for t in row["tools"]
                                if t["function"]["name"].startswith("docs_")} for row in peer.models]
-                self.assertEqual(signatures, [set(), {"docs_lookup", "docs_publish"},
+                self.assertEqual(signatures, [set(), {"docs_lookup", "docs_publish", "docs_review"},
                                                {"docs_lookup", "docs_publish", "docs_review", "docs_update"}])
                 app.api("POST", f"tool-calls/{action['id']}/approval",
                         {"allow":True, "arguments":arguments}, token="approve-token", key="execute-" + agent)
@@ -602,7 +647,7 @@ class InternalTools(unittest.TestCase):
             admin("PATCH", "agents/newcomer", {"allowed_selection":[], "default_selection":[]})
             sid = app.api("POST", "sessions", {"agent_id":"newcomer"})["id"]
             def discover():
-                rid = app.send(sid, 'use ["discover_capabilities",{}]')["run_id"]
+                rid = app.send(sid, 'use ["remote_agent_inspect",{"resource":"capability","view":"discover"}]')["run_id"]
                 self.assertEqual(app.wait(rid)["status"],"completed")
                 call, = app.api("GET", "runs/" + rid + "/tool-calls")
                 return call["result"]["items"]
@@ -620,7 +665,7 @@ class InternalTools(unittest.TestCase):
                     row, = discover()
                     self.assertEqual(row["app"],"docs")
                     self.assertEqual([a["id"] for a in row["actions"]],["lookup"])
-                    self.assertEqual(row["actions"][0]["status"],"requestable")
+                    self.assertEqual(row["actions"][0]["status"],"ask")
             self.assertFalse(peer.calls)
 
     def test_ordinary_remote_app_without_executor_needs_a_new_approval_per_call(self):
@@ -642,24 +687,25 @@ class InternalTools(unittest.TestCase):
             def invoke(name, args):
                 return app.send(sid, "use " + json.dumps([name, args]))["run_id"]
 
-            rid = invoke("discover_capabilities", {"query":"missing"})
+            rid = invoke("remote_agent_inspect", {"resource":"capability", "view":"discover", "query":"missing"})
             self.assertEqual(app.wait(rid)["status"], "completed")
             call, = app.api("GET", "runs/" + rid + "/tool-calls")
-            self.assertEqual(call["result"]["installation"]["status"], "device_management_unavailable")
+            self.assertEqual(call["result"]["status"], "no_matching_capability")
+            self.assertNotIn("installation", call["result"])
             visible, = call["result"]["visible"]["items"]
             self.assertEqual(visible["actions"], [
-                {"id":"lookup","status":"active","requires_approval":True}
+                {"id":"lookup","status":"allow","active":True,"requires_approval":True}
             ])
             self.assertNotIn("hidden", str(call["result"]))
             self.assertNotIn("use a shell", str(call["result"]))
             for field in ["host", "connection"]:
-                rid = invoke("discover_capabilities", {field:"other", "query":"docs"})
+                rid = invoke("remote_agent_inspect", {"resource":"capability", "view":"discover", field:"other", "query":"docs"})
                 self.assertEqual(app.wait(rid)["status"], "completed")
                 scoped, = app.api("GET", "runs/" + rid + "/tool-calls")
                 self.assertEqual(scoped["result"]["status"], "no_visible_target")
                 self.assertNotIn("visible", scoped["result"])
                 self.assertNotIn("docs", str(scoped["result"]))
-            rid = invoke("discover_capabilities", {"host":"Lab desktop"})
+            rid = invoke("remote_agent_inspect", {"resource":"capability", "view":"discover", "host":"Lab desktop"})
             self.assertEqual(app.wait(rid)["status"], "completed")
             miss, = app.api("GET","runs/" + rid + "/tool-calls")
             self.assertEqual(miss["result"]["status"], "no_visible_target")

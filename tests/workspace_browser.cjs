@@ -18,11 +18,24 @@ const initial = {workspace_id:'alpha',name:'Loom One',environment:'code',directo
   apps:['filesystem'],alias:'one',status:'ready',revision:'r1'};
 const agent = {owner:'qa',name:'工作助手',id:'desktop',revision:1,capability_mode:'custom',
   grants:{toolsets:['other']},
+  basic_tools_disabled:['remote_agent.dispatch'],
   tools:[{toolset:'other'}],allowed_selection:[{ref:'alpha'}], default_selection:[{ref:'alpha'}]};
 const settings = {auto_workspaces:false,revision:'r3',admitted_workspaces:['alpha']};
 const manager = {instance:'office',instance_ref:'manager',host:'mac',ready:true,actions};
 let projects = [initial], session, lastPreview;
 const requests = [], errors = [];
+const access = [
+  {id:'done',status:'allow',name:'背包',ref:'inventory',actions:['take']},
+  {id:'ban',status:'ban',name:'内置工具',ref:'builtin',actions:['plugins.install']},
+  {id:'mgr',status:'ask',name:'Agent 管理',ref:'admin',actions:['remote_agent.apply']},
+  {id:'blocked',status:'ask',name:'外部工作区',ref:'office',actions:['list_files'],request_id:'r1',pending:true},
+  {id:'new',status:'ask',name:'共享笔记',ref:'notes',actions:['read_board'],host_name:'Windows',
+    origin:'WeChat',pending:true,request_id:'r2',reason:'查上次会话的笔记'},
+  {id:'foreign',agent_id:'other',status:'allow',ref:'other',actions:['other_permission']},
+].map(record => ({agent_id:agent.id,updated_at:1700000000,...record}));
+const toolReview = {id:'call',agent_id:agent.id,session_id:'s1',run_id:'run',
+  arguments:{ref:'files',actions:['read_file'],reason:'查看原始文件'},
+  access_review:{ref:'files',name:'文档目录',actions:['read_file']}};
 function catalog() {
   return projects.filter(p => p.status === 'ready').map(p => ({
     ...ref(p.workspace_id), ...p, host:'mac', ready:true,instance_ref:'project-' + p.alias,
@@ -66,8 +79,34 @@ async function serve(route) {
   if (dest === 'openapi.json') return respond({paths:{}});
   if (dest === 'agents') return respond([agent]);
   if (dest === 'agents/desktop') {
-    if (request.method() === 'PATCH') Object.assign(agent, body);
+    if (request.method() === 'PATCH') {
+      requests.push({action:'patch-agent',body});
+      Object.assign(agent, body);
+    }
     return respond(agent);
+  }
+  if (dest === 'agents/desktop/access') {
+    requests.push({action:'read-access'});
+    return respond({items:access});
+  }
+  if (dest === 'access-requests') return respond([
+    ...(requests.some(r=>r.action==='approve-call') ? [] : [toolReview]),
+    {...toolReview,id:'other-call',agent_id:'other',access_review:{...toolReview.access_review,name:'其他申请'}},
+  ]);
+  if (dest.startsWith('agents/desktop/access/')) {
+    const [id,action] = dest.split('/').slice(-2);
+    const entry = access.find(r=>r.id===id);
+    requests.push({action,id,body,key:request.headers()['idempotency-key']});
+    assert.ok(['deny','allow','ban','ask'].includes(action));
+    assert.deepEqual(body,entry.pending ? {request_id:entry.request_id} : {});
+    entry.status = action === 'deny' ? 'ask' : action;
+    entry.pending = false;
+    delete entry.request_id;
+    return respond(entry);
+  }
+  if (dest === 'tool-calls/call/approval') {
+    requests.push({action:'approve-call',body,key:request.headers()['idempotency-key']});
+    return respond({});
   }
   if (dest === 'settings/office') {
     if (request.method() === 'PATCH') {
@@ -153,6 +192,78 @@ async function test(p) {
   await p.locator('button.desk-row').filter({hasText:'工作助手'}).click();
   const permission = key => dialog.locator('.cap-row[data-ref="' + key + '"] > .cap-line');
   const box = (key,col='allow') => permission(key).locator('input[data-col=' + col + ']');
+  await button('基础能力').click();
+  const basics = dialog.locator('#as-panel-basics');
+  await basics.getByLabel('读取会话笔记').waitFor();
+  assert.equal(await basics.locator('input:checked').count(),14);
+  assert.equal(await basics.locator('input[value^="remote_agent."]').count(),7);
+  assert.equal(await basics.getByLabel('交办任务').isChecked(),false);
+  await basics.getByLabel('读取会话笔记').uncheck();
+  assert.equal(requests.some(r=>r.action==='read-access'),false);
+  await capture('basic-capabilities');
+  await dialog.getByRole('tab',{name:'工具权限'}).click();
+  const records = dialog.locator('#as-panel-access');
+  await records.getByText('3 项待处理 · 5 个工具').waitFor();
+  const row = name => records.getByRole('article').filter({hasText:name});
+  const control = (tool,action) => button(action,row(tool));
+  const active = async (tool,action) =>
+    row(tool).getByRole('button',{name:action,exact:true,pressed:true}).waitFor();
+  await active('take','放行');
+  await active('plugins.install','禁止');
+  await active('remote_agent.apply','待询问');
+  assert.ok(await row('remote_agent.apply').getByText(/仅影响对其他 Agent/).isVisible());
+  assert.equal(await records.getByText('其他申请').count(),0);
+  assert.equal(await records.getByText('other_permission').count(),0);
+  await row('read_board').locator('summary').click();
+  assert.ok(await records.getByText('来源 · WeChat').isVisible());
+  assert.ok(await records.getByText('实例 · notes').isVisible());
+  await capture('tool-permissions');
+  const filter = records.getByLabel('筛选工具权限');
+  await filter.selectOption('pending');
+  assert.equal(await records.getByRole('article').count(),3);
+  const originalViewport = p.viewportSize();
+  await p.setViewportSize({width:375,height:780});
+  await assertFitsHorizontally(p,'#desk-form','.as-nav','.as-access','.as-grant','.as-states');
+  await capture('tool-permissions-mobile');
+  await p.setViewportSize({width:320,height:640});
+  await assertFitsHorizontally(p,'#desk-form','.as-nav','.as-access','.as-grant','.as-states');
+  await control('read_board','拒绝本次').click();
+  await records.getByText('2 项待处理 · 5 个工具').waitFor();
+  assert.equal(await row('read_board').count(),0);
+  await filter.selectOption('ask');
+  await active('read_board','待询问');
+  assert.equal(await control('read_board','拒绝本次').count(),0);
+  await filter.selectOption('');
+  const search = records.getByRole('searchbox');
+  await search.fill('windows');
+  await search.press('Enter');
+  assert.ok(await dialog.isVisible());
+  assert.equal(await records.getByRole('article').count(),1);
+  await control('read_board','放行').click();
+  await active('read_board','放行');
+  await search.fill('');
+  await p.setViewportSize(originalViewport);
+  await control('list_files','禁止').click();
+  await active('list_files','禁止');
+  assert.equal(await control('list_files','拒绝本次').count(),0);
+  await control('list_files','待询问').click();
+  await active('list_files','待询问');
+  await control('remote_agent.apply','放行').click();
+  await active('remote_agent.apply','放行');
+  await control('read_file','放行').click();
+  await records.getByText('0 项待处理 · 5 个工具').waitFor();
+  const decisions = requests.filter(r=>['allow','ask','ban','deny','approve-call'].includes(r.action));
+  assert.deepEqual(decisions.map(r=>r.action),['deny','allow','ban','ask','allow','approve-call']);
+  assert.deepEqual(decisions.map(r=>r.body),[{request_id:'r2'},{},{request_id:'r1'},{},{},{allow:true,arguments:toolReview.arguments}]);
+  assert.ok(decisions.every(r=>r.key));
+  assert.equal(new Set(decisions.map(r=>r.key)).size,decisions.length);
+  await button('保存',dialog).click();
+  await dialog.waitFor({state:'hidden'});
+  assert.deepEqual(requests.find(r=>r.action==='patch-agent').body,
+    {expected_revision:1,basic_tools_disabled:['remote_agent.dispatch','read_note']});
+  assert.equal(agent.capability_mode,'custom');
+  assert.deepEqual(agent.tools,[{toolset:'other'}]);
+  assert.deepEqual(agent.default_selection,[{ref:'alpha'}]);
   await button('能力模式').click();
   const mode = name => dialog.getByRole('radio',{name,exact:true});
   assert.ok(await mode('自定义').isChecked());

@@ -1,13 +1,42 @@
-//! The same six input contracts are used for local runs and published instances.
+//! Local and remote Agent contracts.
 use super::*;
+fn access_schema() -> Value {
+    let text=json!({"type":"string","minLength":1,"maxLength":512});
+    json!({"type":"object","additionalProperties":false,
+        "description":"Manage your own tool permissions. Call alone. Find exact ref and action IDs with remote_agent_inspect(resource=capability, view=discover) or view=access for administrator and built-in tools. For both allow and ask use operation=acquire with ref, actions and reason. An allowed tool activates without asking. For ask, request one tool and wait for the user's actual reply. On a trusted reply use request_id and operation allow or deny. Deny means this time only. Use ban only on explicit prohibition, unban to lift it back to ask. Decisions persist across conversations. Never request a banned tool.",
+        "properties":{"ref":text,"actions":{"type":"array","items":text,"minItems":1,"maxItems":64,"uniqueItems":true},
+        "operation":{"type":"string","enum":["acquire","allow","deny","ban","unban"]},
+        "reason":text,"request_id":text},
+        "oneOf":[{"required":["ref","actions"],"properties":{"operation":{"enum":["acquire","ban","unban"]}},"not":{"required":["request_id"]}},
+        {"required":["request_id","operation"],"properties":{"operation":{"enum":["allow","deny","ban"]}},"not":{"anyOf":[{"required":["ref"]},{"required":["actions"]},{"required":["reason"]}]}}]})
+}
+// A delegated caller may propose one tool for a named Agent, but may
+// never submit evidence or make a decision on behalf of a local user.
+pub(crate) fn published_schema(action: &str, fixed: bool) -> anyhow::Result<Value> {
+    if action != "access" || fixed {
+        return management_schema(action, fixed);
+    }
+    let text = json!({"type":"string","minLength":1,"maxLength":512});
+    Ok(json!({
+        "type":"object","additionalProperties":false,
+        "description":"Request one tool for a delegated Agent. Use an existing session_id owned by target, the exact ref and one action ID. Approval applies to this Agent across sessions. Only allow permits use. If pending, wait for the owner. Never retry a ban.",
+        "properties":{
+            "target":text, "session_id":text, "ref":text, "reason":text,
+            "actions":{"type":"array","items":text,"minItems":1,"maxItems":1},
+            "operation":{"type":"string","const":"acquire"}
+        },
+        "required":["target","session_id","ref","actions","reason"]
+    }))
+}
 
 pub(crate) fn management_schema(action: &str, fixed: bool) -> anyhow::Result<Value> {
     let (required, optional, description) = match (action, fixed) {
         ("inspect", false) => (
             "",
-            "resource target view query fields kind cursor limit toolset",
+            "resource target view query fields kind cursor limit toolset connection host",
             "Read visible agent, session, run, capability or runtime details. Use view list/get/history/capabilities/tools/toolsets/models/workspaces/apps/plugins/plugin/docs. Omit target to list, or use self for this Agent.",
         ),
+        ("access", false) => return Ok(access_schema()),
         ("preview", false) => (
             "resource operation",
             "target desired revision routing_cases",
@@ -92,6 +121,10 @@ pub(super) fn operation(action: &str, args: &Value) -> Result<&'static str> {
     let op = args["operation"].as_str().unwrap_or("");
     let resource = args["resource"].as_str().unwrap_or("agent");
     let scope = match action {
+        "access" => match op {
+            "" | "acquire" => "capability.acquire",
+            _ => return Err(invalid("unsupported capability operation")),
+        },
         "inspect" => match (resource, view, target) {
             ("agent", "" | "list", false) => "agent.list",
             ("agent", "" | "get", true) => "agent.read",
@@ -141,4 +174,39 @@ pub(super) fn operation(action: &str, args: &Value) -> Result<&'static str> {
         _ => return Err(StoreError::NotFound),
     };
     Ok(scope)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delegated_access_requires_a_session_and_cannot_assert_local_consent() {
+        let remote =
+            jsonschema::validator_for(&published_schema("access", false).unwrap()).unwrap();
+        assert!(published_schema("access", true).is_err());
+        let request = json!({"target":"writer", "session_id":"meeting", "ref":"editor",
+            "actions":["draft"], "reason":"prepare a summary"});
+        assert!(remote.is_valid(&request));
+        assert_eq!(operation("access", &request).unwrap(), "capability.acquire");
+        for key in ["target", "session_id", "ref", "actions", "reason"] {
+            let mut missing = request.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert!(!remote.is_valid(&missing));
+        }
+        for key in ["evidence", "scope", "resource", "request_id", "new_file", "duration_seconds"] {
+            let mut extra = request.clone();
+            extra[key] = "unexpected".into();
+            assert!(!remote.is_valid(&extra));
+        }
+        let mut modified = request.clone();
+        modified["actions"] = json!(["draft", "delete"]);
+        assert!(!remote.is_valid(&modified));
+        let mut modified = request;
+        for op in ["allow", "deny", "ban", "ask", "release", "revoke"] {
+            modified["operation"] = op.into();
+            assert!(!remote.is_valid(&modified));
+            assert!(operation("access", &modified).is_err());
+        }
+    }
 }
