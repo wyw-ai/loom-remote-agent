@@ -784,7 +784,11 @@ async fn route(
             }
             // Server-stamped, derived from credentials, never from rendered message text.
             body.as_object_mut().unwrap().remove("_trusted_origin");
-            if let Some(source) = who.source_id.as_ref().filter(|_| who.source) {
+            if let Some(source) = body["source"].as_str()
+                && !matches!(source, "" | "user" | "loom" | "chat")
+                && (who.admin || (who.source && who.source_id.as_deref() == Some(source)))
+                && body["metadata"]["conversation_id"].as_str().is_some_and(|id| !id.trim().is_empty())
+            {
                 body["_trusted_origin"] = json!(source);
             }
             Ok(db.post_event(o, body, key)?)

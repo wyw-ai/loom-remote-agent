@@ -56,7 +56,7 @@ Code Mode 的 Lua 通过 `return` 返回值或表。运行时没有 `print`，�
 | --- | --- |
 | `remote_agent_inspect({resource:"capability",view:"discover",query?,connection?,host?})` | 查看同一账户可发现的设备、项目和应用。按 `ref` 和动作 ID 核对工具，区分 `allow`、`ask`、`ban` 与当前装配标记 `active`。不返回本地路径、令牌或执行绑定。 |
 | `remote_agent_access({ref,actions})` | 单独调用，可装配已放行的工具。禁止的工具不能使用或再次申请。 |
-| `remote_agent_access({ref,actions,reason})` | 对待询问工具说明申请用途。管理台能处理挂起的申请。可信入口使用 `request_id` 和 `operation` 处理发言人的同意、拒绝或禁止，见[工具权限](agent-access.md)。 |
+| `remote_agent_access({ref,actions,reason})` | 对待询问工具说明申请用途。管理台能处理挂起的申请。助手从原会话收到明确回复后，使用 `request_id` 和 `operation` 办理同意、拒绝或禁止，见[工具权限](agent-access.md)。 |
 | 继续 | 核对 Agent、会话、目标、目录版本和动作绑定。在目标已装入后使用 `target`，避免混用同名工具。显式会话选择、上游授权和执行审批继续生效。Code Mode 遵守相同范围。刷新不增加授权。 |
 
 使用管理台[工具权限](agent-access.md)查看每件工具的状态。对于等待管理台审批的工具调用，用 `GET /api/access-requests` 查询未完成的申请，支持 `agent_id`、`chat_scope`。通过 `POST /api/tool-calls/{id}/approval` 提交原始 arguments、allow 和幂等键。Chat 由可信收件记录定位，只展示当前对话中可管理 Agent 的申请。

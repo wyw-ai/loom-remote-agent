@@ -1,68 +1,112 @@
-"""Exercise the same named-source provisioning path as the RA launcher."""
+"""Tool permissions through existing event and delivery APIs on an isolated RA."""
 import json
-import sys
-import tempfile
 import unittest
-from pathlib import Path
-from urllib.error import HTTPError
 
+from acceptance_context import Provider, answer, tool
+from acceptance_prompt_events import scripted
 from harness import Instance
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import deploy
+
+def access(operation, request_id=None, member="remote_agent.track"):
+    args = {"operation": operation}
+    if request_id:
+        args["request_id"] = request_id
+    else:
+        args.update(ref="admin", actions=[member])
+    if operation == "acquire":
+        args["reason"] = "Check the shared task"
+    return tool("remote_agent_access", args)
 
 
 class EventAccess(unittest.TestCase):
-    def test_named_source_only_marks_its_own_event(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            app = Instance(start=False)
-            speaker = dict(owner="qa", source="example", conversation="c", sender="person")
-            app.env.update(LOOM_OI_LOCAL_OWNER="qa", LOOM_EVENT_SOURCES="example,another",
-                           LOOM_ACCESS_AUTHORITY_JSON=json.dumps([speaker]))
-            initial = app.env.copy()
-            deploy.bind_event_sources(root, app.env)
-            header = (root / "source-example.header").read_text()
-            access = header.removeprefix("Authorization: Bearer ")
-            self.assertNotEqual(header, (root / "source-another.header").read_text())
-            self.assertEqual(json.loads(app.env["LOOM_AUTH_JSON"])[access],
-                             dict(owner="qa", source=True, source_id="example"))
-            self.assertEqual(json.loads(app.env["LOOM_ACCESS_AUTHORITY_JSON"]), [speaker])
-            again = initial.copy()
-            deploy.bind_event_sources(root, again)
-            self.assertEqual(again["LOOM_AUTH_JSON"], app.env["LOOM_AUTH_JSON"])
-            with app.start():
-                event = {"source": "example", "content": "yes", "_trusted_origin": "spoof",
-                         "metadata": {"conversation_id": "c", "origin_messages": [
-                             {"id": "m1", "sender": "person", "text": "yes"}]}}
-                normal = app.api("POST", "events", event, "admin-token", "normal")
-                self.assertNotIn("_trusted_origin", normal)
-                actual = app.api("POST", "events", event, access, "trusted")
-                self.assertEqual(actual.get("_trusted_origin"), "example")
-                with self.assertRaises(HTTPError) as failure:
-                    app.api("POST", "events", dict(event, source="another"), access, "mismatch")
-                failure.exception.close()
-                with self.assertRaises(HTTPError) as failure:
-                    app.api("GET", "agents/assistant/access", token=access)
-                failure.exception.close()
+    def setUp(self):
+        self.provider = Provider()
+        self.addCleanup(self.provider.stop)
+        route = {"model": "fixture",
+                 "base_url": f"http://127.0.0.1:{self.provider.http.server_port}/v1"}
+        self.app = Instance({
+            "LOOM_WORKERS": "1",
+            "LOOM_DEFAULT_MODEL": "fixture",
+            "LOOM_MODEL_ROUTES": json.dumps({"fixture": route}),
+        })
+        self.addCleanup(self.app.__exit__, None, None, None)
+        self.api = self.app.api
+        self.api("POST", "agents", {"id": "helper"})
+        self.sid = self.api("POST", "sessions", {"agent_id": "helper"})["id"]
 
-    def test_reject_duplicate_reserved_and_path_names(self):
-        with tempfile.TemporaryDirectory() as directory:
-            for ids in ["foo,foo", "foo,../foo", "user", "loom", "chat", "a,,b"]:
-                with self.assertRaises(ValueError):
-                    deploy.bind_event_sources(Path(directory), dict(
-                        LOOM_EVENT_SOURCES=ids, LOOM_AUTH_JSON="{}", LOOM_OI_LOCAL_OWNER="qa"))
-            self.assertFalse(list(Path(directory).iterdir()))
+    def state(self, member="remote_agent.track"):
+        rows = self.api("GET", "agents/helper/access", token="admin-token")["items"]
+        return next(r for r in rows if r["ref"] == "admin" and r["actions"] == [member])
 
-    def test_only_exact_local_speakers_and_no_tool_or_phrase_policy(self):
-        speaker = dict(owner="qa", source="example", conversation="c", sender="person")
-        with tempfile.TemporaryDirectory() as directory:
-            for bad in [speaker, [{}], [dict(speaker, owner="other")],
-                        [dict(speaker, source="elsewhere")], [dict(speaker, sender="*")],
-                        [dict(speaker, conversation=" ")], [dict(speaker, actions=["read"])],
-                        [dict(speaker, responses=["yes"])]]:
-                with self.subTest(authorities=bad), self.assertRaises(ValueError):
-                    deploy.bind_event_sources(Path(directory), dict(
-                        LOOM_EVENT_SOURCES="example", LOOM_AUTH_JSON="{}", LOOM_OI_LOCAL_OWNER="qa",
-                        LOOM_ACCESS_AUTHORITY_JSON=json.dumps(bad)))
-            self.assertFalse(list(Path(directory).iterdir()))
+    def turn(self, text, *steps, session=None, room="table", source="game", token="admin-token"):
+        self.provider.respond = scripted(*steps, answer("done"))
+        event = self.api("POST", "events", {
+            "source": source, "content": text, "metadata": {"conversation_id": room}
+        }, token=token)
+        delivery = self.api("POST", f"events/{event['id']}/deliveries", {
+            "target": {"session_id": session or self.sid}, "action": "start_run"
+        })
+        rid = delivery["run_id"]
+        run = self.app.wait(rid, ("completed", "failed", "waiting"), timeout=30)
+        self.assertEqual(run["status"], "completed", (run.get("error"), self.provider.errors))
+        calls = self.api("GET", f"runs/{rid}/tool-calls")
+        self.assertEqual(len(calls), len(steps))
+        return [c["status"] for c in calls]
+
+    def test_plain_conversation_denial_approval_and_prohibition(self):
+        self.assertEqual(self.turn("Check the task", access("acquire")), ["completed"])
+        request = self.state()
+        self.assertEqual(request["status"], "ask")
+        self.assertTrue(request["pending"])
+        self.turn("Skip it for now", access("deny", request["request_id"]))
+        self.assertEqual(self.state()["status"], "ask")
+        self.assertFalse(self.state()["pending"])
+        self.turn("Try again", access("acquire"))
+        second = self.state()["request_id"]
+        self.assertNotEqual(request["request_id"], second)
+        self.turn("Go ahead", access("allow", second))
+        self.assertEqual(self.state()["status"], "allow")
+        self.turn("Never check tasks again", access("ban"))
+        self.assertEqual(self.state()["status"], "ban")
+        self.turn("Lift the prohibition", access("unban"))
+        self.assertEqual(self.state()["status"], "ask")
+
+    def test_only_a_later_input_from_the_same_conversation_can_resolve(self):
+        def reply_to_own_request(payload):
+            reply = next(m for m in reversed(payload["messages"]) if m["role"] == "tool")
+            return access("allow", json.loads(reply["content"])["request_id"])
+
+        status = self.turn("Check the task", access("acquire"), reply_to_own_request)
+        self.assertEqual(status, ["completed", "failed"])
+        rid = self.state()["request_id"]
+        other = self.api("POST", "sessions", {"agent_id": "helper"})["id"]
+        for options in [{"room": "elsewhere"}, {"session": other}, {"source": "different"}]:
+            with self.subTest(options=options):
+                self.assertEqual(self.turn("Go ahead", access("allow", rid), **options), ["failed"])
+                self.assertEqual(self.state()["request_id"], rid)
+        status = self.turn("Go ahead", access("allow", rid),
+                           access("ban", member="remote_agent.control"))
+        self.assertEqual(status, ["completed", "failed"])
+        self.assertEqual(self.state()["status"], "allow")
+        self.assertEqual(self.state("remote_agent.control")["status"], "ask")
+
+    def test_existing_named_source_and_regular_admin_approval(self):
+        # The publisher can use an existing named source. Delivery still goes
+        # through the account that owns the session.
+        options = {"source": "build-ci", "token": "ci-source"}
+        self.turn("Check the task", access("acquire"), **options)
+        self.turn("Proceed", access("allow", self.state()["request_id"]), **options)
+        self.assertEqual(self.state()["status"], "allow")
+
+        # An ordinary native request retains the management console review.
+        self.provider.respond = scripted(access("acquire", member="remote_agent.control"),
+                                         answer("done"))
+        rid = self.app.send(self.sid, "Manage this run")["run_id"]
+        run = self.app.wait(rid, ("completed", "failed", "waiting"), timeout=30)
+        self.assertEqual(run["status"], "waiting")
+        calls = self.api("GET", f"runs/{rid}/tool-calls")
+        self.assertEqual([c["status"] for c in calls], ["awaiting_approval"])
+
+
+if __name__ == "__main__":
+    unittest.main()

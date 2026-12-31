@@ -22,7 +22,7 @@
 
 查询当前可用操作时，调用 `remote_agent_inspect({"resource":"capability","view":"discover"})`，需要时传 `query`、`host` 或 `connection` 缩小范围。用返回的 `ref` 和动作 ID，不猜设备名或权限。`view=apps` 用于浏览配置，`view=access` 用于查申请与授权。
 
-按 `allow`、`ask`、`ban` 三种状态判断能否使用和申请，`active` 表示当前是否已经加载。待询问时向用户说明要用哪件工具和用途。收到可信用户的回复后用 `request_id` 和 `operation=allow`、`deny` 或 `ban` 办理。未决申请不授予权限。用户直接要求禁止或解除禁止时，按 `ref` 和 `actions` 提交 `ban` 或 `unban`。模型理解用户的决定。服务器核验当前输入的来源、发言人、会话和对应申请，拒绝重复使用同一决定。详情见[工具权限与原消息核验](agent-access.md)。
+按 `allow`、`ask`、`ban` 三种状态判断能否使用和申请，`active` 表示当前是否已经加载。待询问时向用户说明要用哪件工具和用途。收到原会话中后续的明确回复后用 `request_id` 和 `operation=allow`、`deny` 或 `ban` 办理。未决申请不授予权限。用户直接要求禁止或解除禁止时，按 `ref` 和 `actions` 提交 `ban` 或 `unban`。模型理解用户的决定。服务器核验当前真实输入与申请的来源、会话和先后顺序，一条回复只能处理一项申请。详情见[工具权限与原会话答复](agent-access.md)。
 
 ### 交办结果核对
 

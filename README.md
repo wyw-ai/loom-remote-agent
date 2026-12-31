@@ -73,7 +73,7 @@ cargo run --locked
 
 新装站点在唯一可信管理员名下生成全量 Loom。常规新建的 Agent 默认使用标准能力，可维护自写指令和交办任务。在设置中选择标准、自定义或全量，查看实际授权和会话选择。当前部署使用同一套[七个管理动作](docs/spec/reference/agent-management.md#actions)，无需先连接 OIS。要让其他应用或另一套 RA 管理本站，可按范围发布 `remote-agent` OIApp。[绘图助手与验收](docs/spec/goals/agent-management.md) · [已有数据迁移](docs/spec/reference/agent-management.md#migration)
 
-新建和已有助手默认都能查会话、记笔记、安排唤醒、管理获准的资源。接入 OI 文档后也能查阅相应说明。管理员可逐项关闭基础工具。遇到缺少的能力时，助手用 `inspect` 查找，再用 `access` 申请。微信或游戏里的用户可以在原对话答复，RA 按[授权规则](docs/spec/reference/agent-access.md)核实原消息和可用范围。
+新建和已有助手默认都能查会话、记笔记、安排唤醒、管理获准的资源。接入 OI 文档后也能查阅相应说明。管理员可逐项关闭基础工具。遇到缺少的能力时，助手用 `inspect` 查找，再用 `access` 申请。微信和游戏复用已有消息入口。用户在原对话答复，助手理解意愿，RA 按[工具权限规则](docs/spec/reference/agent-access.md)核对原会话和后续输入。
 
 当前对话的一轮回复完成后，如果输入框为空且没有待发图片，WebUI 会自动请求一次下一句推荐。灰色占位文字只作提示，按 Tab 或点「采纳」可填入草稿，编辑后再发送。按 Esc 或直接打字即可忽略。已有草稿、运行失败或取消时跳过，打开历史会话不会补跑。需要时仍可点「推荐」手动生成。
 

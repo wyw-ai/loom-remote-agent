@@ -83,21 +83,21 @@ fn a_model_cannot_approve_its_own_request_or_supply_a_legacy_scope() -> Result<(
 }
 
 #[test]
-fn plain_text_requests_are_unambiguous_and_bound_to_their_speaker() -> Result<()> {
+fn plain_text_requests_are_unambiguous_and_bound_to_their_conversation() -> Result<()> {
     let db = Store::open(":memory:")?;
     let _ = tests::setup(&db);
-    let ask = |speaker: &str, tool: &str| {
+    let ask = |room: &str, tool: &str| {
         let review = json!({"ref":"app","members":[tool],"reason":"personal note"});
-        let source = json!({"session_id":"s","source":"chat","conversation":"c","sender":speaker});
+        let source = json!({"session_id":"s","source":"chat","conversation":room});
         db.tx(|c| request_tool(c, "u", "reader", &review, &source))
     };
-    let first = ask("alice", "read")?;
+    let first = ask("room1", "read")?;
     assert!(first["request_id"].is_string());
-    assert_eq!(ask("alice", "read")?, first);
-    assert!(ask("alice", "write").is_err());
-    let elsewhere = ask("bob", "read")?;
+    assert_eq!(ask("room1", "read")?, first);
+    assert!(ask("room1", "write").is_err());
+    let elsewhere = ask("room2", "read")?;
     assert_eq!(elsewhere["pending"], true);
     assert!(elsewhere["reason"].is_null() && elsewhere["request_id"].is_null());
-    assert!(ask("bob", "write")?["request_id"].is_string());
+    assert!(ask("room2", "write")?["request_id"].is_string());
     Ok(())
 }

@@ -165,7 +165,9 @@ class DeploymentManagement(unittest.TestCase):
         previous = list(migrate_management.PREVIOUS)
         self.assertEqual(len(previous), 28)
         on_disk=migrate_management.convert({"caller_agents":["a"],"actions":previous})
-        self.assertEqual(set(on_disk["actions"]),deploy.MANAGEMENT_ACTIONS)
+        # Old policies never delegated tool requests. Upgrading must not grant them.
+        self.assertEqual(set(on_disk["actions"]), deploy.MANAGEMENT_ACTIONS - {"access"})
+        self.assertNotIn("capability.acquire", on_disk["operations"])
         self.assertFalse(set(on_disk["operations"])-deploy.MANAGEMENT_OPERATIONS)
 
     def test_policy_requires_specific_actions_and_credentials(self):

@@ -122,16 +122,16 @@ fn request_tool(
     if row["status"] != "ask" {
         return Ok(visible(&row));
     }
-    // Only a reply from the original conversation and sender can settle a
+    // Only a reply from the original conversation can settle a
     // request. Never send its reason or receipt to another conversation.
-    let same_speaker = |other: &Value| {
-        ["session_id", "source", "conversation", "sender"]
+    let same_thread = |other: &Value| {
+        ["session_id", "source", "conversation"]
             .iter()
             .all(|k| other["proposal"][*k] == source[*k])
     };
     if row["pending"] == true {
         let mut result = visible(&row);
-        if !same_speaker(&row) {
+        if !same_thread(&row) {
             for k in ["reason", "request_id"] {
                 result.as_object_mut().unwrap().remove(k);
             }
@@ -139,10 +139,10 @@ fn request_tool(
         return Ok(result);
     }
     // A plain-text answer should never have two possible targets.
-    if source["sender"].is_string()
+    if source["conversation"].is_string()
         && rows(c, owner, agent)?
             .iter()
-            .any(|r| r["pending"] == true && same_speaker(r))
+            .any(|r| r["pending"] == true && same_thread(r))
     {
         return Err(conflict(
             "finish the pending tool request in this conversation first",
@@ -195,7 +195,6 @@ fn same_context(row: &Value, run: &Value, o: &Value) -> bool {
         && p["session_id"] == run["session_id"]
         && p["source"] == o["source"]
         && p["conversation"] == o["conversation"]
-        && verified_sender(o).is_some_and(|s| p["sender"] == s)
 }
 
 impl Store {
@@ -266,26 +265,25 @@ impl Store {
             Ok(v)
         })
     }
-    pub(crate) fn reply_channel(&self, run: &Value) -> Result<Option<(bool, Vec<Value>)>> {
+    pub(crate) fn reply_channel(&self, run: &Value) -> Result<Option<Vec<Value>>> {
         self.read(|c| {
             let Some(o) = origin(c, run)? else {
                 return Ok(None);
             };
             let owner = field(run, "owner")?;
             let agent = field(run, "agent_id")?;
-            let enabled = authorized(owner, &o)?;
             let pending = rows(c, owner, agent)?
                 .iter()
                 .filter(|r| same_context(r, run, &o))
                 .map(visible)
                 .collect();
-            Ok(Some((enabled, pending)))
+            Ok(Some(pending))
         })
     }
     pub(crate) fn request_tool(&self, run: &Value, review: &Value) -> Result<Value> {
         self.tx(|c|{
             let o=origin(c,run)?.unwrap_or_default();
-            let p=json!({"event":o["event"],"source":o["source"],"conversation":o["conversation"],"sender":verified_sender(&o),"session_id":run["session_id"]});
+            let p=json!({"event":o["event"],"source":o["source"],"conversation":o["conversation"],"session_id":run["session_id"]});
             request_tool(c,field(run,"owner")?,field(run,"agent_id")?,review,&p)
         })
     }
@@ -325,9 +323,9 @@ impl Store {
                 let mut matching = entries
                     .iter()
                     .filter(|v| same_context(v, run, &o) && v["request_id"] == rid);
-                let v = matching.next().ok_or_else(|| {
-                    conflict("no matching request from this conversation and sender")
-                })?;
+                let v = matching
+                    .next()
+                    .ok_or_else(|| conflict("no matching request from this conversation"))?;
                 if !matches!(op, "allow" | "deny" | "ban") {
                     return Err(conflict("expected allow, deny or ban"));
                 }

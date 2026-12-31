@@ -47,12 +47,7 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
                     .map_err(anyhow::Error::msg)?);
             }
             let mut ledger = app.db.access_rows(s(run, "owner")?, s(run, "agent_id")?)?;
-            let pending = app
-                .db
-                .reply_channel(run)?
-                .filter(|(trusted, _)| *trusted)
-                .map(|(_, items)| items)
-                .unwrap_or_default();
+            let pending = app.db.reply_channel(run)?.unwrap_or_default();
             if let Some(items) = ledger["items"].as_array_mut() {
                 let query = call["arguments"]["query"]
                     .as_str()
@@ -172,17 +167,15 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
         return Ok(receipt);
     }
     if review["needs_admin"] == true {
-        if let Some((can_reply, _)) = app.db.reply_channel(run)? {
+        if app.db.reply_channel(run)?.is_some() {
             let mut row = app.db.request_tool(run, &review)?;
             row.as_object_mut().unwrap().remove("id");
             row["next"] = json!(if row["pending"] != true {
                 "Permissions changed. Inspect the current status before proceeding."
             } else if row["request_id"].is_null() {
                 "Already requested elsewhere. Do not ask again here."
-            } else if can_reply {
-                "Ask once for this tool. Say permission persists until revoked, in a short plain-text reply. End this turn. Do not show IDs. On an actual response call remote_agent_access with request_id and operation allow, deny (this time), or ban (explicit prohibition). Never act until allowed."
             } else {
-                "Wait for the owner in Agent settings → Tool permissions. Do not retry."
+                "Ask once for this tool. Say permission persists until revoked, in a short plain-text reply. End this turn. Do not show IDs. On an actual response call remote_agent_access with request_id and operation allow, deny (this time), or ban (explicit prohibition). Never act until allowed."
             });
             return Ok(row);
         }

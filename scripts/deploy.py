@@ -47,42 +47,6 @@ def secret(root, name):
     return provision(root / name, secrets.token_hex(32))
 
 
-def bind_event_sources(root, env):
-    """Opt in named event producers without delegating the management identity."""
-    names = env.get("LOOM_EVENT_SOURCES", "").strip()
-    sources = [s.strip() for s in names.split(",")] if names else []
-    if len(set(sources)) != len(sources) or any(
-        not re.fullmatch(r"[a-z][a-z0-9_-]{0,62}", s) or s in {"user", "loom", "chat"}
-        for s in sources
-    ):
-        raise ValueError("LOOM_EVENT_SOURCES requires distinct external source IDs")
-    # Validate speaker identities before provisioning anything. No tools or
-    # approval phrases belong in this list, and the producer remains source-only.
-    authorities = json.loads(env.get("LOOM_ACCESS_AUTHORITY_JSON") or "[]")
-    if not isinstance(authorities, list) or any(
-        not isinstance(a, dict)
-        or a.keys() != {"owner", "source", "conversation", "sender"}
-        or any(not isinstance(v, str) or v.strip() in {"", "*"} for v in a.values())
-        or a["owner"] != env.get("LOOM_OI_LOCAL_OWNER")
-        or a["source"] not in sources
-        for a in authorities
-    ):
-        raise ValueError("LOOM_ACCESS_AUTHORITY_JSON requires exact local speaker identities on named event sources")
-    if not sources:
-        return
-    identities = json.loads(env["LOOM_AUTH_JSON"])
-    owner = env["LOOM_OI_LOCAL_OWNER"]
-    prefix = "Authorization: Bearer "
-    for source in sources:
-        line = provision(root / ("source-" + source + ".header"),
-                         prefix + secrets.token_hex(32))
-        token = line.removeprefix(prefix)
-        if not line.startswith(prefix) or not re.fullmatch("[a-f0-9]{64}", token) or token in identities:
-            raise ValueError("invalid or duplicate named event source credential")
-        identities[token] = {"owner": owner, "source": True, "source_id": source}
-    env["LOOM_AUTH_JSON"] = json.dumps(identities)
-
-
 def config(root, name, data):
     return json.loads(provision(root / name, json.dumps(data, indent=2)))
 
@@ -907,8 +871,6 @@ def launch(args, stack):
                 if k.upper() in names or k.startswith("LC_")
             }
         env.update(json.loads((state / role / "env.json").read_text(encoding="utf-8")))
-        if role == "ra":
-            bind_event_sources(state / "ra", env)
         if reuse and env.get("LOOM_REDIS_URL"):
             env.setdefault("LOOM_REDIS_STREAM", f"loom:{env['LOOM_NAMESPACE']}:events")
         if not compose and not reuse:
