@@ -883,15 +883,15 @@ window.createLoomChat = function createLoomChat(client, node, open, configure, a
     }
     // These are private controls for the administrator, never Chat messages.
     const approvals=node('aside','lc-requests');
-    approvals.setAttribute('aria-label','本次运行的授权申请');
+    approvals.setAttribute('aria-label','当前聊天的授权申请');
     approvals.setAttribute('aria-live','polite');
     let checking=false, revision=0;
     const cards=new Map();
     function approvalCard(call, agent) {
       const info=access.summary(call.access_review);
       const error=errorBox();
-      const approve=button('允许本次运行',()=>decide(true),'desk-button primary');
-      const reject=button('拒绝',()=>decide(false));
+      const approve=button('放行',()=>decide(true),'desk-button primary');
+      const reject=button('拒绝本次',()=>decide(false));
       const reason=node('input','');
       reason.maxLength=240;
       reason.placeholder='只写操作边界，请勿填写凭据';
@@ -901,10 +901,9 @@ window.createLoomChat = function createLoomChat(client, node, open, configure, a
       const row=panel('article','lc-request',
         panel('div','lc-request-body',
           panel('div','lc-request-title',avatar(agent.actor),node('strong','',label(agent.actor)+' 申请使用 '+info.resource)),
-          node('div','',info.host+' · '+info.actions),
-          info.writeLimit && node('div','lc-write-limit',info.writeLimit),
+          node('div','',[info.host, info.actions].filter(Boolean).join(' · ')),
           call.access_review.reason && muted('申请原因 · '+call.access_review.reason),
-          node('small','lc-request-scope',info.scope),note,error),
+          node('small','lc-request-effect',info.effect),note,error),
         panel('div','lc-request-controls',reject,approve));
       async function decide(allow) {
         if (signal.aborted || !row.isConnected || reject.disabled || (allow && approve.disabled) || !access.available() ||
@@ -920,7 +919,7 @@ window.createLoomChat = function createLoomChat(client, node, open, configure, a
           revision++; // Discard any older list still in flight.
           cards.delete(call.id);
           row.remove();
-          notify(allow ? '已授权本次运行' : '已拒绝本次申请');
+          notify(allow ? '已为此 Agent 放行' : '已拒绝本次申请');
           refresh();
         } catch (err) {
           if (!signal.aborted) error.textContent='审批未确认。'+err.message;
@@ -944,7 +943,7 @@ window.createLoomChat = function createLoomChat(client, node, open, configure, a
         for (const call of list) {
           const agent=members.get(call.agent_id);
           if (!agent || call.chat_scope!==id || !call.id || !call.arguments ||
-              call.access_review?.scope!=='run' || !call.access_review.actions?.length) continue;
+              call.access_review?.actions?.length!==1) continue;
           current.add(call.id);
           const signature=JSON.stringify(call);
           const old=cards.get(call.id);

@@ -114,7 +114,7 @@ pub(super) fn describe(app: &App, run: &Value, dir: &[Value], tools: &mut [Value
     for tool in tools {
         let f = &mut tool["function"];
         let hint = match f["name"].as_str() {
-            Some("search_tools" | "discover_capabilities") => {
+            Some("search_tools" | "remote_agent_inspect") => {
                 " 开发规范或示例请用 oi_docs。documentation 中的条目是文档线索。".to_string()
             }
             Some("oi_docs") => {

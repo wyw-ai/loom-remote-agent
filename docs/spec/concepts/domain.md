@@ -6,8 +6,9 @@
 | --- | --- |
 | Agent | 承担工作的主体。每个 Agent 有独立 spec，定义稳定 ID、名称、简介、基础 system prompt、默认模型及备选，并引用 Tool 或 Toolset。同一 Agent 可参与不同会话。 |
 | Agent 能力模式 | `standard` 使用初始配置，`custom` 使用显式选择，`full` 管理同所有者的资源并跟随授权目录。模式与 Session 手动选择分别保存。[能力范围](../reference/agent-management.md#self) |
+| 工具权限 | 同一所有者下，每个 Agent 对每件具体工具有放行、待询问或禁止三种状态之一。权限跨会话保存，独立于当前 Run 是否已加载该工具。待处理申请只记录本次询问。外部操作区分实际实例和动作，不能按同名工具互换。[工具权限](../reference/agent-access.md) |
 | Agent 自我管理 | RA 从当前 Run 绑定主体和唯一目标，按所有者允许的字段调整自己的定义。与对外管理共用资源修订。[自我管理契约](../reference/agent-management.md#self) |
-| `remote-agent` OIApp | RA 的查看、预览、提交、交办、控制和跟踪六个操作。本地 Agent 内置同一契约，跨部署只发布获准的成员。操作目标、资源归属与授权由 RA 核验。[成员清单](../reference/agent-management.md#actions) |
+| `remote-agent` OIApp | RA 的查看、获取能力、预览、提交、交办、控制和跟踪七个操作。本地 Agent 内置同一契约，跨部署只发布获准的成员。操作目标、资源归属与授权由 RA 核验。[成员清单](../reference/agent-management.md#actions) |
 | Agent 入口（接入目标） | RA 将可接收外部交办的逻辑入口绑定到授权范围和目标 Agent，经 OIC SDK 登记为 App 的 Action，由 OIS 发布。入口不对应某个固定 Session 或进程。[调用与投递](../architecture/oi-integration.md#inbound) |
 | AgentTemplate | 插件随包提供的 Agent 定义样例。调用方选定来源和版本并指定新的 Agent ID，由宿主校验并创建可独立维护的 Agent。官方默认模板为 `standard`。模板来源仅用于追溯，权限按实际操作与目标核验。[模板和插件扩展字段](../reference/home.md#agent-templates) |
 | Matter | 跨会话延续的事项。稳定标识对应长期收件和接续责任。每个活跃事项同时只绑定一个当前 Session。替换该绑定与派生历史分别办理。 |

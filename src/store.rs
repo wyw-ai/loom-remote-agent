@@ -8,6 +8,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 mod access_requests;
+pub(crate) mod permits;
 mod chat;
 mod compaction;
 mod continuation;
@@ -382,7 +383,7 @@ impl Store {
             CREATE INDEX IF NOT EXISTS console_run_status ON objects(owner,json_extract(doc,'$.status'))
               WHERE kind='run';
             CREATE INDEX IF NOT EXISTS pending_access_requests ON objects(owner,seq)
-              WHERE kind='tool_call' AND json_extract(doc,'$.tool_id')='request_access'
+              WHERE kind='tool_call' AND json_extract(doc,'$.tool_id')='remote_agent.access'
                 AND json_extract(doc,'$.status') IN ('awaiting_approval','pending_approval');
             CREATE TABLE IF NOT EXISTS workq(seq INTEGER PRIMARY KEY,run_id TEXT NOT NULL UNIQUE,owner TEXT NOT NULL,
               ready INTEGER NOT NULL DEFAULT 1,token TEXT,worker TEXT,expires INTEGER);

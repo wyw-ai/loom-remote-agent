@@ -70,13 +70,16 @@ def fresh_install(url, binary):
             agents = api.api("GET", "agents")
             assert len(agents) == 1 and agents[0]["capability_mode"] == "full"
             tools = api.api("GET", "agents/assistant/tools")
-            assert len([t for t in tools if t["id"].startswith("remote_agent.")]) == 6
+            assert {t["id"] for t in tools if t["id"].startswith("remote_agent.")} == {
+                "remote_agent." + action for action in
+                ("inspect", "access", "preview", "apply", "dispatch", "control", "track")
+            }
             assert api.api("GET", "agents/assistant")["effective_default_selection"] == []
         assert len(revisions(url, "fresh")) == 1
         normal = apps[0].api("POST", "agents", {"id": "writer"})
         assert normal["capability_mode"] == "standard"
         assert apps[1].api("GET", "agents/writer") == normal
-    print("fresh install: one full assistant, six actions, new Agent standard")
+    print("fresh install: one full assistant, seven actions, new Agent standard")
 
 
 def upgrade(url, old, binary):
@@ -96,7 +99,8 @@ def upgrade(url, old, binary):
                             "grants", "allowed_selection", "default_selection"):
                     assert previous.get(key) == current.get(key), key
                 assert not any(t.get("toolset") == "loom.self" for t in current["tools"])
-                assert not any(t["id"] == "set_wakeup" for t in api.api("GET", path + "/tools"))
+                bound = {t["id"] for t in api.api("GET", path + "/tools")}
+                assert {"set_wakeup", "write_note", "remote_agent.access"} <= bound
             assert api.api("GET", "sessions/" + session["id"])["selection"] == []
         after = revisions(url, "upgrade")
         assert len(after) == 4

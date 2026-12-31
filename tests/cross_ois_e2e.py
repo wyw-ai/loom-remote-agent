@@ -452,7 +452,7 @@ def verify_mixed_routes(ra, admin, model, origin, token, actions, paired_marker,
               return tools.call('filesystem_list_directory',{path='.'})"""
     model.offers = []
     model.mixed = [
-        ("discover_capabilities", {"query": "not-in-this-session"}),
+        ("remote_agent_inspect", {"resource":"capability", "view":"discover", "query": "not-in-this-session"}),
         ("search_tools", {"query": key}),
         (key, {"path": "sample.txt"}),
         # Filesystem rejects embedded NUL. Generate one in the actual Lua
@@ -472,14 +472,14 @@ def verify_mixed_routes(ra, admin, model, origin, token, actions, paired_marker,
     assert key not in model.offers[1] and key in model.offers[2], details
     assert all("code_exec" in offer for offer in model.offers)
     for offer in model.offers:
-        assert "discover_capabilities" in offer
-        assert "select_capabilities" not in offer and "request_access" not in offer
-    missed = next(c for c in calls if c["tool_id"] == "discover_capabilities")["result"]
+        assert "remote_agent_inspect" in offer and "remote_agent_access" not in offer
+        assert {"discover_capabilities", "select_capabilities", "request_access"}.isdisjoint(offer)
+    missed = next(c for c in calls if c["tool_id"] == "remote_agent.inspect")["result"]
     assert missed["status"] == "no_matching_capability" and "installation" not in missed
     visible = missed["visible"]["items"]
     assert {r["ref"] for r in visible} == {r["ref"] for r in selected}, details
-    assert all(a["status"] == "active" for r in visible for a in r["actions"])
-    assert "select_capabilities" not in str(missed) and "request_access" not in str(missed)
+    assert all(a["status"] == "allow" and a["active"] for r in visible for a in r["actions"])
+    assert "remote_agent_access" not in str(missed)
     params = model.offers[2][key]["parameters"]
     assert params["properties"]["target"]["enum"] == targets and "target" in params["required"]
     found = next(c for c in calls if c["tool_id"] == "search_tools")["result"]

@@ -14,7 +14,7 @@ impl Store {
                 "SELECT a.doc, r.doc FROM objects a
                  JOIN objects r ON r.owner=a.owner AND r.kind='run' AND r.id=a.parent
                  WHERE a.owner=?1 AND a.kind='tool_call'
-                   AND json_extract(a.doc,'$.tool_id')='request_access'
+                   AND json_extract(a.doc,'$.tool_id')='remote_agent.access'
                    AND json_extract(a.doc,'$.status') IN ('awaiting_approval','pending_approval')
                    AND (?2 IS NULL OR json_extract(r.doc,'$.agent_id')=?2)
                  ORDER BY a.seq",
@@ -71,10 +71,10 @@ fn pending_requests_are_bound_to_the_owning_run_and_chat_receipt() -> Result<()>
         db.record_call(
             work,
             "tool_call",
-            json!({"tool_id":"request_access","status":"awaiting_approval",
+            json!({"tool_id":"remote_agent.access","status":"awaiting_approval",
               "arguments":{"actions":["write_file"],"ref":"desktop","reason":"save"},
               "chat_scope":"wrong","agent_id":"wrong","directory":["private"],
-              "access_review":{"scope":"run","ref":"desktop","actions":["write_file"]}}),
+              "access_review":{"ref":"desktop","actions":["write_file"]}}),
         )
     };
     let local = request(&work)?;

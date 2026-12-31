@@ -378,4 +378,4 @@ Rust 宿主通过[插件适配](../../../src/catalog/lua.rs)接入 Core 的受�
 | 一次插件调用 | 宿主把调用相关身份、作用域、已生效的插件配置及获准使用的接口交给 `ctx`。模型或外部调用方提供业务参数。 |
 | 工具调用 | Code Mode 可调用当轮获准的业务工具。`direct` 为同一工具增加模型原生入口。两条路径按同一工具名和目标解析逻辑 Tool ID，共用宿主授权、执行者绑定和回执处理，每次调用各有独立 ToolCall。第三方 MCP 工具须从 OI 接入。外部工具按[实例目录目标](oi-integration.md#instance-catalog)装配。 |
 
-自我管理、跨 Agent 管理与插件开发分别授权。本地 Agent 用六个动作处理获准的管理任务。跨部署通过 [OI 管理入口](oi-integration.md#ra-management)核对调用方授权。插件开发按版本核对指南并通过真实调用验证。Run 内按需开启、文档注册的具体接口、工具命名和订阅映射仍可在实现时细化。[Agent 操作契约](../reference/contracts.md#agent-操作-harness)
+自我管理、跨 Agent 管理与插件开发分别授权。本地 Agent 用七个动作处理获准的管理任务。`inspect` 提供[工具权限](../reference/agent-access.md)及装配情况，`access` 处理选入、申请和决定。放行或禁止不随 Run 结束而失效。跨部署通过 [OI 管理入口](oi-integration.md#ra-management)核对调用方授权。插件开发按版本核对指南并通过真实调用验证。Run 内按需开启、文档注册的具体接口、工具命名和订阅映射仍可在实现时细化。[Agent 操作契约](../reference/contracts.md#agent-操作-harness)

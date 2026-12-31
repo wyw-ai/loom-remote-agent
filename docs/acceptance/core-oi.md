@@ -43,7 +43,7 @@ $mode = Join-Path $bin code-mode/app.yaml
 
 [跨 OIS 用例](../../tests/cross_ois_e2e.py)启动三组本机 OIS 和 OIC。两组通过 Core 接入，另一组只通过回环 HTTP 与 RA 配对。模型按脚本发出请求，RA、Code Mode 和文件应用执行真实操作。测试使用独立临时目录，无需连接线上站点。
 
-1. Agent 默认可用三个文件应用，Session 显式选中执行器所在的应用和仅与 RA 配对的应用。故意让 `discover_capabilities` 查询未命中的操作，摘要只显示这两个目标的有效操作。所有模型请求都不应包含 `select_capabilities` 或 `request_access`。
+1. Agent 默认可用三个文件应用，Session 显式选中执行器所在的应用和仅与 RA 配对的应用。故意让 `remote_agent_inspect` 在 `resource=capability, view=discover` 下查询未命中的操作，摘要只显示这两个目标的有效操作。用 `remote_agent_access` 也不能选入或申请会话范围之外的操作。
 2. `search_tools` 返回 `filesystem_read_file`，标明 `direct=true` 和 `available=next_request`。下一次模型请求同时包含该函数和 `code_exec`。故意漏传 `target` 应返回 `TARGET_REQUIRED`。
 3. 让 Lua 返回含 NUL 字符和字面文本 `\u0000` 的结构化结果。读取 Session 中对应的 JSON Note，解码后分别核对两个值。随后在同一 Run 按目标读取各自的 `sample.txt`，核对内容不同，两次调用均无父 ToolCall。Lua 搜索和说明都找不到该读取操作，仍能通过 `filesystem_list_directory` 列出同域目录中的 `second.txt`。
 4. 改用两条 Core 连接。在原 Run 审批跨域读取，检查同域直派和跨域回调各产生一条子记录。移除跨域结果共享配置并重启测试 RA，复用原 Session 发起新 Run。Lua 并行读取两个目标均须返回错误，不产生读取子调用，也不返回文件内容。

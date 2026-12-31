@@ -83,7 +83,8 @@ window.LoomWorkspaces = (() => {
       return item;
     };
     const explain = node('p', 'cap-guide', readonly ? '已勾选的能力默认用于新会话。共享工作区可在会话中单独选择。' : agent ?
-      '允许决定可选范围。默认用于新工作会话和聊天中的下一次运行。单独选过的会话保留原选择。' :
+      '允许决定预设范围，默认决定自动加载的操作。单独选过的会话保留原选择。' +
+      (admin ? '各工具的放行、待询问和禁止状态见「工具权限」。' : '') :
       '勾选整项会跟随以后获准的操作。展开可只选指定操作。');
     const toolbar = node('div', 'cap-toolbar');
     const views = node('div', 'cap-views');

@@ -116,7 +116,8 @@ fn stored_history(v: &Value) -> Vec<Value> {
         }
         // The API transcript records a distinct host receipt. The provider
         // accepts only standard conversation roles, so keep its host marker.
-        let role = if role == "operation" && m["event"]["source"] == "loom"
+        let role = if role == "operation"
+            && m["event"]["source"] == "loom"
             && m["event"]["type"] == crate::store::operation::COMPLETION
         {
             "user"
@@ -951,7 +952,22 @@ async fn step(app: &App, w: &Work) -> Result<()> {
         let session = app.db.get(owner, "session", sid)?;
         app.catalog
             .describe_hosts(run, &session, &mut directory, baseline.is_none());
+        if let Some((true, pending)) = app.db.reply_channel(run)? {
+            directory.retain(|t| t["id"] != "ask_user");
+            if let Some(t) = directory
+                .iter_mut()
+                .find(|t| t["id"] == "remote_agent.access")
+            {
+                let mut desc = crate::catalog::Catalog::access_description();
+                desc.push_str(" Trusted user chat. For ask submit operation=acquire before replying. If pending, ask a short question and end this turn. Never invent a request_id.");
+                if let [row] = pending.as_slice() {
+                    desc.push_str(&format!(" Current pending tool {} {}. Resolve ONLY a clear reply about this tool: remote_agent_access(request_id={},operation=allow|deny|ban). No other fields. Then use the tool only after allow. Unrelated messages do not decide.",row["name"],row["actions"],row["request_id"]));
+                }
+                t["description"] = desc.into();
+            }
+        }
     }
+    app.catalog.filter_policy(owner,agent_id,&mut directory).map_err(anyhow::Error::msg)?;
     // The current selection, schemas and target directory must advance together.
     let code = if let Some(scope) = scope {
         directory = tools::scoped_directory(app, run, directory, scope)?;
@@ -1545,7 +1561,7 @@ async fn step(app: &App, w: &Work) -> Result<()> {
             transcript.push(json!({"role":"tool","tool_call_id":provider_id,"content":format!("Completion recorded: {}",args["evidence"])}));
             continue;
         }
-        let (call_id, out) = tools::top(
+        let (call_id, tool_id, out) = tools::top(
             app,
             w,
             tools::Offer {
@@ -1558,8 +1574,8 @@ async fn step(app: &App, w: &Work) -> Result<()> {
             requests.len(),
         )
         .await?;
-        if discovery::activates(&directory, name) {
-            discovery::disclose_activation(&mut disclosed, &active, name, &out);
+        if discovery::activates(&directory, &tool_id) {
+            discovery::disclose_activation(&mut disclosed, &active, &tool_id, &out);
         }
         if name == "search_tools" {
             let receipt = discovery::receipt(run, &transcript, &disclosed, req, &out);

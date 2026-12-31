@@ -101,7 +101,7 @@ impl HostTools {
                 {
                     return Err(format!("invalid deferred group for host tool {name}"));
                 }
-                if [DAILY, six::NAMES, AUTHOR, SETTINGS]
+                if [DAILY, agent_tools::NAMES, AUTHOR, SETTINGS]
                     .iter()
                     .any(|g| g.contains(&name))
                     || crate::store::matter::NAMES.contains(&name)

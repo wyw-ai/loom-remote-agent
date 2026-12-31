@@ -3,13 +3,14 @@
 mod agent_selection_tests;
 pub(crate) const OI_VERSION: &str = "2.0.0";
 mod access;
+mod agent_tools;
 mod bundled;
 mod device_apps;
 pub(crate) mod host_tools;
 mod management;
 mod matter_routing;
 mod modes;
-mod six;
+mod permissions;
 pub(crate) use management::{receipt as change_receipt, redact};
 pub(crate) use matter_routing::matter_route;
 mod install;
@@ -122,7 +123,7 @@ fn builtin_limits() -> R<BTreeMap<String, BTreeSet<String>>> {
                     && ![
                         DAILY,
                         AUTHOR,
-                        six::NAMES,
+                        agent_tools::NAMES,
                         SETTINGS,
                         crate::store::matter::NAMES,
                     ]
@@ -146,8 +147,8 @@ fn builtin(name: &str) -> Value {
             "input_schema":crate::store::Store::wakeup_schema()
         });
     }
-    if six::NAMES.contains(&name) {
-        return six::descriptor(name);
+    if agent_tools::NAMES.contains(&name) {
+        return agent_tools::descriptor(name);
     }
     if name == "ask_user" {
         return json!({"id":name,"description":"Pause the task for a reply only when required information is missing and only the user can supply it.","input_schema":{"type":"object","properties":{"question":{"type":"string","minLength":1}},"required":["question"],"additionalProperties":false},"direct":true,"source":"builtin","requires_approval":false,"revision":"1"});
@@ -379,7 +380,9 @@ impl Catalog {
             }
         }
         if !admin
-            && (request.get("allowed_selection").is_some()
+            && (request.get("basic_tools_disabled").is_some()
+                || request["spec"].get("basic_tools_disabled").is_some()
+                || request.get("allowed_selection").is_some()
                 || request["spec"].get("allowed_selection").is_some())
         {
             return Err("forbidden: agent grants".into());
@@ -427,7 +430,7 @@ impl Catalog {
             fields.remove(k);
         }
         if !admin
-            && ["grants", "allowed_selection"]
+            && ["grants", "allowed_selection", "basic_tools_disabled"]
                 .iter()
                 .any(|key| fields.contains_key(*key))
         {
@@ -520,23 +523,22 @@ impl Catalog {
         let mut tools = ToolDefinitions::new();
         let mut sets = Toolsets::new();
         let mut automatic = BTreeSet::new();
-        if modes::full(a) {
+        {
             automatic.insert("set_wakeup".to_owned());
             automatic.extend(DAILY.iter().map(|id| id.to_string()));
         }
         let mut managed_access = BTreeMap::new();
         let mut device_access = BTreeMap::new();
         let grants = &a["grants"];
+        let local_permissions = self.local_permissions(a, &self.tool_overrides(a)?);
         let workspace_enabled = !matches!(scope, OiScope::Exclude) && self.workspace_enabled();
-        // Wakeups are explicit template bindings. Migrating a daily toolset
-        // cannot start adding scheduled work to an existing Agent.
-        for &name in six::NAMES {
+        for &name in agent_tools::NAMES {
             tools.insert(name.into(), builtin(name));
             automatic.insert(name.to_owned());
         }
         for name in std::iter::once("set_wakeup").chain(crate::store::matter::NAMES.iter().copied())
         {
-            if modes::full(a) && name == "set_wakeup"
+            if name == "set_wakeup"
                 || array(&a["tools"]).any(|b| b == name || b["tool"] == name)
                 || includes(&grants["tools"], name)
             {
@@ -551,9 +553,13 @@ impl Catalog {
             let mut members = vec![];
             for &name in group {
                 if DAILY.contains(&name)
-                    || matches!(name, "harness.docs" | "harness.inspect")
-                    || includes(&grants["operations"], name)
+                    || local_permissions.iter().any(|t| {
+                        t["ref"] == "builtin" && t["actions"][0] == name && t["status"] == "allow"
+                    })
                 {
+                    if !DAILY.contains(&name) {
+                        automatic.insert(name.to_owned());
+                    }
                     tools.insert(name.to_owned(), builtin(name));
                     members.push(name.to_owned());
                 }
@@ -582,7 +588,9 @@ impl Catalog {
                 || src["id"]
                     .as_str()
                     .is_some_and(|n| crate::store::matter::NAMES.contains(&n))
-                || src["id"].as_str().is_some_and(|n| six::NAMES.contains(&n))
+                || src["id"]
+                    .as_str()
+                    .is_some_and(|n| agent_tools::NAMES.contains(&n))
             {
                 continue;
             }
@@ -754,12 +762,6 @@ impl Catalog {
             tools.insert(device_apps::NAME.into(), tool);
             automatic.insert(device_apps::NAME.into());
         }
-        if self.access_enabled(a) {
-            for name in access::NAMES {
-                tools.insert(name.to_owned(), access::descriptor(name));
-                automatic.insert(name.to_owned());
-            }
-        }
         // Reading a platform guide does not require a discovery / access workflow.
         // Connection ownership, action scope and the owner's builtin ceiling still apply.
         if let Some(tool) = self.documentation_tool(a)? {
@@ -773,6 +775,15 @@ impl Catalog {
             automatic.retain(|name| tools.contains_key(name));
             for members in sets.values_mut() {
                 members.retain(|name| tools.contains_key(name));
+            }
+        }
+        if let Some(blocked) = a["basic_tools_disabled"].as_array() {
+            for name in blocked.iter().filter_map(Value::as_str) {
+                tools.remove(name);
+                automatic.remove(name);
+                for members in sets.values_mut() {
+                    members.retain(|m| m != name);
+                }
             }
         }
         Ok(AuthorizedMembers {
@@ -842,6 +853,23 @@ impl Catalog {
         let now = if old["source"] == "oi" {
             let mut agent = self.get_agent(owner, admin, agent_id)?;
             self.apply_run_access(&mut agent, run)?;
+            if let (Some(key), Some(member)) = (
+                old["capability_ref"].as_str(),
+                old["binding"]["member"].as_str(),
+            ) {
+                let state = crate::store::permits::tool_state(
+                    &self.db()?,
+                    string(&agent, "owner")?,
+                    agent_id,
+                    key,
+                    member,
+                    "allow",
+                )
+                .map_err(err)?;
+                if state != "allow" {
+                    return Err(format!("forbidden: tool permission is {state}"));
+                }
+            }
             self.recheck_oi(&agent, old)?
         } else {
             self.tools_with_pinned_oi(owner, admin, agent_id, &[])?
@@ -895,6 +923,7 @@ impl Catalog {
                 live.push(t);
             }
         }
+        self.filter_policy(owner, string(&agent, "id")?, &mut live)?;
         Ok(live)
     }
 

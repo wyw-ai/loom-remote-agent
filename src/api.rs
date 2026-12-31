@@ -340,6 +340,42 @@ async fn route(
     }
     match (method, p) {
         ("GET", ["console", "overview"]) => Ok(db.console_overview(o)?),
+        ("GET", ["agents", agent, "access"]) => {
+            if !who.admin {
+                return Err(deny());
+            }
+            app.catalog
+                .get_agent(o, false, agent)
+                .map_err(catalog_err)?;
+            Ok(db.access_rows(o, agent)?)
+        }
+        (
+            "POST",
+            [
+                "agents",
+                agent,
+                "access",
+                rid,
+                decision @ ("allow" | "deny" | "ban" | "ask"),
+            ],
+        ) => {
+            if !who.admin {
+                return Err(deny());
+            }
+            app.catalog
+                .get_agent(o, false, agent)
+                .map_err(catalog_err)?;
+            let result = db.decide_access(
+                o,
+                agent,
+                rid,
+                decision,
+                body["request_id"].as_str(),
+                key.ok_or_else(|| bad("access decision requires Idempotency-Key"))?,
+            )?;
+            app.ready.notify_one();
+            Ok(result)
+        }
         ("GET", ["access-requests"]) => {
             if !who.admin {
                 return Err(deny());
@@ -490,7 +526,7 @@ async fn route(
         }
         ("GET", ["management-candidates"]) => {
             let action = q.get("action").ok_or_else(|| bad("missing action"))?;
-            if !matches!(action.as_str(), "inspect" | "preview" | "apply" | "dispatch" | "track" | "control") {
+            if !matches!(action.as_str(), "inspect" | "access" | "preview" | "apply" | "dispatch" | "track" | "control") {
                 return Err(bad("unknown remote-agent action"));
             }
             let resource = q.get("resource").map(String::as_str);
@@ -746,6 +782,11 @@ async fn route(
                 }
                 body["source"] = json!(id);
             }
+            // Server-stamped, derived from credentials, never from rendered message text.
+            body.as_object_mut().unwrap().remove("_trusted_origin");
+            if let Some(source) = who.source_id.as_ref().filter(|_| who.source) {
+                body["_trusted_origin"] = json!(source);
+            }
             Ok(db.post_event(o, body, key)?)
         }
         ("POST", ["events", eid, "deliveries"]) => {
@@ -965,7 +1006,9 @@ async fn route(
         }
         ("POST", ["tool-calls", cid, "approval"]) => {
             let call = db.get(o, "tool_call", cid)?;
-            let needs_admin = call["tool_id"] == "request_access"
+            let needs_admin = call["tool_id"] == "remote_agent.access"
+                || (call["tool_id"] == "remote_agent.apply"
+                    && call["approval_reason"]["requires_approval"] == true)
                 || call["access_review"].is_object()
                 || call["install_review"]["needs_admin"] == true
                 || call["update_review"]["needs_admin"] == true;

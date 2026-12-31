@@ -425,8 +425,10 @@ class CatalogAcceptance(unittest.TestCase):
         directory = self.api("GET", f"agents/{agent}/tools")
         fixed = {
             f"remote_agent.{action}"
-            for action in ("inspect", "preview", "apply", "dispatch", "control", "track")
+            for action in ("inspect", "access", "preview", "apply", "dispatch", "control", "track")
         }
+        fixed.update({"sessions.history", "events.search", "write_note", "search_notes",
+                      "read_note", "ask_user", "set_wakeup"})
         self.assertTrue(fixed.issubset(t["id"] for t in directory))
         return [t for t in directory if t["id"] not in fixed]
 
@@ -1512,9 +1514,9 @@ class CatalogAcceptance(unittest.TestCase):
         model_calls = self.api("GET", f"runs/{run['id']}/model-calls")
         self.assertCountEqual(
             [t["function"]["name"] for t in model_calls[0]["tools"]],
-            ["direct_record", "code_exec", "remote_agent_inspect", "remote_agent_preview",
+            ["direct_record", "code_exec", "remote_agent_inspect", "remote_agent_access", "remote_agent_preview",
              "remote_agent_apply", "remote_agent_dispatch", "remote_agent_control", "remote_agent_track",
-             "search_tools", "refresh_context"],
+             "search_tools", "refresh_context", "ask_user", "set_wakeup"],
         )
         native, outer, child = calls
         self.assertEqual((native["entry"], native["tool_id"]), ("direct", "direct.record"))

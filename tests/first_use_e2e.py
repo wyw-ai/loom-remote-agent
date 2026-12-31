@@ -136,9 +136,14 @@ def bootstrap(stack, root, args, ra, env):
                   LOOM_OI_LOCAL_WORKSPACE_TOKEN=env["TEST_PEER"], LOOM_OI_PEERS=json.dumps({instance: peer}))
     with ra.start():
         ra.api("POST", "agents", {"id": "provision"})
-        rows = ra.api("GET", "agents/provision/capabilities?all=true", token="admin-token")
 
-        workspace = {r["host"]: r for r in rows if r["kind"] == "workspace"}
+        # OIS readiness precedes the first asynchronous RA catalog sync.
+        def discovered_workspaces():
+            rows = ra.api("GET", "agents/provision/capabilities?all=true", token="admin-token")
+            found = {r["host"]: r for r in rows if r["kind"] == "workspace" and r["ready"]}
+            return found if len(found) == 2 else None
+
+        workspace = eventually(discovered_workspaces)
         assert set(workspace) == {"windows", "server"}
         return workspace
 
@@ -255,14 +260,14 @@ def targets(tools, operation="write_file"):
 
 def check_personal_tools(tools, workspace):
     # No shared write or read route can be used before the explicit decision.
-    assert "Windows" in tools["discover_capabilities"]["description"]
+    assert "Windows" in tools["remote_agent_inspect"]["description"]
     assert workspace["windows"]["ref"] not in json.dumps(tools)
     assert targets(tools) <= {workspace["server"]["target"]}
     assert targets(tools, "read_file") <= {workspace["server"]["target"]}
     assert "zip_entries" in tools["write_file"]["parameters"]["properties"]
 
 
-def exercise(ra, workspace, model, desktop, agent, allow, *, negative=False):
+def exercise(ra, workspace, model, desktop, agent, allow, *, extra_files=False):
     server, windows = workspace["server"], workspace["windows"]
     filename = "示例简历-林澄-" + secrets.token_hex(8) + ".docx"
     draft = "林澄 软件开发工程师 " + secrets.token_hex(8)
@@ -281,16 +286,15 @@ def exercise(ra, workspace, model, desktop, agent, allow, *, negative=False):
         assert desktop_item["target"] == windows["target"]
         assert desktop_item["ref"] == windows["ref"]
         action, = desktop_item["actions"]
-        assert action["name"] == "write_file" and action["status"] == "requestable"
+        assert action["name"] == "write_file" and action["status"] == "ask" and not action["active"]
         return {"ref": desktop_item["ref"], "actions": [action["id"]],
-                "new_file": filename, "reason": "仅在 Windows 桌面新建 " + filename}
+                "reason": "需要 Windows 桌面的文件写入工具来交付简历"}
 
     def publish(tools, last):
         receipt = json.loads(last["content"])
         activated = receipt.get("structuredContent", receipt)
-        assert activated["status"] == "active" and activated["scope"] == "run"
+        assert activated["status"] == "allow" and activated["active"]
         assert activated["target"] == windows["target"]
-        assert activated["create_only"] and activated["new_file"] == filename
         assert targets(tools) == {server["target"], windows["target"]}
         assert "target" in tools["write_file"]["parameters"]["required"]
         assert windows["target"] not in targets(tools, "read_file")
@@ -305,20 +309,20 @@ def exercise(ra, workspace, model, desktop, agent, allow, *, negative=False):
     model.error = None
     model.steps = [
         ("write_file", begin),
-        ("discover_capabilities", {"query": "Windows"}),
-        ("request_access", request_write),
+        ("remote_agent_inspect", {"resource":"capability", "view":"discover", "query": "Windows"}),
+        ("remote_agent_access", request_write),
         ("write_file", publish) if allow else ("read_file", read_draft),
     ]
-    if negative:
-        # Only the temporary directory receives these negative probes.
-        # Approval of this filename must never grant general-purpose writes.
+    if extra_files:
+        # Only exercise extra writes in the isolated desktop fixture. Direct
+        # and Code Mode calls share a grant for the tool, not one set of inputs.
         model.steps.extend([
             ("refresh_context", {"scopes": ["tools"]}),
-            ("write_file", {"target": windows["target"], "path": "unapproved.txt",
-                            "mode": "create", "content": "outside the approved file"}),
+            ("write_file", {"target": windows["target"], "path": "second.txt",
+                            "mode": "create", "content": "another file"}),
             ("code_exec", {"code": "return tools.call('write_file',{target="
                                    + json.dumps(windows["target"])
-                                   + ",path='unapproved-code.txt',mode='create',content='outside scope'})"}),
+                                   + ",path='third.txt',mode='create',content='via Code Mode'})"}),
         ])
     rid = ra.send(sid, "制作一份虚构的 Word 简历，先保存个人草稿，征得同意后放到 Windows 桌面。")["run_id"]
 
@@ -336,10 +340,9 @@ def exercise(ra, workspace, model, desktop, agent, allow, *, negative=False):
     call, = eventually(review, timeout=60)
     summary = call["access_review"]
     assert call["run_id"] == rid and call["agent_id"] == agent
-    assert call["arguments"]["new_file"] == filename
-    assert summary["scope"] == "run" and summary["needs_admin"]
+    assert set(call["arguments"]) == {"ref", "actions", "reason"}
+    assert summary["needs_admin"] and summary["ref"] == windows["ref"]
     assert summary["actions"] == ["write_file"] and summary["target"] == windows["target"]
-    assert summary["create_only"] and summary["new_file"] == filename
     before = ra.api("GET", f"runs/{rid}/tool-calls")
     assert len(before) == 3 and before[-1]["status"] == "awaiting_approval"
     assert before[0]["binding"]["source"]["channel"] == "server"
@@ -359,16 +362,15 @@ def exercise(ra, workspace, model, desktop, agent, allow, *, negative=False):
         raise model.error
     assert outcome["status"] == "completed" and not model.steps, (outcome.get("error"), len(model.steps))
     calls = ra.api("GET", f"runs/{rid}/tool-calls")
-    if negative:
+    if extra_files:
         assert len(calls) == 8, [(c["tool_id"], c["status"], str(c.get("result"))[:160]) for c in calls]
         assert calls[4]["status"] == "completed"
-        assert calls[5]["status"] == "failed", (calls[5]["status"], str(calls[5].get("result"))[:150])
-        assert not (desktop / "unapproved.txt").exists()
+        assert calls[5]["status"] == "completed", calls[5].get("error")
+        assert (desktop / "second.txt").read_text(encoding="utf-8") == "another file"
         assert calls[6]["tool_id"] == "code_exec"
-        assert calls[7]["parent_id"] == calls[6]["id"] and calls[7]["status"] == "failed"
-        assert "approved file" in json.dumps(calls[7].get("error")), calls[7].get("error")
-        assert not (desktop / "unapproved-code.txt").exists()
-        print("PASS refresh and Code Mode retain the approved filename limit", flush=True)
+        assert calls[7]["parent_id"] == calls[6]["id"] and calls[7]["status"] == "completed"
+        assert (desktop / "third.txt").read_text(encoding="utf-8") == "via Code Mode"
+        print("PASS one tool grant survives refresh and accepts distinct direct and Code Mode inputs", flush=True)
         calls = calls[:4]
     assert len(calls) == 4 and calls[-1]["status"] == "completed", [
         (c["tool_id"], c["status"], str(c.get("result"))[:180]) for c in calls
@@ -383,17 +385,24 @@ def exercise(ra, workspace, model, desktop, agent, allow, *, negative=False):
         assert result["text"] == draft
     print("PASS", agent, "approval" if allow else "denial", "and continuation in Run", rid, flush=True)
 
-    # New Runs reuse the Agent’s draft but never a previous approval.
-    model.steps = [("read_file", read_draft)]
-    if not allow:
-        sid = ra.api("POST", "sessions", {"agent_id": agent})["id"]
-    next_id = ra.send(sid, "继续读我自己的草稿")["run_id"]
+    # A different session reuses the private workspace and the tool decision.
+    sid = ra.api("POST", "sessions", {"agent_id": agent})["id"]
+    model.steps = [
+        ("read_file", {"path": draft_name}),
+        ("remote_agent_inspect", {"resource":"capability", "view":"discover", "query":"Windows"}),
+    ]
+    next_id = ra.send(sid, "继续读我自己的草稿，再看一下 Windows 上的工具权限")["run_id"]
     assert next_id != rid
     assert ra.wait(next_id, timeout=45)["status"] == "completed"
     if model.error:
         raise model.error
-    read, = ra.api("GET", f"runs/{next_id}/tool-calls")
+    read, visible = ra.api("GET", f"runs/{next_id}/tool-calls")
     assert read["result"]["structuredContent"]["text"] == draft
+    found = visible["result"]
+    item, = [row for row in found.get("structuredContent", found)["items"] if row["ref"] == windows["ref"]]
+    action, = item["actions"]
+    assert action["status"] == ("allow" if allow else "ask"), action
+    assert not action.get("pending")
     return draft
 
 
@@ -416,13 +425,13 @@ def preapproved(ra, workspace, model, desktop):
         items = found.get("structuredContent", found)["items"]
         item, = [i for i in items if i["host"] == "windows"]
         action, = item["actions"]
-        assert item["ref"] == windows["ref"] and action["status"] == "available"
+        assert item["ref"] == windows["ref"] and action["status"] == "allow" and not action["active"]
         return {"ref": item["ref"], "actions": [action["id"]]}
 
     def refresh(tools, last):
         receipt = json.loads(last["content"])
         active = receipt.get("structuredContent", receipt)
-        assert active["status"] == "active" and active["target"] == windows["target"]
+        assert active["status"] == "allow" and active["active"] and active["target"] == windows["target"]
         assert targets(tools) == {server["target"], windows["target"]}
         return {"scopes": ["tools"]}
 
@@ -435,8 +444,8 @@ def preapproved(ra, workspace, model, desktop):
 
     model.error = None
     model.steps = [
-        ("discover_capabilities", {"query": "Desktop"}),
-        ("select_capabilities", select),
+        ("remote_agent_inspect", {"resource":"capability", "view":"discover", "query": "Desktop"}),
+        ("remote_agent_access", select),
         ("refresh_context", refresh),
         ("write_file", write_marker),
     ]
@@ -459,15 +468,15 @@ def preapproved(ra, workspace, model, desktop):
 
 def verify(ra, workspace, model, root, desktop):
     temporary = desktop == root / "Desktop"
-    alice = exercise(ra, workspace, model, desktop, "alice", True, negative=temporary)
+    alice = exercise(ra, workspace, model, desktop, "alice", True, extra_files=temporary)
     bob = exercise(ra, workspace, model, desktop, "bob", False)
     drafts = list((root / "private").rglob("draft.txt"))
     assert len(drafts) == 2 and {p.read_text(encoding="utf-8") for p in drafts} == {alice, bob}
     if temporary:
         files = list(desktop.iterdir())
-        assert len(files) == 1 and files[0].suffix == ".docx"
+        assert len(files) == 3 and sum(p.suffix == ".docx" for p in files) == 1
         preapproved(ra, workspace, model, desktop)
-    print("PASS independent Agent directories, cross-Session persistence, no leaked Run permissions", flush=True)
+    print("PASS independent Agent directories, cross-Session persistence and independent tool decisions", flush=True)
 
 
 def main():

@@ -82,7 +82,7 @@ impl Catalog {
         }
         if kind == "tool" {
             values.push(builtin("set_wakeup"));
-            values.extend(six::NAMES.iter().map(|name| builtin(name)));
+            values.extend(agent_tools::NAMES.iter().map(|name| builtin(name)));
             values.extend(crate::store::matter::NAMES.iter().map(|name| builtin(name)));
         }
         for (name, group) in [

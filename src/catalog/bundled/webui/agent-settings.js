@@ -15,12 +15,13 @@ window.LoomRoundLimit = {
 };
 
 window.LoomCapabilityModes = {
-  standard: ['标准能力', '使用日常工具和默认应用。可发现设备，按任务申请额外能力。'],
-  full: ['全部能力', '管理当前 RA 和其他 Agent，自动跟随账号已有和新增的授权。'],
-  custom: ['自定义', '手动选择工具和工作区。可选整个应用或指定操作。'],
+  standard: ['标准能力', '可直接使用基础工具和自己接入的应用。管理其他 Agent 或使用其他应用时，可按需申请。'],
+  full: ['全部能力', '管理当前 RA 和其他 Agent，自动跟随账号已有和新增的授权。明确禁止的工具保持禁用。'],
+  custom: ['自定义', '保留基础能力，按需选择额外工具、应用和工作区。'],
 };
 
-window.LoomAgentSettings = function({agent, actor, client, node, read, initial = 'profile', time, access}) {
+window.LoomAgentSettings = function({agent, actor, client, node, read, initial = 'profile', time, access,
+  request, signal, accessSummary}) {
   const element = node('div', 'agent-settings');
   const navigation = node('div', 'as-nav');
   navigation.setAttribute('role', 'tablist');
@@ -257,6 +258,222 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
     return {element:box, sync};
   }
 
+  // Inherited tools have a separate deny list. Editing them never resets an
+  // Agent's mode, its explicit tool bindings, or a Session's OI selection.
+  function basics() {
+    const groups = [
+      ['日常与记录', [
+        ['read_note', '读取会话笔记'], ['write_note', '写入会话笔记'],
+        ['search_notes', '查找会话笔记'], ['sessions.history', '查看会话历史'],
+        ['events.search', '查询事件'], ['ask_user', '向用户提问'],
+        ['set_wakeup', '定时唤醒'], ['oi.docs', '查阅 OI 和应用文档'],
+      ]],
+      ['能力与协作', [
+        ['remote_agent.inspect', '查看信息与发现能力'], ['remote_agent.access', '接入和申请工具'],
+        ['remote_agent.preview', '预览变更'], ['remote_agent.apply', '应用已核对的变更'],
+        ['remote_agent.dispatch', '交办任务'], ['remote_agent.track', '跟踪任务'],
+        ['remote_agent.control', '控制运行'],
+      ]],
+    ];
+    const box = node('div', 'as-basics');
+    const summary = node('strong');
+    summary.setAttribute('role', 'status');
+    const note = actor.admin ? '取消勾选后，单独绑定也无法启用该项。保存时保留原有模式、工具绑定和应用选择。' :
+      '管理员可以调整继承范围。';
+    box.append(summary, node('small', '', '实际可用范围仍受站点和会话限制。' + note));
+    const initial = new Set(agent.basic_tools_disabled || []);
+    const disabled = new Set(initial);
+    const controls = [];
+    function count() {
+      summary.textContent = '默认继承 ' + controls.filter(c => c.checked).length + ' / ' + controls.length + ' 项';
+    }
+    for (const [title, items] of groups) {
+      const section = node('section', 'as-basic-group');
+      section.append(node('h4', '', title));
+      for (const [id, label] of items) {
+        const control = option(section, 'basic_tool', label, !initial.has(id), id, id);
+        control.disabled = !actor.admin;
+        control.addEventListener('change', () => {
+          if (control.checked) disabled.delete(id);
+          else disabled.add(id);
+          count();
+        });
+        controls.push(control);
+      }
+      box.append(section);
+    }
+    count();
+    return {element:box, apply(patch) {
+      if (actor.admin && controls.some(c => disabled.has(c.value) !== initial.has(c.value)))
+        patch.basic_tools_disabled = [...disabled];
+    }};
+  }
+
+  function toolPermissions() {
+    const box = node('div', 'as-access');
+    const list = node('div', 'as-grants');
+    const bar = node('div', 'as-access-bar');
+    const summary = node('strong');
+    const notice = node('small');
+    notice.setAttribute('role', 'status');
+    const path = 'agents/' + encodeURIComponent(agent.id) + '/access';
+    const states = new Map([['allow','放行'], ['ask','待询问'], ['ban','禁止']]);
+    const localNames = new Map([
+      ['remote_agent.inspect','查看其他 Agent 的信息'], ['remote_agent.preview','预览管理变更'],
+      ['remote_agent.apply','应用管理变更'], ['remote_agent.dispatch','交办任务'],
+      ['remote_agent.track','跟踪任务'], ['remote_agent.control','控制运行'],
+      ['harness.inspect','查看宿主配置'], ['harness.docs','查阅宿主文档'],
+      ['plugins.get','查看插件'], ['plugins.install','安装插件'], ['plugins.set_enabled','启用或停用插件'],
+      ['settings.get','查看设置'], ['settings.update','修改设置'],
+    ]);
+    const refresh = button('刷新', () => load(), 'desk-button');
+    const search = input('filter_tools');
+    search.type = 'search';
+    search.placeholder = '搜索工具、应用或主机';
+    search.setAttribute('aria-label', search.placeholder);
+    search.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+    const filter = input('filter_access', '', 'select');
+    filter.setAttribute('aria-label', '筛选工具权限');
+    filter.add(new Option('全部权限', ''));
+    filter.add(new Option('待处理申请', 'pending'));
+    for (const [state,label] of states) filter.add(new Option(label, state));
+    const filters = node('div','as-access-filters');
+    filters.append(search,filter);
+    bar.append(summary, refresh);
+    box.append(bar, node('small', '', '更改立即生效，适用于此 Agent 的所有会话。待询问的工具可申请，禁止后不能再申请。'),
+      filters, notice, list);
+    let busy = false, entries = [];
+
+    const describe = (record,call) => {
+      const info = accessSummary(record);
+      const local = ['admin','builtin'].includes(record.ref) && localNames.get(info.actions);
+      const query = [local,info.actions,info.resource,info.host,record.ref,record.reason].filter(Boolean).join(' ').toLowerCase();
+      return {record,call,info,local,query};
+    };
+    function item({record, call, info, local}) {
+      const row = node('article', 'as-grant');
+      row.tabIndex = -1;
+      const heading = node('div', 'as-grant-copy');
+      const title = node('strong', '', local || info.actions);
+      const target = [info.resource,info.host].filter(Boolean).join(' · ');
+      if (record.pending) title.prepend(node('span', 'as-pending', call ? '运行待批' : '待处理'));
+      heading.append(title, node('small', '', local ? [target,info.actions].join(' · ') : target));
+      if (record.ref === 'admin')
+        heading.append(node('small', '', '仅影响对其他 Agent 的管理。'));
+      if (record.pending && record.reason)
+        heading.append(node('span','as-grant-reason',record.reason));
+      const details = node('details');
+      details.append(node('summary', '', '查看详情'));
+      for (const [key,value] of [['实例',record.ref], ['来源',record.origin], ['会话',record.session_id],
+        ['更新时间',record.updated_at && time(record.updated_at)]])
+        if (value) details.append(node('small', '', key + ' · ' + value));
+      if (!local || record.origin || record.session_id || record.updated_at) heading.append(details);
+      const controls = node('div','as-grant-controls');
+      controls.setAttribute('role','group');
+      controls.setAttribute('aria-label', [target,info.actions].filter(Boolean).join(' · '));
+      row.append(heading,controls);
+
+      async function submit(operation) {
+        if (busy || !row.isConnected || signal.aborted) return;
+        busy = refresh.disabled = list.inert = true;
+        notice.textContent = '正在更新…';
+        const url = call ? 'tool-calls/' + encodeURIComponent(call.id) + '/approval' :
+          path + '/' + encodeURIComponent(record.id) + '/' + operation;
+        const body = call ? {allow:operation === 'allow', arguments:call.arguments} :
+          record.pending && record.request_id ? {request_id:record.request_id} : {};
+        let message;
+        try {
+          await request(url, {method:'POST', body, key:'approval-' + client.uid()});
+          message = info.actions + (operation === 'deny' ? ' 已拒绝本次申请，仍可再次申请。' :
+            ' 已设为' + states.get(operation) + '。');
+        } catch (e) {
+          message = '未确认操作结果。' + e.message;
+        }
+        busy = false;
+        await load(message);
+        if (!signal.aborted && box.isConnected && !box.closest('[hidden]')) {
+          const current = entries.find(entry => entry.record.id === record.id && entry.call === call);
+          const index = visible().indexOf(current);
+          (list.children[index] || refresh).focus({preventScroll:true});
+        }
+      }
+
+      if (call) {
+        // This approval resumes the paused Run with the exact arguments that opened it.
+        controls.append(button('拒绝本次', () => submit('deny'), 'desk-button'),
+          button('放行', () => submit('allow'), 'desk-button primary'));
+      } else {
+        const options = node('div', 'as-states');
+        for (const [state,label] of states) {
+          const action = button(label, () => submit(state), 'as-state');
+          action.dataset.state = state;
+          action.disabled = record.status === state;
+          action.setAttribute('aria-pressed', String(action.disabled));
+          options.append(action);
+        }
+        controls.append(options);
+        if (record.pending) controls.append(button('拒绝本次', () => submit('deny')));
+      }
+      return row;
+    }
+
+    function visible() {
+      const query = search.value.trim().toLowerCase();
+      return entries.filter(({record,query:terms}) => {
+        if (filter.value === 'pending' ? !record.pending : filter.value && filter.value !== record.status)
+          return false;
+        return terms.includes(query);
+      });
+    }
+    function render() {
+      const results = visible();
+      list.replaceChildren(...results.map(item));
+      if (!results.length) list.append(node('p', 'agent-tools-empty',
+        entries.length ? '没有符合条件的工具。' : '还没有可管理的工具。'));
+    }
+    search.addEventListener('input', render);
+    filter.addEventListener('change', render);
+
+    async function load(message = '') {
+      if (busy || signal.aborted) return;
+      busy = refresh.disabled = list.inert = true;
+      notice.textContent = message;
+      summary.textContent = '正在读取工具权限…';
+      try {
+        const [records,calls] = await Promise.all([
+          request(path), request('access-requests?agent_id=' + encodeURIComponent(agent.id)),
+        ]);
+        if (signal.aborted) return;
+        entries = [];
+        for (const call of calls) {
+          if (call.agent_id !== agent.id || !call.id || call.access_review?.actions?.length !== 1 || !call.arguments) continue;
+          const record = {...call.access_review,status:'ask',pending:true,id:call.id,session_id:call.session_id};
+          entries.push(describe(record,call));
+        }
+        for (const record of records.items) {
+          if (!record.id || (record.agent_id && record.agent_id !== agent.id) ||
+              !states.has(record.status) || record.actions?.length !== 1) continue;
+          entries.push(describe(record));
+        }
+        entries.sort((a,b) => Number(!!b.call) - Number(!!a.call) ||
+          Number(!!b.record.pending) - Number(!!a.record.pending) ||
+          a.info.resource.localeCompare(b.info.resource,'zh') || a.info.actions.localeCompare(b.info.actions,'zh'));
+        summary.textContent = entries.filter(e => e.record.pending).length + ' 项待处理 · ' +
+          entries.filter(e => !e.call).length + ' 个工具';
+        render();
+      } catch (e) {
+        if (!signal.aborted) {
+          entries = [];
+          summary.textContent = '读取失败';
+          list.replaceChildren();
+          notice.textContent = message + '无法核对工具权限，请刷新。' + e.message;
+        }
+      } finally { busy = refresh.disabled = list.inert = false; }
+    }
+    load();
+    return {element:box, reopen:load};
+  }
+
   // Mode changes and edits share the same draft. Never send old selections
   // when choosing a preset, or silently narrow a fully managed Agent.
   function scopedEditor(control, property) {
@@ -420,7 +637,7 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
         {transform:`translate(0,0) rotate${axis}(${turn}deg)`},
       ], {duration:280, easing:'cubic-bezier(.45,.05,.25,1)'});
     }
-    if (t.loaded) return;
+    if (t.loaded) return t.control?.reopen?.();
     t.loaded = true;
     const ready = control => {
       t.control = control;
@@ -438,11 +655,14 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
   tab('prompt', '系统提示词', '指令', 'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2M8 9h8m-8 4h5', prompt);
   tab('model', '模型与运行', '模型', 'M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5M12 12v10', model);
   tab('mode', '能力模式', '能力', 'M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3z', capabilityMode);
+  tab('basics', '基础能力', '基础', 'M4 7h16M4 12h16M4 17h16M9 5v4m6 1v4m-8 1v4', basics);
   tab('self', '自我管理', '自管', 'M12 3 4 6v5c0 5 4 8 8 10 4-2 8-5 8-10V6zM8.5 12l2.5 2.5 5-5', selfManagement);
   tab('tools', '工具管理', '工具', 'M4 6h7m5 0h4M4 18h3m5 0h8M16 6a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0M12 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0',
     async () => scopedEditor(await window.LoomAgentTools({agent, admin:actor.admin, read, goToWorkspaces:() => show('workspaces')}), '工具'));
   tab('workspaces', '外部能力', '应用', 'M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7zM3 10h18',
     async () => scopedEditor(await access(agent, read), '允许或默认范围'));
+  if (actor.admin && actor.owner === agent.owner)
+    tab('access', '工具权限', '权限', 'M5 4h14v16H5zM8 8h8M8 12h8M8 16h4', toolPermissions);
   navigation.addEventListener('keydown', e => {
     const keys = [...tabs.keys()];
     const i = keys.findIndex(key => tabs.get(key).link === e.target);
@@ -457,7 +677,7 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
   return {element, read() {
     const patch = {};
     if (mode !== agent.capability_mode) patch.capability_mode = mode;
-    for (const id of ['profile', 'prompt', 'self', 'model', 'workspaces', 'tools']) {
+    for (const id of ['profile', 'prompt', 'self', 'model', 'basics', 'workspaces', 'tools']) {
       try { tabs.get(id).control?.apply(patch); }
       catch (error) { show(id); throw error; }
     }

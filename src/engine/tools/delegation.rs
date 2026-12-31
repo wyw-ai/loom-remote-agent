@@ -303,7 +303,7 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
                         }
                         if matches!(route, ProgramRoute::SamePeer)
                             && config.local_dispatch(t)
-                            && !crate::catalog::Catalog::temporary_member(&w.run, t)
+                            && !crate::catalog::Catalog::mounted_member(&w.run, t)
                         {
                             let mut local_action = json!({
                                 "instance_ref":binding["instance_ref"], "action":binding["member"],

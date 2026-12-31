@@ -84,9 +84,10 @@ class PromptEvents(unittest.TestCase):
             "self_management": {"enabled": True, "fields": ["instructions.self", "tools"]},
         })
         sid = self.api("POST", "sessions", {"agent_id": a["id"]})["id"]
-        patch = {"instructions": {"self": "new method"}, "tools": ["ask_user"]}
+        # Daily tools are now inherited. Exercise self-binding on a real optional tool.
+        patch = {"instructions": {"self": "new method"}, "tools": ["harness.inspect"]}
         self.provider.respond = scripted(
-            tool("remote_agent_inspect", {"resource": "capability", "view": "tools", "query": "ask_user"}),
+            tool("remote_agent_inspect", {"resource": "capability", "view": "tools", "query": "harness.inspect"}),
             tool("remote_agent_preview", {"resource": "agent", "target": "self",
                                           "operation": "update", "desired": patch}),
             apply_preview,
@@ -98,7 +99,7 @@ class PromptEvents(unittest.TestCase):
         calls = self.api("GET", f"runs/{rid}/tool-calls")
         self.assertEqual([c["status"] for c in calls], ["completed"] * 4, calls)
         self.assertEqual(calls[0]["result"]["items"][0]["status"], "not_bound")
-        self.assertEqual(calls[1]["result"]["diff"]["added"], ["ask_user"])
+        self.assertEqual(calls[1]["result"]["diff"]["added"], ["harness.inspect"])
         for req in self.provider.calls:
             self.assertEqual(req["messages"][0]["content"], "owner policy")
             self.assertEqual(req["tools"], self.provider.calls[0]["tools"])
@@ -107,6 +108,7 @@ class PromptEvents(unittest.TestCase):
         last = self.provider.calls[-1]
         self.assertEqual(last["messages"][0]["content"], "owner policy\n\nnew method")
         self.assertIn("ask_user", [t["function"]["name"] for t in last["tools"]])
+        self.assertIn("harness.inspect", {t["id"] for t in self.api("GET", "agents/helper/tools")})
 
     def test_explicit_refresh_is_scoped_and_stable_in_the_current_run(self):
         self.api("POST", "agents", {

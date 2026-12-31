@@ -49,7 +49,7 @@ def scenario(bundle, root):
             {
                 "caller_agents": ["manager"],
                 "agents": ["research", "assistant"],
-                "actions": ["inspect", "preview", "apply", "dispatch", "control", "track"],
+                "actions": ["inspect", "access", "preview", "apply", "dispatch", "control", "track"],
                 "operations": [
                     "agent.list", "agent.read", "agent.update", "agent.create",
                     "session.list", "run.list", "run.events", "run.read",
@@ -162,7 +162,7 @@ def scenario(bundle, root):
         def call(session, action, body):
             # The outer target selects an OIS instance. A remote action's
             # target selects an Agent/session and lives in its arguments.
-            if action in ("inspect", "preview", "dispatch", "control"):
+            if action in ("inspect", "access", "preview", "dispatch", "control"):
                 body = "arguments={" + body + "}"
             code = f"return tools.call('oi_remote_agent_{action}', {{{body}}})"
             calls = run_calls(session, "code_exec", {"code": code})

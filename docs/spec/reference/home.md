@@ -136,7 +136,7 @@ spec:
     - tool: set_wakeup
 ```
 
-模板可预填模型及备选、单个工具绑定和插件声明的 Agent 级字段。[六个管理动作](agent-management.md#actions)由运行时注入，自改范围由能力模式与字段策略决定。模板不能赋予自改权、插件管理权或任何 OI 授权。旧版 `system_prompt` 和绑定的处理见[迁移规则](agent-management.md#migration)。
+模板可预填模型及备选、单个工具绑定和插件声明的 Agent 级字段。[七个管理动作](agent-management.md#actions)由运行时注入，自改范围由能力模式与字段策略决定。模板不能赋予自改权、插件管理权或任何 OI 授权。旧版 `system_prompt` 和绑定的处理见[迁移规则](agent-management.md#migration)。
 
 **插件声明可读的配置。** 提供模板和消费配置可以由不同插件承担。消费方在自己的 manifest 声明 `agent_config_schema`。模板的 `spec.extensions` 按目标插件**实例 ID** 分组；创建时，宿主用对应包版本的 schema 校验，作为生成的 Agent 修订中的 `extensions` 保存。下面是历史查询插件及选用它的模板片段，`history-main` 是该部署启用的实例 ID。
 

@@ -66,7 +66,7 @@ fn publishing_the_host_default_versions_only_inherited_instructions_once() {
 }
 
 #[test]
-fn wakeup_requires_explicit_authorization_before_self_binding() {
+fn wakeup_is_inherited_but_never_overrides_an_owner_exclusion() {
     let (_home, c) = fixture();
     for (id, allowed) in [("daily", false), ("granted", true)] {
         let a = c
@@ -82,7 +82,7 @@ fn wakeup_requires_explicit_authorization_before_self_binding() {
             .unwrap();
         let active =
             || array(&c.tools("owner", false, id).unwrap()).any(|v| v["id"] == "set_wakeup");
-        assert!(!active());
+        assert!(active());
         let edit = call(
             &c,
             &a,
@@ -92,8 +92,21 @@ fn wakeup_requires_explicit_authorization_before_self_binding() {
             }),
             "bind-wakeup",
         );
-        assert_eq!(edit.is_ok(), allowed);
-        assert_eq!(active(), allowed);
+        assert!(edit.is_ok());
+        assert!(active());
+        c.patch_agent(
+            "owner",
+            true,
+            id,
+            json!({"basic_tools_disabled":["set_wakeup"]}),
+        )
+        .unwrap();
+        assert!(!active());
+        assert!(
+            c.patch_agent("owner", false, id, json!({"basic_tools_disabled":[]}))
+                .is_err()
+        );
+        assert!(!active());
     }
 }
 
@@ -112,8 +125,12 @@ fn self_writes_require_explicit_policy_even_with_old_tool_grants() {
             .map(|t| t["id"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    assert_eq!(ids(&a).len(),six::NAMES.len());
-    assert!(six::NAMES.iter().all(|name| ids(&a).contains(&name.to_string())));
+    assert_eq!(ids(&a).len(), agent_tools::NAMES.len() + DAILY.len() + 1);
+    assert!(
+        agent_tools::NAMES
+            .iter()
+            .all(|name| ids(&a).contains(&name.to_string()))
+    );
     assert!(call(&c, &a, "get", json!({"agent_id":"another"}), "1").is_err());
     let change = json!({"patch":{"description":"edit"},"expected_revision":a["revision"]});
     assert!(call(&c, &a, "update", change, "2").is_err());
@@ -185,10 +202,7 @@ fn self_writes_are_atomic_replayable_and_restore_under_current_grants() {
     let args = json!({"patch":change,"expected_revision":rev,"reason":"tested"});
     let ok = call(&c, &a, "update", args.clone(), "edit").unwrap();
     assert_eq!(ok["effective"]["instructions.self"], "next_run_or_refresh");
-    assert_eq!(
-        call(&c, &a, "update", args.clone(), "edit").unwrap(),
-        ok
-    );
+    assert_eq!(call(&c, &a, "update", args.clone(), "edit").unwrap(), ok);
     assert!(
         call(
             &c,
@@ -306,7 +320,7 @@ fn concurrent_sessions_cannot_overwrite_each_other() {
 fn remote(c: &Catalog, entry: &Value, action: &str, args: Value) -> R<Value> {
     let db = c.db()?;
     let tx = db.unchecked_transaction().map_err(err)?;
-    let result = c.remote_action(&tx, entry, action, &args, Some("manager"), "req",false)?;
+    let result = c.remote_action(&tx, entry, action, &args, Some("manager"), "req", false)?;
     tx.commit().map_err(err)?;
     Ok(result)
 }
@@ -318,7 +332,7 @@ fn remote_scope_controls_reads_changes_and_history() {
         c.create_agent(owner, false, json!({"id":key})).unwrap();
     }
     let mut grant = json!({"owner":"owner","agents":["manager","unseen"],"fields":["description","instructions.owner","model"],"models":["basic"],"read_fields":["name"]});
-    let create = |mut spec:Value| {
+    let create = |mut spec: Value| {
         spec["name"] = "new".into();
         remote(
             &c,

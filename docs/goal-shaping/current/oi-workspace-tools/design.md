@@ -7,12 +7,12 @@
 OI 独立交付。RA 提供手动安装脚本和 Docker Compose，可组合部署 OI 或接入已有 OIS。默认组合由发行程序准备首个可用的 Code Mode 执行器和本机 Workspace Bundle，RA Server 无须托管这些进程。
 
 - 另一台设备只需安装 OIC，指定 OIS 并确认管理范围。独立 OIC 内置 `oic` 管理 App，OIS 核验登记后按批准范围自动发布管理操作。没有 Registry、Shell 或工作区时，获准的 Agent 也能通过它从可信地址安装第一个应用。Registry 按需配在目标机。
-- 用户明确要求安装并使用时，展示一次完整计划。已有授权覆盖时自动执行，否则由有权者确认相应差额。OIC 登记就绪的实例。OIS 核对来源与发布范围后按声明自动发布，再按消费身份核权。RA 按批准范围把实际成员纳入指定 Agent 的可用范围，只自动选入发起 Session，不改默认值、其他会话或其他 Agent。仅安装或发现不能代替使用授权。
+- 用户明确要求安装并使用时，展示一次完整计划。已有授权覆盖时自动执行，否则由有权者确认相应差额。OIC 登记就绪的实例。OIS 核对来源与发布范围后按声明自动发布，再按消费身份核权。RA 对完成接入的 Agent 默认放行实际接入的工具。其他普通 Agent 在获准发现这些工具后按需申请，原有决定继续生效。只有发起 Session 自动选入，其他会话保留选择。仅安装包或发现实例不能代替消费授权。[工具权限](../../../spec/reference/agent-access.md)
 - Agent 调用内置 `refresh_context({"scopes":["tools"]})` 后，在同一 Run 的下一次模型调用中检索获准的新工具。原调用、审批和委托仍按原目录核对。用 [Windows 安装 Browser 并打开百度](../../../spec/goals/oi-http-workspaces.md#windows-bundle)验证接入、发布、授权、刷新到使用的完整过程。
 
 ## 让 Agent 管理 RA
 
-本地 Agent 用[六个 Action](../../../spec/reference/agent-management.md#actions)查看、预览、提交、交办、控制和跟踪。标准助手默认维护自写指令，全量助手还能管理同所有者的其他助手。跨部署经 OIS 选择获准的 `remote-agent` 实例，只需交办时可单独发布 `dispatch` 并固定目标。
+本地 Agent 用[七个 Action](../../../spec/reference/agent-management.md#actions)查看、获取能力、预览、提交、交办、控制和跟踪。标准助手默认维护自写指令，可申请具体管理工具，也可经审批取得与初始 Loom 相同的全量能力。跨部署经 OIS 选择获准的 `remote-agent` 实例，只需交办时可单独发布 `dispatch` 并固定目标。
 
 项目工作区负责代码与文件。维护 RA 配置使用管理台或管理动作。助手修改自身不依赖工作区、OIS 或 Shell。全量默认项跟随实际授权的应用及 Agent 独立工作区，显式选择的会话保留原范围。[接入与验收](../../../spec/goals/agent-management.md)
 

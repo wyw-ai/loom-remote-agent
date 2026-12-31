@@ -431,7 +431,7 @@ fn empty_connection_discovery_is_available_without_pairing_or_a_workspace() {
         )
         .unwrap();
     let tools = c.selected_tools(&agent).unwrap();
-    assert!(array(&tools).any(|t| t["id"] == "discover_capabilities"));
+    assert!(array(&tools).any(|t| t["id"] == "remote_agent.inspect"));
     assert!(!array(&tools).any(|t| t["id"] == "device_apps" || t["source"] == "oi"));
     let run = json!({"id":"r","session_id":"s","agent_id":"blank","owner":"qa","selection":[],"oi_bindings":[]});
     let state = c
@@ -475,7 +475,7 @@ fn fixed_session_discovers_only_active_pins_even_when_selection_matches_defaults
     let broad = c
         .discover_capabilities(&run, &defaults, &json!({}))
         .unwrap();
-    for status in ["active", "available", "requestable"] {
+    for status in ["allow", "ask"] {
         assert!(
             array(&broad["items"]).any(|r| array(&r["actions"]).any(|a| a["status"] == status))
         );
@@ -489,7 +489,8 @@ fn fixed_session_discovers_only_active_pins_even_when_selection_matches_defaults
     assert_eq!(row["ref"], docs);
     assert_eq!(array(&row["actions"]).count(), 1);
     assert_eq!(row["actions"][0]["id"], "read");
-    assert_eq!(row["actions"][0]["status"], "active");
+    assert_eq!(row["actions"][0]["status"], "allow");
+    assert_eq!(row["actions"][0]["active"], true);
     let miss = c
         .discover_capabilities(&run, &fixed, &json!({"query":"browser"}))
         .unwrap();
@@ -504,7 +505,7 @@ fn fixed_session_discovers_only_active_pins_even_when_selection_matches_defaults
             .filter(|t| Catalog::access_tool(t))
             .collect();
         assert_eq!(access.len(), 1);
-        assert_eq!(access[0]["id"], "discover_capabilities");
+        assert_eq!(access[0]["id"], "remote_agent.inspect");
         assert!(
             access[0]["description"]
                 .as_str()
@@ -515,7 +516,7 @@ fn fixed_session_discovers_only_active_pins_even_when_selection_matches_defaults
         assert!(!access[0].to_string().contains("select_capabilities"));
     };
     let (tools, _) = c.run_tools("qa", false, "worker", &defaults).unwrap();
-    assert_eq!(array(&tools).filter(|t| Catalog::access_tool(t)).count(), 3);
+    assert_eq!(array(&tools).filter(|t| Catalog::access_tool(t)).count(), 2);
     let mut persisted = tools.as_array().unwrap().clone();
     c.describe_hosts(&run, &fixed, &mut persisted, false);
     check_fixed(&Value::Array(persisted));
@@ -559,11 +560,13 @@ fn access_discovery_and_temporary_routes_follow_the_run_only() {
     assert_eq!(v["items"][0]["ref"], docs);
     let acts = &v["items"][0]["actions"];
     assert_eq!(array(acts).count(), 1);
-    assert_eq!(acts[0]["status"], "requestable");
-    let mut call = json!({"id":"c","entry":"direct","directory":[],"tool_id":"select_capabilities",
+    assert_eq!(acts[0]["status"], "ask");
+    let call = json!({"id":"c","entry":"direct","directory":[],"tool_id":"remote_agent.access",
         "arguments":{"ref":docs,"actions":["write"],"reason":"new document"}});
-    assert!(c.access_plan(&run, &session, &call).is_err());
-    call["tool_id"] = "request_access".into();
+    assert_eq!(
+        c.access_plan(&run, &session, &call).unwrap().0["needs_admin"],
+        true
+    );
     for invalid in [
         json!({"actions":["read"]}),
         json!({"ref":manager}),
@@ -579,6 +582,12 @@ fn access_discovery_and_temporary_routes_follow_the_run_only() {
     assert!(c.access_plan(&run, &fixed, &call).is_err());
     let (review, selection, _) = c.access_plan(&run, &session, &call).unwrap();
     assert_eq!(review["needs_admin"], true);
+    assert_eq!(review["members"], json!(["write"]));
+    if let Some(name) = acts[0]["model_name"].as_str() {
+        let mut by_name = call.clone();
+        by_name["arguments"]["actions"] = json!([name]);
+        assert_eq!(c.access_plan(&run, &session, &by_name).unwrap().0, review);
+    }
     let mut active = run.clone();
     merge(&mut active, &selection);
     let (tools, _) = c.run_tools("qa", false, "first", &active).unwrap();
@@ -592,13 +601,14 @@ fn access_discovery_and_temporary_routes_follow_the_run_only() {
         c.authorize_scoped("qa", false, "first", action, temporary, &active)
             .is_ok()
     );
-    assert!(Catalog::check_access_args(&active, temporary, &json!({})).is_ok());
-    let repeated = json!({"tool_id":"select_capabilities","entry":"direct","batch_size":2,
+    assert!(Catalog::check_access_binding(&active, temporary).is_ok());
+    let repeated = json!({"tool_id":"remote_agent.access","entry":"direct","batch_size":2,
         "arguments":{"ref":docs,"actions":["write"]}});
     let (_, selection, receipt) = c.access_plan(&active, &session, &repeated).unwrap();
     assert!(selection.is_null());
     assert_eq!(receipt["unchanged"], true);
-    assert_eq!(receipt["status"], "active");
+    assert_eq!(receipt["status"], "allow");
+    assert_eq!(receipt["active"], true);
     assert!(c.access_plan(&run, &session, &repeated).is_err());
     assert!(Catalog::effective_session(&active, &fixed).is_err());
     assert_eq!(actor, c.get_agent("qa", false, "first").unwrap());
@@ -622,28 +632,14 @@ fn access_discovery_and_temporary_routes_follow_the_run_only() {
 }
 
 #[test]
-fn approved_file_is_a_new_leaf_and_pins_its_action() {
-    let t = json!({"source":"oi","id":"t","target":"win/files","revision":"v1","capability_ref":"files",
+fn binding_revision_is_pinned_without_inspecting_business_arguments() {
+    let mut t = json!({"source":"oi","id":"t","target":"win/files","revision":"v1","capability_ref":"files",
         "binding":{"member":"write","source":{"action":"write_file"}}});
     let run = json!({"capability_access":{"grants":[{"ref":"files","actions":["write"]}],
-        "create_only":{"files":"a.docx"},"bindings":{"files":{"write":["t","v1",null,null,"win/files"]}}}});
-    let verify = |v: &Value| Catalog::check_access_args(&run, &t, v);
-    let good = json!({"path":"a.docx","mode":"create"});
-    assert!(verify(&good).is_ok());
-    for path in [
-        "another.docx",
-        "../a.docx",
-        "sub/a.docx",
-        "D:\\a.docx",
-        "a.docx:extra",
-        "a.docx.",
-    ] {
-        assert!(verify(&json!({"path":path,"mode":"create"})).is_err());
-    }
-    assert!(verify(&json!({"path":"a.docx","mode":"replace"})).is_err());
-    let mut stale = t.clone();
-    stale["revision"] = "v2".into();
-    assert!(Catalog::check_access_args(&run, &stale, &good).is_err());
+        "bindings":{"files":{"write":["t","v1",null,null,"win/files"]}}}});
+    assert!(Catalog::check_access_binding(&run, &t).is_ok());
+    t["revision"] = "v2".into();
+    assert!(Catalog::check_access_binding(&run, &t).is_err());
 }
 
 #[test]
@@ -662,7 +658,7 @@ fn initial_assistant_has_a_single_durable_grant_without_name_magic() {
     assert_eq!(normal["capability_mode"], "standard");
     assert_eq!(management::self_fields(&normal), ["instructions.self"]);
     let tools = c.tools("qa", false, "new").unwrap();
-    for key in six::NAMES
+    for key in agent_tools::NAMES
         .iter()
         .copied()
         .chain(["set_wakeup", "sessions.history"])
@@ -831,7 +827,7 @@ fn upgrade_preserves_agent_identity_selection_and_history_without_granting_new_a
     assert_eq!(migrated["default_selection"], old["default_selection"]);
     assert!(management::self_fields(&migrated).is_empty());
     assert!(
-        !array(&upgraded.tools("qa", false, "assistant").unwrap()).any(|t| t["id"] == "set_wakeup")
+        array(&upgraded.tools("qa", false, "assistant").unwrap()).any(|t| t["id"] == "set_wakeup")
     );
     assert_eq!(
         upgraded
@@ -860,4 +856,51 @@ fn upgrade_preserves_agent_identity_selection_and_history_without_granting_new_a
             .unwrap(),
         migrated
     );
+}
+
+#[test]
+fn peer_discovers_only_the_connected_action_and_ban_invalidates_a_live_directory() {
+    let (home, c) = oi_fixture();
+    let id = "office.docs.read";
+    for key in [id, "office.docs.write"] {
+        let mut t = c.get("tool", key).unwrap();
+        t["binding"]["transport"] = "http".into();
+        t["binding"]["app_instance"] = "docs".into();
+        c.save("tool", key, t, None, None).unwrap();
+    }
+    c.create_agent("qa", true, json!({"id":"worker"})).unwrap();
+    let rows = c.capabilities_for("qa", true, "worker", true).unwrap();
+    let docs = array(&rows).find(|r| r["app"] == "docs").unwrap()["ref"].clone();
+    let selected = json!([{"ref":docs,"actions":["read"]}]);
+    let worker = c
+        .patch_agent(
+            "qa",
+            true,
+            "worker",
+            json!({"allowed_selection":selected,"default_selection":selected}),
+        )
+        .unwrap();
+    c.create_agent("qa", true, json!({"id":"peer","tools":[]})).unwrap();
+    let all = c.permission_inventory("qa", "peer").unwrap();
+    let peers = all.iter().filter(|v| v["ref"] == docs).collect::<Vec<_>>();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0]["actions"], json!(["read"]));
+    assert_eq!(peers[0]["status"], "ask");
+    let frozen = c
+        .freeze_selection(
+            &worker,
+            &c.prepare_selection(&worker, None, &json!({})).unwrap(),
+        )
+        .unwrap();
+    let (snapshot, _) = c.run_tools("qa", false, "worker", &frozen).unwrap();
+    c.authorize("qa", false, "worker", id, &snapshot).unwrap();
+    let store = crate::store::Store::open(home.path().join("state/loom.db"))
+        .unwrap()
+        .with_catalog(c.clone())
+        .unwrap();
+    let tools = c.permission_inventory("qa", "worker").unwrap();
+    let read = tools.iter().find(|t| t["ref"] == docs && t["actions"][0] == "read").unwrap();
+    store.decide_access("qa", "worker", read["id"].as_str().unwrap(), "ban", None, "deny-read").unwrap();
+    let reason = c.authorize("qa", false, "worker", id, &snapshot).unwrap_err();
+    assert!(reason.contains("ban"), "{reason}");
 }

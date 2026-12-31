@@ -128,7 +128,7 @@ impl Endpoint {
                 "SDK channel mismatch"
             );
             ensure!(source.app == "remote-agent", "unsupported SDK entry");
-            let schema = management_schema(&source.action, entry["agent_id"].is_string())?;
+            let schema = management::published_schema(&source.action, entry["agent_id"].is_string())?;
             let descriptor = json!({"name":source.action,"ready":true,"input_schema":schema});
             if let Some(old) = members
                 .entry(source.app)

@@ -8,6 +8,7 @@ pub(crate) use sessions::session_doc;
 
 mod contract;
 pub(crate) use contract::management_schema;
+pub(super) use contract::published_schema;
 
 fn contains(entry: &Value, kind: &str, id: &str) -> bool {
     entry[kind]
@@ -161,7 +162,8 @@ impl Store {
             .any(|(p, entry)| {
                 entry["instance_ref"] == b["instance_ref"]
                     && entry["action"] == b["member"]
-                    && (entry.get("operations").is_none() || contains(entry, "operations", op))
+                    && ((action != "access" && entry.get("operations").is_none())
+                        || contains(entry, "operations", op))
                     && !(action == "apply" && contains(entry, "preview_only", op))
                     && entry["expected_source"] == b["source"]
                     && entry["owner"] == owner
@@ -212,7 +214,7 @@ impl Store {
             return Err(StoreError::NotFound);
         }
         let caller = actor(c, published, p)?;
-        let schema = management_schema(action, fixed).map_err(|_| StoreError::NotFound)?;
+        let schema = published_schema(action, fixed).map_err(|_| StoreError::NotFound)?;
         if !jsonschema::validator_for(&schema)
             .map_err(map_err)?
             .is_valid(request)
@@ -238,7 +240,7 @@ impl Store {
         // separately. A preview neither commits nor grants the right to apply.
         let applies = action == "apply";
         let preview = action == "preview";
-        let mutation = matches!(action, "apply" | "dispatch" | "control");
+        let mutation = matches!(action, "apply" | "dispatch" | "control" | "access");
         let digest = fingerprint(&json!([published, request]));
         if mutation && let Some(result) = replay(c, owner, "oi.manage", Some(&key), &digest)? {
             return Ok(serde_json::from_str(&result)?);
@@ -272,7 +274,8 @@ impl Store {
             None
         };
         let op = contract::operation(action, &args)?;
-        if (entry.get("operations").is_some() && !contains(&entry, "operations", op))
+        if ((action == "access" || entry.get("operations").is_some())
+            && !contains(&entry, "operations", op))
             || (applies && contains(&entry, "preview_only", op))
         {
             return Err(StoreError::NotFound);
@@ -407,6 +410,7 @@ impl Store {
                     let delivery = self.deliver_invocation(c, e, &entry, max_rounds)?;
                     json!({"status":"accepted","operation_id":delivery["id"],"delivery_id":delivery["id"]})
                 }
+                "capability.acquire" => self.external_request(c, owner, &args, &scope)?,
                 "runtime.refresh" => queue_refresh(c, &entry, &args)?,
                 "runtime.docs" => self
                     .catalog

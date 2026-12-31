@@ -76,6 +76,8 @@ services:
       - LOOM_OI_PUBLIC_URL
       - LOOM_MODEL_ROUTES
       - LOOM_DEFAULT_MODEL
+      - LOOM_EVENT_SOURCES
+      - LOOM_ACCESS_AUTHORITY_JSON
       - DEEPSEEK_API_KEY
     volumes: [ra-state:/var/loom/ra]
     healthcheck:
