@@ -16,6 +16,7 @@ mod install;
 pub(crate) mod lua;
 mod mcp;
 mod oi;
+pub(crate) mod oi_docs;
 pub(crate) mod oi_http;
 mod oi_reply;
 mod oi_workspace;
@@ -116,6 +117,7 @@ fn builtin_limits() -> R<BTreeMap<String, BTreeSet<String>>> {
             || names.iter().any(|id| {
                 id != "set_wakeup"
                     && id != device_apps::NAME
+                    && id != oi_docs::NAME
                     && !access::NAMES.contains(&id.as_str())
                     && ![
                         DAILY,
@@ -572,6 +574,7 @@ impl Catalog {
         let mut oi_settings = BTreeMap::new();
         for src in self.all("tool")? {
             if src["id"] == device_apps::NAME
+                || src["id"] == oi_docs::NAME
                 || src["id"]
                     .as_str()
                     .is_some_and(|n| access::NAMES.contains(&n))
@@ -755,6 +758,10 @@ impl Catalog {
             for name in access::NAMES {
                 tools.insert(name.to_owned(), access::descriptor(name));
                 automatic.insert(name.to_owned());
+            }
+            if let Some(tool) = self.documentation_tool(a)? {
+                tools.insert(oi_docs::NAME.into(), tool);
+                automatic.insert(oi_docs::NAME.into());
             }
         }
         // This is a per-owner ceiling, never an additive grant. Apply it to

@@ -155,6 +155,15 @@ struct Inventory {
     identities: BTreeMap<(String, String), Value>,
 }
 
+pub(super) struct Visibility {
+    pub agent: Value,
+    available: Value,
+    pub members: Vec<Value>,
+    // Connection + instance, with the host for an optional discovery filter.
+    // These candidates never enter the authorization inventory.
+    pub public_guides: BTreeMap<(String, String), Value>,
+}
+
 // Match IDs only. A display name may explain a miss but can never select a
 // target. Restrict by connection before looking up hints, and de-duplicate
 // multiple applications published by the same host.
@@ -371,7 +380,7 @@ impl Catalog {
         });
     }
 
-    fn inventory(&self, run: &Value, session: &Value) -> R<Inventory> {
+    pub(super) fn visible_members(&self, run: &Value, session: &Value) -> R<Visibility> {
         let owner = string(run, "owner")?;
         let mut a = self.get_agent(owner, false, string(run, "agent_id")?)?;
         if !self.access_enabled(&a) {
@@ -387,6 +396,16 @@ impl Catalog {
         // Fixed Sessions can inspect only current, selected Run pins. Apply
         // the intersection before building host hints or miss summaries.
         let fixed = Self::fixed_access(run, session);
+        let allow_public_guides = !fixed
+            && a["capability_mode"] == "standard"
+            && a.get("allowed_selection").is_none()
+            && a.get("default_selection").is_none()
+            && run["input"].get("host_turn_scope").is_none()
+            && self
+                .first_use
+                .get(owner)
+                .is_none_or(|p| p.discover.is_empty() && p.discover_connections.is_empty());
+        let mut public_guides = BTreeMap::new();
         let members = if fixed {
             let pins = run["oi_bindings"]
                 .as_array()
@@ -406,7 +425,6 @@ impl Catalog {
         } else {
             self.capability_members(&a, OiScope::AllInstances)?
         };
-        let mut identities = BTreeMap::new();
         let mut visible = Vec::new();
         let mut authenticated = BTreeMap::new();
         for t in members.iter().filter(|t| t["source"] == "oi") {
@@ -434,6 +452,12 @@ impl Catalog {
                 }
                 if !enrolled {
                     let conn = string(t, "instance")?;
+                    if allow_public_guides && ordinary_app(b) {
+                        public_guides.insert(
+                            (conn.to_owned(), string(b, "instance_ref")?.to_owned()),
+                            b["host"].clone(),
+                        );
+                    }
                     if !self.first_use.get(owner).is_some_and(|p| {
                         p.require_approval && p.discover_connections.contains(conn)
                     }) || !ordinary_app(b)
@@ -448,6 +472,26 @@ impl Catalog {
                     }
                 }
             }
+            visible.push(t.clone());
+        }
+        Ok(Visibility {
+            agent: a,
+            available,
+            members: visible,
+            public_guides,
+        })
+    }
+
+    fn inventory(&self, run: &Value, session: &Value) -> R<Inventory> {
+        let Visibility {
+            agent: a,
+            available,
+            members: visible,
+            ..
+        } = self.visible_members(run, session)?;
+        let mut identities = BTreeMap::new();
+        for t in &visible {
+            let b = &t["binding"];
             let identity = json!([
                 t["id"],
                 t["revision"],
@@ -462,7 +506,6 @@ impl Catalog {
                 ),
                 identity,
             );
-            visible.push(t.clone());
         }
         let mut rows = Vec::new();
         for row in array(&Self::rows_from_members(&a, true, &visible)?) {

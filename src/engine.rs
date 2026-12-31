@@ -11,6 +11,7 @@ mod compaction;
 mod discovery;
 mod lua_hints;
 mod model_request;
+pub(crate) mod oi_docs;
 #[cfg(test)]
 mod recovery_tests;
 mod routing;
@@ -1012,6 +1013,9 @@ async fn step(app: &App, w: &Work) -> Result<()> {
             visible.as_ref().unwrap_or(&disclosed),
         )
     };
+    if !branch && scope.is_none() {
+        oi_docs::describe(app, run, prompt_directory, &mut schema, baseline.is_none());
+    }
     // A deferred signature discovered now would first be usable after the
     // tool window has closed. Preserve all currently offered operations.
     let pause_discovery =

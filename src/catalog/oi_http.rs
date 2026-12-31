@@ -8,6 +8,13 @@ const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 
 pub(super) type InstancePeers = BTreeMap<String, String>;
 
+pub(super) struct Directory<T> {
+    pub instances: Vec<T>,
+    pub issues: Vec<Value>,
+    pub binding: Option<Value>,
+    pub documentation: Option<Vec<Value>>,
+}
+
 pub(super) fn instance_peers(instance: &str, plugin: &str) -> R<Option<InstancePeers>> {
     let raw = match std::env::var("LOOM_OI_INSTANCE_PEERS") {
         Ok(raw) => raw,
@@ -73,7 +80,7 @@ impl Catalog {
         &self,
         settings: &Value,
         alias: Option<&str>,
-    ) -> R<(Vec<Value>, Vec<Value>, Option<Value>)> {
+    ) -> R<Directory<Value>> {
         let (req, authenticated) = self
             .oi_request(settings, Method::GET, "/api/v1/consumer/instances", alias)
             .await?;
@@ -82,6 +89,7 @@ impl Catalog {
         let mut issues = Vec::new();
         let mut revision = None;
         let mut native = None;
+        let mut documentation = None;
         let mut cursor: Option<String> = None;
         let mut seen = BTreeSet::new();
         // Resolve one immutable authorized view, including every page, before
@@ -126,6 +134,9 @@ impl Catalog {
                     return Err("conflict: OIS catalog changed during pagination".into());
                 }
             } else {
+                if data["documentation"]["version"] == 1 {
+                    documentation = data["documentation"]["topics"].as_array().cloned();
+                }
                 issues.extend(
                     array(&data["workspace_issues"])
                         .filter(|i| authenticated && i["host"].is_string() && i["code"].is_string())
@@ -149,7 +160,12 @@ impl Catalog {
                 let binding = native
                     .map(|b| crate::store::native::prepare_binding(b, &instances))
                     .transpose()?;
-                return Ok((instances, issues, binding));
+                return Ok(Directory {
+                    instances,
+                    issues,
+                    binding,
+                    documentation,
+                });
             }
             let next = string(&data, "next_cursor")?;
             let rev = string(&data, "revision")?;
@@ -164,6 +180,36 @@ impl Catalog {
             revision = Some(rev.to_owned());
             cursor = Some(next.to_owned());
         }
+    }
+
+    pub(super) async fn oi_http_docs(
+        &self,
+        settings: &Value,
+        alias: Option<&str>,
+        body: &Value,
+        reauthorize: impl FnOnce() -> R<()>,
+    ) -> R<Value> {
+        let (request, _) = self
+            .oi_request(settings, Method::POST, "/api/v1/consumer/docs", alias)
+            .await?;
+        reauthorize()?;
+        let response = request
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| err(e.without_url()))?;
+        let status = response.status();
+        let data = response_json(response).await?;
+        if !status.is_success() {
+            return Err(format!(
+                "OI docs HTTP {status}: {}",
+                data["error"]["code"].as_str().unwrap_or("request rejected")
+            ));
+        }
+        if !data["items"].is_array() {
+            return Err("invalid: OI docs response".into());
+        }
+        Ok(data)
     }
 
     pub(crate) async fn oi_http_call(

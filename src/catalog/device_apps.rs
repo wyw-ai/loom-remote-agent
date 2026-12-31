@@ -86,6 +86,7 @@ impl Catalog {
     pub(crate) fn direct_only(tool: &Value) -> bool {
         tool["source"] == "builtin"
             && (tool["id"] == NAME
+                || tool["id"] == oi_docs::NAME
                 || tool["id"]
                     .as_str()
                     .is_some_and(|id| access::NAMES.contains(&id)))

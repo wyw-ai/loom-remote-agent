@@ -13,6 +13,7 @@ const PUBLIC: &[(&str, &str)] = &[
     ("agents/{id}/tool-options", "get"),
     ("agents/{id}/workspaces", "get"),
     ("agents/{id}/capabilities", "get"),
+    ("agents/{id}/docs", "post"),
     ("agents/{id}/tools/preview", "post"),
     ("sessions", "get post"),
     ("sessions/{id}", "get patch"),
@@ -417,6 +418,12 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
             if path == "agents/{id}/capabilities" {
                 op["summary"] = json!("List authorized App instances and projects by stable ref");
                 op["parameters"] = json!([{"name":"all","in":"query","description":"Admin only. Include assignable candidates.","schema":{"type":"boolean"}}]);
+            }
+            if path == "agents/{id}/docs" {
+                op["summary"] = json!("Search or read OI documentation visible to this Agent or Session");
+                let mut schema = crate::catalog::oi_docs::schema();
+                schema["properties"]["session_id"] = json!({"type":"string","minLength":1});
+                op["requestBody"]["content"]["application/json"]["schema"] = schema;
             }
             if path == "agents/{id}/workspaces" {
                 op["summary"] = json!(

@@ -105,6 +105,7 @@ impl HostTools {
                     .iter()
                     .any(|g| g.contains(&name))
                     || crate::store::matter::NAMES.contains(&name)
+                    || crate::engine::wire_name(name) == "oi_docs"
                     || matches!(
                         name,
                         "set_wakeup"

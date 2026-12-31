@@ -495,6 +495,106 @@ window.createLoomDesk = function createLoomDesk(client) {
       '这个 Agent 当前没有获授的工具',
     );
   }
+  function documentation(agent, session) {
+    const path = 'agents/' + eid(agent) + '/docs';
+    const form = node('form', 'desk-controls');
+    const connection = node('select');
+    connection.setAttribute('aria-label', '文档来源');
+    connection.hidden = true;
+    const input = node('input', 'desk-search');
+    input.type = 'search';
+    input.placeholder = '搜索 OI 平台和应用文档';
+    input.setAttribute('aria-label', input.placeholder);
+    const submit = node('button', 'desk-button', '搜索');
+    submit.type = 'submit';
+    form.append(connection, input, submit, button('浏览目录', () => {
+      input.value = '';
+      search();
+    }));
+    const output = node('div');
+    function page(params, header) {
+      const view = node('div');
+      const list = node('div', 'desk-collection');
+      const text = node('pre');
+      const status = node('p', 'desk-empty');
+      const footer = node('div', 'desk-controls');
+      status.setAttribute('role', 'status');
+      list.hidden = true;
+      form.hidden = !!header;
+      if (header) {
+        header.append(text);
+        view.append(header);
+      }
+      view.append(list, status, footer);
+      output.replaceChildren(view);
+
+      function row(item) {
+        // Dynamic providers can return a directory. Keep its entries on the
+        // selected connection and instance, even when several share a name.
+        const {connection, app, target} = params.doc ? params : item;
+        const title = item.title || item.doc;
+        const section = !item.action && item.section !== title ? item.section : undefined;
+        const label = section ? title + ' · ' + section : title;
+        const source = [connection, app, item.doc, target].filter(Boolean).join(' · ');
+        function read(section) {
+          const back = button('返回列表', () => {
+            form.hidden = !!header;
+            output.replaceChildren(view);
+            open.focus();
+          }, 'desk-link');
+          const detail = node('div', 'desk-data');
+          detail.append(back);
+          if (section) detail.append(button('阅读全文', () => read(), 'desk-link'));
+          detail.append(node('h3', '', section ? label : title), node('small', '', source));
+          page({connection, app, doc:item.doc, target, section}, detail);
+          back.focus();
+        }
+        const open = button('', () => read(section), 'desk-row');
+        const copy = node('span', 'desk-row-copy');
+        copy.append(node('strong', '', label), node('small', '', source));
+        if (item.text || item.summary) copy.append(node('small', 'oi-doc-excerpt', item.text || item.summary));
+        open.append(copy, node('span', 'desk-tag', item.action ? '调用 ' + item.action + ' 读取' : section ? '查看本节' : '阅读'));
+        list.append(open);
+      }
+      async function load(cursor) {
+        footer.replaceChildren();
+        list.inert = true;
+        status.textContent = '正在读取…';
+        try {
+          const result = await activeRead(path, {method:'POST', body:{...params, cursor, session_id:session}});
+          if (!view.isConnected) return;
+          if (result.next && !params.connection) {
+            const sources = new Set(result.items.map(item => item.connection));
+            connection.replaceChildren(new Option('选择 OI 连接', ''));
+            for (const key of sources) connection.add(new Option(key, key));
+            connection.hidden = !sources.size;
+            status.textContent = sources.size ? '请选择连接以搜索该来源的正文。' : '暂无可用文档';
+          } else status.textContent = result.items.length ? '' : '没有匹配的文档';
+          for (const item of result.items) {
+            if (params.doc && (!item.doc || item.doc === params.doc)) text.append(item.text || item.summary || '');
+            else row(item);
+          }
+          list.hidden = !list.childElementCount;
+          if (result.cursor) footer.append(button(list.hidden ? '继续阅读' : '更多文档', () => load(result.cursor)));
+        } catch (error) {
+          if (!view.isConnected || error.name === 'AbortError') return;
+          status.textContent = error.status === 403 ? '当前范围无法读取这份文档，请检查 OI 连接与授权。' : error.message;
+          footer.append(button('重试', () => load(cursor)));
+        } finally {
+          list.inert = false;
+        }
+      }
+      load();
+    }
+    function search() {
+      page({connection:connection.value || undefined, query:input.value.trim() || undefined});
+    }
+    form.addEventListener('submit', event => { event.preventDefault(); search(); });
+    connection.addEventListener('change', search);
+    const section = group(session ? 'OI 文档 · 当前会话' : 'OI 文档 · Agent 默认范围', form, output);
+    section.classList.add('oi-docs');
+    return section;
+  }
   async function createAgent() {
     const [templates, models] = await Promise.all([activeRead('agent-templates'), activeRead('models')]);
     const generatedId = 'assistant-' + client.uid().slice(0, 12);
@@ -652,6 +752,7 @@ window.createLoomDesk = function createLoomDesk(client) {
         Agent自写指令: a.instructions?.self || '已留空',
       }),
       data('工具绑定与授权', { tools: a.tools, grants: a.grants }),
+      tools.some(t => t.id === 'oi.docs') && documentation(id),
       group('实际可用工具', agentToolRows(tools, id)),
       data('Agent spec', a),
     ];
@@ -2096,6 +2197,7 @@ window.createLoomDesk = function createLoomDesk(client) {
         s.parent_session_id && link('父会话', 'session', s.parent_session_id),
       ),
       externalAction('预览模型上下文', () => call(path + '/context/previews', 'POST', {})),
+      s.owner === identity.owner && documentation(s.agent_id, id),
       group('会话用量', window.LoomUsage.sessionFacts(usage)),
       group('运行', runRows(runs,usage)),
       group('会话笔记', search, results, readout),
