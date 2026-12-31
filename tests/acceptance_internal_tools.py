@@ -504,12 +504,12 @@ class InternalTools(unittest.TestCase):
             self.assertFalse(any(row.get("pending") for row in permissions))
             self.assertFalse(peer.calls)
 
-    def test_paired_discovery_persistent_permission_then_execution_review(self):
+    def test_paired_discovery_persistent_permission_without_execution_review(self):
         peer, _, env = self.start_peer()
         peer.instances = {"docs":["lookup","publish"], "hidden":["read_file"]}
         conn = "oi-" + hashlib.sha256(b"ois-native").hexdigest()[:16]
         env["LOOM_AGENT_DEFAULTS_JSON"] = json.dumps({
-            "qa":{"discover_connections":[conn],"require_approval":True}
+            "qa":{"discover_connections":[conn]}
         })
         with Instance(env) as app:
             key, admin = self.connection(app)
@@ -535,7 +535,7 @@ class InternalTools(unittest.TestCase):
             self.assertEqual(visible["connection"], key)
             self.assertEqual(visible["ref"], choices["docs"]["ref"])
             self.assertEqual({a["id"] for a in visible["actions"]}, {"lookup","publish"})
-            self.assertTrue(all(a["status"]=="ask" and not a["active"] and a["requires_approval"]
+            self.assertTrue(all(a["status"]=="ask" and not a["active"] and not a["requires_approval"]
                                 for a in visible["actions"]))
             self.assertEqual(grant["tool_id"], "remote_agent.access")
             self.assertFalse(peer.calls)
@@ -545,15 +545,10 @@ class InternalTools(unittest.TestCase):
                 app.api("POST",path,body,token="approve-token",key="ordinary")
             self.assertEqual(denied.exception.code,403)
             denied.exception.close()
-            app.api("POST",path,body,token="admin-token",key="tool-grant")
-            _, action = pending()
-            self.assertEqual(action["arguments"], {"n":7})
-            self.assertFalse(peer.calls)
-            # A second publication arrives after the first access grant.
-            # Refresh in the same Run can discover it, never inherit rights to it.
+            # A new publication must still need its own consent.
             peer.instances["viewer"] = ["show"]
-            app.api("POST","tool-calls/" + action["id"] + "/approval",
-                    {"allow":True,"arguments":action["arguments"]},token="approve-token",key="op")
+            peer.search_only = True
+            app.api("POST",path,body,token="admin-token",key="tool-grant")
             self.assertEqual(app.wait(rid)["status"],"completed")
             self.assertEqual(len(peer.calls),1)
             self.assertEqual(peer.calls[0][1]["arguments"], {"n":7})
@@ -563,7 +558,7 @@ class InternalTools(unittest.TestCase):
             self.assertEqual(published["app"], "viewer")
             self.assertEqual(published["actions"][0]["status"], "ask")
             # The approved tool can be mounted in another session. A different
-            # member still needs consent and the host still reviews execution.
+            # member still needs consent. No second review on execution.
             sid = app.api("POST", "sessions", {"agent_id":"newcomer"})["id"]
             peer.steps = []
             peer.search_only = True
@@ -577,12 +572,11 @@ class InternalTools(unittest.TestCase):
             peer.steps = [("docs_lookup", {"n":9})]
             lookup = {**choices["docs"], "actions":["lookup"]}
             rid = app.send(sid, "use " + json.dumps(["remote_agent_access", lookup]))["run_id"]
-            _, action = pending()
-            self.assertTrue(action["tool_id"].endswith(".lookup"))
-            self.assertEqual(action["arguments"], {"n":9})
-            app.api("POST", f"tool-calls/{action['id']}/approval",
-                    {"allow":True, "arguments":action["arguments"]}, token="approve-token", key="op-again")
             self.assertEqual(app.wait(rid)["status"], "completed")
+            mounted, action = app.api("GET", f"runs/{rid}/tool-calls")
+            self.assertTrue(action["tool_id"].endswith(".lookup"))
+            self.assertNotIn("approval_decision", action)
+            self.assertNotIn("approval_decision", mounted)
             self.assertEqual([call[1]["arguments"] for call in peer.calls], [{"n":7}, {"n":9}])
 
     def test_run_activation_keeps_new_app_signatures_when_the_fourth_action_is_selected(self):
@@ -590,7 +584,7 @@ class InternalTools(unittest.TestCase):
         peer.instances = {"docs": ["lookup", "publish", "review", "update", "delete"]}
         conn = "oi-" + hashlib.sha256(b"ois-native").hexdigest()[:16]
         env["LOOM_AGENT_DEFAULTS_JSON"] = json.dumps({
-            "qa": {"discover_connections": [conn], "require_approval": True}
+            "qa": {"discover_connections": [conn]}
         })
         with Instance(env) as app:
             _, admin = self.connection(app)
@@ -624,17 +618,15 @@ class InternalTools(unittest.TestCase):
                     self.assertEqual(grant["tool_id"], "remote_agent.access")
                     app.api("POST", f"tool-calls/{grant['id']}/approval",
                             {"allow":True, "arguments":grant["arguments"]}, token="admin-token", key="grant")
-                action = pending()
+                self.assertEqual(app.wait(rid)["status"], "completed")
+                action = app.api("GET", f"runs/{rid}/tool-calls")[-1]
                 self.assertEqual(action["arguments"], arguments)
                 self.assertTrue(action["tool_id"].endswith(".update"))
-                self.assertFalse(peer.calls)
+                self.assertNotIn("approval_decision", action)
                 signatures = [{t["function"]["name"] for t in row["tools"]
                                if t["function"]["name"].startswith("docs_")} for row in peer.models]
-                self.assertEqual(signatures, [set(), {"docs_lookup", "docs_publish", "docs_review"},
+                self.assertEqual(signatures[:3], [set(), {"docs_lookup", "docs_publish", "docs_review"},
                                                {"docs_lookup", "docs_publish", "docs_review", "docs_update"}])
-                app.api("POST", f"tool-calls/{action['id']}/approval",
-                        {"allow":True, "arguments":arguments}, token="approve-token", key="execute-" + agent)
-                self.assertEqual(app.wait(rid)["status"], "completed")
                 self.assertEqual([call[1]["arguments"] for call in peer.calls], [arguments])
                 self.assertEqual(app.api("GET", f"sessions/{sid}")["selection"], [])
 
@@ -654,7 +646,7 @@ class InternalTools(unittest.TestCase):
             self.assertFalse(discover())
             for conn in ["another",key]:
                 app.stop()
-                policy = {"discover_connections":[conn],"require_approval":True}
+                policy = {"discover_connections":[conn]}
                 if conn == key:
                     policy["discover"] = [{**choices["docs"],"actions":["lookup"]}]
                 app.env["LOOM_AGENT_DEFAULTS_JSON"] = json.dumps({"qa":policy})
@@ -668,10 +660,9 @@ class InternalTools(unittest.TestCase):
                     self.assertEqual(row["actions"][0]["status"],"ask")
             self.assertFalse(peer.calls)
 
-    def test_ordinary_remote_app_without_executor_needs_a_new_approval_per_call(self):
+    def test_ordinary_remote_app_without_executor_honors_an_existing_grant(self):
         peer, _, env = self.start_peer()
         peer.instances = {"docs": ["lookup", "publish"], "hidden": ["read_file"]}
-        env["LOOM_AGENT_DEFAULTS_JSON"] = json.dumps({"qa": {"require_approval": True}})
         with Instance(env) as app:
             _, admin = self.connection(app)
             choices = self.choices(admin, "reviewed")
@@ -681,7 +672,7 @@ class InternalTools(unittest.TestCase):
             })
             row, = app.api("GET", "agents/reviewed/capabilities")
             op, = row["actions"]
-            self.assertTrue(op["requires_approval"])
+            self.assertFalse(op.get("requires_approval"))
             sid = app.api("POST", "sessions", {"agent_id": "reviewed"})["id"]
 
             def invoke(name, args):
@@ -694,7 +685,7 @@ class InternalTools(unittest.TestCase):
             self.assertNotIn("installation", call["result"])
             visible, = call["result"]["visible"]["items"]
             self.assertEqual(visible["actions"], [
-                {"id":"lookup","status":"allow","active":True,"requires_approval":True}
+                {"id":"lookup","status":"allow","active":True,"requires_approval":False}
             ])
             self.assertNotIn("hidden", str(call["result"]))
             self.assertNotIn("use a shell", str(call["result"]))
@@ -712,61 +703,18 @@ class InternalTools(unittest.TestCase):
             self.assertEqual(miss["result"]["items"], [])
             self.assertEqual(miss["result"]["retry_with"], {"host":"mac","connection":visible["connection"]})
             self.assertNotIn("installation", miss["result"])
-            for index, allow in enumerate([True, False]):
+            for index in range(2):
                 rid = invoke("docs_lookup", {"n":index})
-                self.assertEqual(app.wait(rid, ("waiting","completed","failed"))["status"], "waiting")
-                pending, = app.api("GET", "runs/" + rid + "/tool-calls")
-                self.assertEqual(pending["status"], "awaiting_approval")
-                self.assertEqual(len(peer.calls), index)
-                path = "tool-calls/" + pending["id"] + "/approval"
-                body = {"allow": allow, "arguments":pending["arguments"]}
-                note = "Target is out of scope for this task"
-                if not allow:
-                    body["reason"] = note
-                kwargs = {"token":"approve-token", "key":f"approve-{index}"}
-                for invalid in ([note] if allow else [123, "a" * 241, "line\nbreak"]):
-                    with self.assertRaises(HTTPError) as rejected:
-                        app.api("POST", path, {**body, "reason":invalid}, **kwargs)
-                    self.assertEqual(rejected.exception.code, 400)
-                    rejected.exception.close()
-                with self.assertRaises(HTTPError) as changed:
-                    app.api("POST", path, {**body, "arguments":{"n":99}}, **kwargs)
-                self.assertEqual(changed.exception.code, 409)
-                changed.exception.close()
-                with self.assertRaises(HTTPError) as forbidden:
-                    app.api("POST", path, body, key="no-right")
-                self.assertEqual(forbidden.exception.code, 403)
-                forbidden.exception.close()
-                self.assertEqual(len(peer.calls), index)
-                decided = app.api("POST", path, body, **kwargs)
                 self.assertEqual(app.wait(rid)["status"], "completed")
-                if not allow:
-                    self.assertEqual(decided["approval_decision"]["reason"], note)
-                    self.assertEqual(decided["error"], "approval denied")
-                    self.assertEqual(json.loads(peer.models[-1]["messages"][-1]["content"]),
-                        {"error":"approval denied","reason":note,"retryable":False})
-                    replay = app.api("POST", path, body, **kwargs)
-                    self.assertEqual(replay["approval_decision"], decided["approval_decision"])
-                    with self.assertRaises(HTTPError) as conflict:
-                        app.api("POST", path, {**body, "reason":"something else"}, **kwargs)
-                    self.assertEqual(conflict.exception.code, 409)
-                    conflict.exception.close()
-            self.assertEqual(len(peer.calls), 1)
-            self.assertEqual(peer.calls[0][1]["arguments"], {"n":0})
-            rid = invoke("docs_lookup", {})
-            self.assertEqual(app.wait(rid, ("waiting",))["status"], "waiting")
-            pending, = app.api("GET", "runs/" + rid + "/tool-calls")
-            app.api("POST", f"tool-calls/{pending['id']}/approval", {
-                "allow":False,"arguments":pending["arguments"],
-            }, token="approve-token", key="legacy-denial")
-            self.assertEqual(app.wait(rid)["status"], "completed")
-            self.assertEqual(json.loads(peer.models[-1]["messages"][-1]["content"]),
-                             {"error":"approval denied"})
+                allowed, = app.api("GET", "runs/" + rid + "/tool-calls")
+                self.assertEqual(allowed["status"], "completed")
+                self.assertNotIn("approval_decision", allowed)
+            self.assertEqual([call[1]["arguments"] for call in peer.calls], [{"n":0}, {"n":1}])
             rid = invoke("docs_publish", {})
             self.assertEqual(app.wait(rid)["status"], "completed")
             denied, = app.api("GET", "runs/" + rid + "/tool-calls")
             self.assertEqual(denied["status"], "failed")
-            self.assertEqual(len(peer.calls), 1)
+            self.assertEqual(len(peer.calls), 2)
 
     def test_one_agent_two_workspaces_and_an_ordinary_instance(self):
         peer, base, env = self.start_peer()

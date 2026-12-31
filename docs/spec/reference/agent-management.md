@@ -22,11 +22,11 @@
 
 查询当前可用操作时，调用 `remote_agent_inspect({"resource":"capability","view":"discover"})`，需要时传 `query`、`host` 或 `connection` 缩小范围。用返回的 `ref` 和动作 ID，不猜设备名或权限。`view=apps` 用于浏览配置，`view=access` 用于查申请与授权。
 
-按 `allow`、`ask`、`ban` 三种状态判断能否使用和申请，`active` 表示当前是否已经加载。待询问时向用户说明要用哪件工具和用途。收到原会话中后续的明确回复后用 `request_id` 和 `operation=allow`、`deny` 或 `ban` 办理。未决申请不授予权限。用户直接要求禁止或解除禁止时，按 `ref` 和 `actions` 提交 `ban` 或 `unban`。模型理解用户的决定。服务器核验当前真实输入与申请的来源、会话和先后顺序，一条回复只能处理一项申请。详情见[工具权限与原会话答复](agent-access.md)。
+按 `allow`、`ask`、`ban` 三种状态判断能否使用和申请，`active` 表示当前是否已经加载。待询问时向用户说明要用哪件工具和用途。收到原会话中后续的明确回复后用 `request_id` 和 `operation=allow`、`deny` 或 `ban` 办理。未决申请不授予权限。用户直接要求禁止或解除禁止时，按 `ref` 和 `actions` 提交 `ban` 或 `unban`。模型理解用户的决定。服务器核验当前真实输入与申请的来源、会话和先后顺序，一条回复只能处理一项申请。详情见[行为规则与原会话答复](agent-access.md)。
 
 ### 交办结果核对
 
-本机全量 Agent 跟踪自己交办且已完成的任务时，`delivery_evidence.receipts` 可返回接单方在答复中明确交付的文件和记录。RA 核对交办事件、运行与 OI 调用回执。生产应用用 `delivery.scope=app_exchange` 和 `delivery.verified=true` 确认文件后，回执可包含相对路径、字节数及 SHA-256。路径相对于该应用的交换目录，跨工作区使用需要显式传输。记录只返回已读回且当时为当前版本的引用和修订号。
+本机已获准的 Agent 跟踪自己交办且已完成的任务时，`delivery_evidence.receipts` 可返回接单方在答复中明确交付的文件和记录。RA 核对交办事件、运行与 OI 调用回执。生产应用用 `delivery.scope=app_exchange` 和 `delivery.verified=true` 确认文件后，回执可包含相对路径、字节数及 SHA-256。路径相对于该应用的交换目录，跨工作区使用需要显式传输。记录只返回已读回且当时为当前版本的引用和修订号。
 
 回执只做有限核对，最多检查最近 48 次完成的 OI 调用，跳过超过 64 KiB 的结果，返回最多 8 项。缺失时无法据此确认交付，不能仅凭答复、程序返回值或其他运行推断成功。跟踪不会附带原调用参数、记录正文或隐含文件。
 
@@ -40,7 +40,7 @@
 
 如果 `missing` 或 `choices` 非空，先查看 `remote_agent_inspect({"resource":"capability","view":"apps"})` 的可用应用。确认目标主机、模型和操作范围后用准确名称重新预览。需要确认时只问有歧义的部分。不能将能力描述当作已安装的应用，或自行拼接引用。需要模型时用 `view=models` 核对。已有同名助手先确认是否复用。
 
-只有 `status=ready` 且变更符合用户要求才继续。检查实际匹配的应用、可用模型、目标与授权差异。若创建或改成全量触发审批，等待审批结果。普通绘图任务只需装配相应应用。
+只有 `status=ready` 且变更符合用户要求才继续。检查实际匹配的应用、可用模型、目标与授权差异。已放行的管理工具直接执行，不因目标模式追加审批。普通绘图任务只需装配相应应用。
 
 ```json
 {"plan_ref":"<preview.plan_ref>"}
@@ -76,7 +76,7 @@
 - 普通助手可依任务需要分别申请 `remote_agent.inspect`、`remote_agent.preview`、`remote_agent.apply`、`remote_agent.dispatch`、`remote_agent.control`、`remote_agent.track` 的管理能力。`access` 负责申请和办理决定，不能自行授权。
 - `ref=builtin` 对应可单独申请的内置操作，包括 `harness.inspect`、`harness.docs`、`plugins.get`、`plugins.install`、`plugins.set_enabled`、`settings.get` 和 `settings.update`。以 `inspect` 的 `view=access` 返回结果为准。已放行的日常基础工具仍在「基础能力」中查看。
 
-显式配置的内置工具上限对三者均有效。工具可见性不等于有权执行任意操作。管理其他 Agent 时同时核对当前配置、工具权限与 Run 快照，切换为全量后应新开 Run。初始全量之外，管理员可在设置中明确切换全量，或通过具备审批的本地管理流程授予。自改和模板不能自行开启全量。
+显式配置的内置工具上限对三者均有效。工具可见性不等于有权执行任意操作。管理其他 Agent 时同时核对当前配置、工具权限与 Run 快照，切换为全量后应新开 Run。初始全量之外，管理员可在设置中明确切换全量，具备对应管理工具授权的 Agent 也能通过预览、应用直接为其他 Agent 授予全量。自改和模板不能自行开启全量。
 
 `inspect` 示例。查看自己用 `{"resource":"agent","target":"self"}`，查看历史加 `"view":"history"`，查看可用能力加 `"view":"capabilities"`。按需选择 `fields`。管理别的 Agent 时，`target` 优先用已核实的 ID，本机也可使用唯一名称。能力视图支持 `discover`、`access`、`apps`、`models`、`workspaces`、`tools`、`toolsets`。运行资源可查 `plugins` 与 `plugin`。
 

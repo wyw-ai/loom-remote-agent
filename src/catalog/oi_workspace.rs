@@ -24,6 +24,7 @@ const RESERVED: [&str; 5] = [
 pub(super) enum OiScope {
     Exclude,
     AllowedInstances,
+    DeclaredInstances,
     AllInstances,
     Enrollment,
 }
@@ -758,11 +759,13 @@ impl Catalog {
                 agent[k] = snapshot[k].clone();
             }
         }
-        if let Some(pins) = record["oi_bindings"].as_array() {
+        let (mut tools, diagnostic) = if let Some(pins) = record["oi_bindings"].as_array() {
             self.restore_selection(&agent, pins, record["workspace_diagnostic"].as_str())
         } else {
             self.project_selection(&agent, record, false)
-        }
+        }?;
+        self.filter_policy(owner, agent_id, tools.as_array_mut().unwrap())?;
+        Ok((tools, diagnostic))
     }
 
     // One projection feeds both views and live authorization. Never group by a
@@ -799,7 +802,11 @@ impl Catalog {
         } else {
             OiScope::AllowedInstances
         };
-        Self::rows_from_members(agent, all, &self.capability_members(agent, scope)?)
+        let mut members = self.capability_members(agent, scope)?;
+        if !all && let (Some(owner), Some(id)) = (agent["owner"].as_str(), agent["id"].as_str()) {
+            self.filter_policy(owner, id, &mut members)?;
+        }
+        Self::rows_from_members(agent, all, &members)
     }
 
     pub(super) fn rows_from_members(agent: &Value, all: bool, members: &[Value]) -> R<Value> {
@@ -815,8 +822,11 @@ impl Catalog {
             };
             let whole = all
                 || modes::full(agent)
-                || !array(&agent["allowed_selection"])
-                    .any(|choice| choice["ref"] == key && choice["actions"].is_array());
+                || array(&agent["allowed_selection"])
+                    .any(|choice| choice["ref"] == key && choice.get("actions").is_none())
+                || (agent.get("allowed_selection").is_none()
+                    && b["managed"].is_object()
+                    && b["managed"].get("enrollment_subject").is_none());
             let host = w.get("host").unwrap_or(&b["host"]);
             let name = w["name"]
                 .as_str()
@@ -1037,7 +1047,11 @@ impl Catalog {
             .unwrap_or_else(|| self.default_choices(agent))?;
         validate_choices(&selection)?;
         let old = previous.unwrap_or(&Value::Null);
-        self.validate_additions(agent, &selection, &old["selection"], false)?;
+        // A stale default can lose individual actions without blocking chat.
+        // A user adding a new selection must pick currently allowed actions.
+        if input.get("selection").is_some() {
+            self.validate_additions(agent, &selection, &old["selection"], false)?;
+        }
         let result = json!({"selection":selection});
         if selection.as_array().is_some_and(|v| !v.is_empty()) {
             self.project_selection(agent, &result, previous.is_none())?;
@@ -1053,6 +1067,11 @@ impl Catalog {
     ) -> R<Value> {
         let selected = self.prepare_selection(agent, previous, body)?;
         let (mut tools, _) = self.project_selection(agent, &selected, previous.is_none())?;
+        self.filter_policy(
+            string(agent, "owner")?,
+            string(agent, "id")?,
+            tools.as_array_mut().unwrap(),
+        )?;
         if body.get("selection").is_some()
             || previous.is_some_and(|s| Self::fixed_access(&Value::Null, s))
         {

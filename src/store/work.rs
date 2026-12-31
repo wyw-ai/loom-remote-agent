@@ -707,9 +707,11 @@ impl Store {
                 .ok_or("catalog unavailable".to_owned())
                 .and_then(|catalog| catalog.admit_install(c, owner, &mut session, review));
             let status = match access {
-                Ok(members) => {
-                    save(c, "session", &session)?;
-                    json!({"state":"selected","members":members,"next":"refresh_context"})
+                Ok(status) => {
+                    if status["state"] == "selected" {
+                        save(c, "session", &session)?;
+                    }
+                    status
                 }
                 Err(e) => {
                     c.execute_batch("ROLLBACK TO SAVEPOINT grant_install")?;

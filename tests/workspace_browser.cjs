@@ -32,7 +32,10 @@ const access = [
   {id:'new',status:'ask',name:'共享笔记',ref:'notes',actions:['read_board'],host_name:'Windows',
     origin:'WeChat',pending:true,request_id:'r2',reason:'查上次会话的笔记'},
   {id:'foreign',agent_id:'other',status:'allow',ref:'other',actions:['other_permission']},
-].map(record => ({agent_id:agent.id,updated_at:1700000000,...record}));
+].map(record => ({kind:'tool',agent_id:agent.id,updated_at:1700000000,...record}));
+const behavior = (description,status,id) => ({kind:'behavior',id,name:description,description,
+  ref:'behavior',actions:[description],status,origin:'管理台',revision:1,updated_at:1700000000});
+access.push({...behavior('吃苹果','ask','fruit'),pending:true,request_id:'r3',origin:'聊天'});
 const toolReview = {id:'call',agent_id:agent.id,session_id:'s1',run_id:'run',
   arguments:{ref:'files',actions:['read_file'],reason:'查看原始文件'},
   access_review:{ref:'files',name:'文档目录',actions:['read_file']}};
@@ -86,6 +89,14 @@ async function serve(route) {
     return respond(agent);
   }
   if (dest === 'agents/desktop/access') {
+    if (request.method() === 'POST') {
+      requests.push({action:'add',body,key:request.headers()['idempotency-key']});
+      if (access.some(r=>r.description===body.description))
+        return route.fulfill({status:409,json:{error:'already exists'}});
+      const row=behavior(body.description,body.status,'added');
+      access.push(row);
+      return respond(row);
+    }
     requests.push({action:'read-access'});
     return respond({items:access});
   }
@@ -97,8 +108,17 @@ async function serve(route) {
     const [id,action] = dest.split('/').slice(-2);
     const entry = access.find(r=>r.id===id);
     requests.push({action,id,body,key:request.headers()['idempotency-key']});
-    assert.ok(['deny','allow','ban','ask'].includes(action));
-    assert.deepEqual(body,entry.pending ? {request_id:entry.request_id} : {});
+    assert.ok(['deny','allow','ban','ask','remove'].includes(action));
+    if (entry.kind==='behavior' && body.revision!==entry.revision)
+      return route.fulfill({status:409,json:{error:'rule changed'}});
+    assert.deepEqual(body,{...(entry.pending ? {request_id:entry.request_id} : {}),
+      ...(entry.kind==='behavior' ? {revision:entry.revision} : {})});
+    if (action==='remove') {
+      assert.equal(entry.kind,'behavior');
+      access.splice(access.indexOf(entry),1);
+      return respond({});
+    }
+    if (entry.kind==='behavior') entry.revision++;
     entry.status = action === 'deny' ? 'ask' : action;
     entry.pending = false;
     delete entry.request_id;
@@ -201,9 +221,10 @@ async function test(p) {
   await basics.getByLabel('读取会话笔记').uncheck();
   assert.equal(requests.some(r=>r.action==='read-access'),false);
   await capture('basic-capabilities');
-  await dialog.getByRole('tab',{name:'工具权限'}).click();
+  await dialog.getByRole('tab',{name:'行为规则'}).click();
   const records = dialog.locator('#as-panel-access');
-  await records.getByText('3 项待处理 · 5 个工具').waitFor();
+  await records.getByText('4 项待处理 · 1 条行为 · 5 个工具').waitFor();
+  await records.getByText(/行为由模型.*工具由系统/).waitFor();
   const row = name => records.getByRole('article').filter({hasText:name});
   const control = (tool,action) => button(action,row(tool));
   const active = async (tool,action) =>
@@ -217,18 +238,30 @@ async function test(p) {
   await row('read_board').locator('summary').click();
   assert.ok(await records.getByText('来源 · WeChat').isVisible());
   assert.ok(await records.getByText('实例 · notes').isVisible());
-  await capture('tool-permissions');
-  const filter = records.getByLabel('筛选工具权限');
+  await capture('behavior-rules');
+  const filter = records.getByLabel('筛选规则状态');
+  const kind = records.getByLabel('筛选规则类型');
+  await kind.selectOption('tool');
+  assert.equal(await records.getByRole('article').count(),6);
+  assert.equal(await button('删除',records).count(),0);
+  await kind.selectOption('behavior');
   await filter.selectOption('pending');
-  assert.equal(await records.getByRole('article').count(),3);
+  assert.equal(await records.getByRole('article').count(),1);
+  await active('吃苹果','待询问');
+  assert.equal(await control('吃苹果','删除').count(),0);
   const originalViewport = p.viewportSize();
   await p.setViewportSize({width:375,height:780});
   await assertFitsHorizontally(p,'#desk-form','.as-nav','.as-access','.as-grant','.as-states');
-  await capture('tool-permissions-mobile');
+  await capture('behavior-rules-mobile');
   await p.setViewportSize({width:320,height:640});
   await assertFitsHorizontally(p,'#desk-form','.as-nav','.as-access','.as-grant','.as-states');
+  await control('吃苹果','拒绝本次').click();
+  await records.getByText('3 项待处理 · 1 条行为 · 5 个工具').waitFor();
+  assert.equal(await row('吃苹果').count(),0);
+  await kind.selectOption('');
+  assert.equal(await records.getByRole('article').count(),3);
   await control('read_board','拒绝本次').click();
-  await records.getByText('2 项待处理 · 5 个工具').waitFor();
+  await records.getByText('2 项待处理 · 1 条行为 · 5 个工具').waitFor();
   assert.equal(await row('read_board').count(),0);
   await filter.selectOption('ask');
   await active('read_board','待询问');
@@ -251,10 +284,49 @@ async function test(p) {
   await control('remote_agent.apply','放行').click();
   await active('remote_agent.apply','放行');
   await control('read_file','放行').click();
-  await records.getByText('0 项待处理 · 5 个工具').waitFor();
-  const decisions = requests.filter(r=>['allow','ask','ban','deny','approve-call'].includes(r.action));
-  assert.deepEqual(decisions.map(r=>r.action),['deny','allow','ban','ask','allow','approve-call']);
-  assert.deepEqual(decisions.map(r=>r.body),[{request_id:'r2'},{},{request_id:'r1'},{},{},{allow:true,arguments:toolReview.arguments}]);
+  await records.getByText('0 项待处理 · 1 条行为 · 5 个工具').waitFor();
+  await search.fill('苹果');
+  await active('吃苹果','待询问');
+  await control('吃苹果','禁止').click();
+  await active('吃苹果','禁止');
+  await button('添加行为',records).click();
+  const text = records.getByLabel('行为描述');
+  await text.fill('  ');
+  await text.press('Enter');
+  await records.getByText(/请填写 1 至 200 字/).waitFor();
+  await text.fill('梨'.repeat(201));
+  await button('添加并生效',records).click();
+  assert.ok(!requests.some(r=>r.action==='add'));
+  await text.fill('吃苹果');
+  await text.press('Enter');
+  await records.getByText(/该行为已存在/).waitFor();
+  await active('吃苹果','禁止');
+  assert.equal(await text.inputValue(),'吃苹果');
+  await text.fill('  外出前关灯  ');
+  await records.getByLabel('初始状态').selectOption('allow');
+  await p.setViewportSize({width:320,height:640});
+  await assertFitsHorizontally(p,'.as-add-behavior','.as-access-filters');
+  await capture('add-behavior-mobile');
+  await button('添加并生效',records).click();
+  await active('外出前关灯','放行');
+  // A newer choice in a different conversation must survive a stale edit.
+  Object.assign(access.find(r=>r.id==='added'),{status:'ban',revision:2});
+  await control('外出前关灯','待询问').click();
+  await records.getByText(/规则已变更/).waitFor();
+  await active('外出前关灯','禁止');
+  await control('外出前关灯','删除').click();
+  await control('外出前关灯','取消删除').click();
+  assert.ok(!requests.some(r=>r.action==='remove'));
+  await control('外出前关灯','删除').click();
+  await control('外出前关灯','确认删除').click();
+  await records.getByText('0 项待处理 · 1 条行为 · 5 个工具').waitFor();
+  assert.equal(await row('外出前关灯').count(),0);
+  await p.setViewportSize(originalViewport);
+  const decisions = requests.filter(r=>['allow','ask','ban','deny','approve-call','add','remove'].includes(r.action));
+  assert.deepEqual(decisions.map(r=>r.action),['deny','deny','allow','ban','ask','allow','approve-call','ban','add','add','ask','remove']);
+  assert.deepEqual(decisions.map(r=>r.body),[{request_id:'r3',revision:1},{request_id:'r2'},{},{request_id:'r1'},{},{},
+    {allow:true,arguments:toolReview.arguments},{revision:2},{description:'吃苹果',status:'ask'},
+    {description:'外出前关灯',status:'allow'},{revision:1},{revision:2}]);
   assert.ok(decisions.every(r=>r.key));
   assert.equal(new Set(decisions.map(r=>r.key)).size,decisions.length);
   await button('保存',dialog).click();

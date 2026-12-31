@@ -275,7 +275,6 @@ def check(args, root, stack):
         bindings[identity] = peer
         if name == "files":
             files_id = identity
-            peer["approval_instances"] = [local_ref("files", "filesystem")]
             test_env.update(
                 LOOM_OI_LOCAL_URL=url,
                 LOOM_OI_LOCAL_INSTANCE_ID=identity,
@@ -353,22 +352,6 @@ def check(args, root, stack):
             ra.start()
         model.allow = approved
         rid = ra.send(sid, "read sample.txt")["run_id"]
-        if approved:
-            held = ra.wait(rid, ("waiting", "failed", "completed"), timeout=25)
-            before = ra.api("GET", f"runs/{rid}/tool-calls")
-            assert held["status"] == "waiting", [
-                (c["tool_id"], c.get("error")) for c in before
-            ]
-            item = next(c for c in before if c["tool_id"] == tool)
-            assert item["status"] == "awaiting_approval"
-            for _ in range(2):
-                ra.api(
-                    "POST",
-                    "tool-calls/" + item["id"] + "/approval",
-                    {"allow": True, "arguments": item["arguments"]},
-                    token="approve-token",
-                    key="once",
-                )
         run = ra.wait(rid, timeout=40)
         calls = ra.api("GET", f"runs/{rid}/tool-calls")
         details = [
@@ -408,6 +391,7 @@ def check(args, root, stack):
         ), details
         assert local_marker in str(parent["result"]), details
         assert len(reads) == 1 and reads[0]["parent_id"] == parent["id"], details
+        assert not any("approval_decision" in c for c in calls), details
         assert reads[0]["external_dispatch"]["transport"] == "core"
         assert not reads[0]["external_dispatch"].get("delegated")
         assert reads[0]["target"] == "files/filesystem"

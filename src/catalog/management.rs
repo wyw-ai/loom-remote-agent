@@ -1,5 +1,5 @@
 //! An Agent's editable view is always derived from the authenticated Run.
-//! Only the owner can grant fields. Bindings are selections within live grants.
+//! Administrative tools may edit ordinary configuration. Bindings stay within live grants.
 use super::matter_routing as routing;
 use super::*;
 use loom_core::db::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -127,8 +127,25 @@ pub(super) fn self_fields(a: &Value) -> Vec<&str> {
     DEFAULTS.to_vec()
 }
 
-fn fields_for_run<'a>(db: &Connection, a: &'a Value, run: &Value) -> R<Vec<&'a str>> {
+fn edit_fields(a: &Value, elevated: bool) -> Vec<&str> {
     let mut fields = self_fields(a);
+    if elevated {
+        for &field in modes::FULL_EDIT {
+            if !fields.contains(&field) {
+                fields.push(field);
+            }
+        }
+    }
+    fields
+}
+
+fn fields_for_run<'a>(
+    db: &Connection,
+    a: &'a Value,
+    run: &Value,
+    elevated: bool,
+) -> R<Vec<&'a str>> {
+    let mut fields = edit_fields(a, elevated);
     if fields.contains(&routing::FIELD) && !routing::writable(db, a, run)? {
         fields.retain(|f| *f != routing::FIELD);
     }
@@ -319,9 +336,10 @@ impl Catalog {
         *values = models.collect();
         Ok(())
     }
-    pub(crate) fn can_edit_self(&self, a: &Value, field: Option<&str>) -> bool {
-        let fields = self_fields(a);
-        !fields.is_empty() && field.is_none_or(|name| fields.contains(&name))
+    pub(crate) fn can_edit_self(&self, a: &Value, field: Option<&str>, action: &str) -> R<bool> {
+        let elevated = self.elevated(a, &format!("remote_agent.{action}"))?;
+        let fields = edit_fields(a, elevated);
+        Ok(!fields.is_empty() && field.is_none_or(|name| fields.contains(&name)))
     }
     pub(super) fn allowed_models(&self, a: &Value) -> Vec<String> {
         let models = match self.models.read() {
@@ -515,11 +533,10 @@ impl Catalog {
                         }
                     }
                     for k in value.as_object().unwrap().keys() {
-                        let plugin = self.get("plugin", id(k)?)?;
-                        if plugin["enabled"] != true
-                            || (a["extensions"].get(k).is_none()
-                                && !includes(&a["grants"]["plugins"], k))
-                        {
+                        let plugin = self
+                            .check_plugin_owner(string(a, "owner")?, k)?
+                            .ok_or("not found: plugin")?;
+                        if plugin["enabled"] != true {
                             return Err("forbidden: extension outside Agent scope".into());
                         }
                     }
@@ -562,7 +579,8 @@ impl Catalog {
         Ok(next)
     }
     pub(crate) fn proposed_self(&self, a: &Value, patch: &Value) -> R<Value> {
-        self.limited_patch(a, patch, &self_fields(a), false)
+        let fields = edit_fields(a, self.elevated(a, "remote_agent.preview")?);
+        self.limited_patch(a, patch, &fields, false)
     }
 
     fn capabilities(&self, a: &Value, args: &Value, run: &Value, dir: &Value) -> R<Value> {
@@ -647,7 +665,9 @@ impl Catalog {
         match name {
             "get" => {
                 let mut result = project(a.clone(), &args["fields"]);
-                let fields = fields_for_run(&self.db()?, &a, run)?;
+                let writable = self.elevated(&a, "remote_agent.preview")?
+                    && self.elevated(&a, "remote_agent.apply")?;
+                let fields = fields_for_run(&self.db()?, &a, run, writable)?;
                 if fields.contains(&routing::FIELD)
                     && (args["fields"].is_null()
                         || includes(&args["fields"], "matter")
@@ -671,7 +691,7 @@ impl Catalog {
             "capabilities" => return self.capabilities(&a, args, run, dir),
             "history" => return history(&self.db()?, agent, args),
             "preview" => {
-                let fields = fields_for_run(&self.db()?, &a, run)?;
+                let fields = fields_for_run(&self.db()?, &a, run, false)?;
                 if !fields.contains(&routing::FIELD) {
                     return Err(
                         "forbidden: routing preview requires the authorized main Matter".into(),
@@ -692,14 +712,21 @@ impl Catalog {
                 return routing::preview(&a, &draft, &args["routing_cases"]);
             }
             "preview_restore" => {
-                let fields = fields_for_run(&self.db()?, &a, run)?;
+                let fields = fields_for_run(
+                    &self.db()?,
+                    &a,
+                    run,
+                    self.elevated(&a, "remote_agent.preview")?,
+                )?;
                 if fields.is_empty() {
                     return Err("forbidden: no writable fields".into());
                 }
                 let revision = string(args, "revision")?;
                 let patch = self.restore_patch(&a, &fields, revision)?;
                 let next = self.self_patch(&a, &patch, &fields, true)?;
-                return Ok(json!({"revision":a["revision"],"restore":revision,"changes":receipt(&next,&patch)}));
+                return Ok(
+                    json!({"revision":a["revision"],"restore":revision,"changes":receipt(&next,&patch)}),
+                );
             }
             "update" | "restore" => {}
             _ => return Err("invalid: unknown self operation".into()),
@@ -728,7 +755,7 @@ impl Catalog {
             return Err("conflict: stale revision, inspect the current Agent".into());
         }
         let restoring = name == "restore";
-        let fields = fields_for_run(&tx, &a, run)?;
+        let fields = fields_for_run(&tx, &a, run, self.elevated(&a, "remote_agent.apply")?)?;
         if fields.is_empty() {
             return Err("forbidden: self modification disabled".into());
         }

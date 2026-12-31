@@ -275,7 +275,7 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
           '」查找和安装所选发布者的应用。不能升级或卸载，也不会扩大本机授权。')));
       if (!publishers.size) body.append(node('p','',grant ? '设备或应用暂不可用。当前仅可撤销已有授权。' :
         updates ? '没有可委托的已装应用，请核对设备上的应用管理范围和发布者。' : '请检查设备连接和本机授权。'));
-      const help = node('p','',updates ? '除非站点另有审批要求，否则 Agent 可以直接操作，相关实例可能重启。Bundle 整体更新，无需单独勾选成员。' :
+      const help = node('p','',updates ? 'Agent 可以直接操作，相关实例可能重启。Bundle 整体更新，无需单独勾选成员。' :
         '用英文逗号分隔。应用填包名，单入口 Bundle 填 bundle:包名。清单外的安装需管理员批准，留空则每次都要批准。');
       const save = button('保存授权',async () => {
         if (!currentView()) return;
@@ -766,7 +766,7 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
       }
       if (result.retained_packages?.length) message += '。保留 ' + result.retained_packages.join('、');
       if (result.refresh === 'ready') message += '。「' + context.agentName + '」已获授权，已有会话保留原选择。';
-      else if (result.refresh === 'available') message += '。已发布到当前账号。「' + context.agentName + '」尚未获授权，可按需申请，也可在「工具权限」中放行。';
+      else if (result.refresh === 'available') message += '。已发布到当前账号。「' + context.agentName + '」尚未获授权，可按需申请，也可在「行为规则」中放行。';
       else if (result.refresh === 'pending') message += '。设备操作已完成，等待应用目录同步，请稍后刷新。';
       await context.loadDevice(message);
     } catch (error) {

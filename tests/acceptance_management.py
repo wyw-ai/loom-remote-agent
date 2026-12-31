@@ -1,7 +1,6 @@
 """Exercise the direct management contract through a real single-worker RA."""
 import json
 import unittest
-from urllib.error import HTTPError
 
 from acceptance_context import Provider, answer, tool
 from acceptance_prompt_events import apply_preview, scripted
@@ -43,6 +42,14 @@ class Management(unittest.TestCase):
         run = self.app.wait(rid, timeout=20)
         self.assertEqual(run["status"], "completed", (run.get("error"), self.provider.errors))
         return self.api("GET", f"runs/{rid}/tool-calls")
+
+    def allow(self, actor, *members):
+        path = f"agents/{actor}/access"
+        rows = self.api("GET", path, token="admin-token")["items"]
+        for member in members:
+            row = next(r for r in rows if r["ref"] == "admin" and r["actions"] == [member])
+            self.api("POST", f"{path}/{row['id']}/allow", {}, token="admin-token",
+                     key="allow-" + row["id"])
 
     def test_single_worker_yields_and_returns_child_output(self):
         def dispatch(payload):
@@ -87,51 +94,121 @@ class Management(unittest.TestCase):
         self.assertFalse({"Unwanted", "Not ready"} & {a["name"] for a in self.api("GET", "agents")})
 
 
-    def test_standard_with_management_tools_still_needs_admin_for_full(self):
+    def test_allowed_management_tools_create_and_promote_without_reapproval(self):
         actor = self.api("POST", "agents", {"id": "ordinary"})["id"]
-
-        def reviewed_turn(*steps):
-            sid = self.api("POST", "sessions", {"agent_id": actor})["id"]
-            self.provider.respond = scripted(*steps, answer("done"))
-            rid = self.app.send(sid, "manage my agents")["run_id"]
-            run = self.app.wait(rid, ("waiting", "completed", "failed"), timeout=30)
-            self.assertEqual(run["status"], "waiting", run.get("error"))
-            pending, = [c for c in self.api("GET", f"runs/{rid}/tool-calls")
-                        if c["status"] == "awaiting_approval"]
-            path = "tool-calls/" + pending["id"] + "/approval"
-            body = {"allow": True, "arguments": pending["arguments"]}
-            with self.assertRaises(HTTPError) as denied:
-                self.api("POST", path, body, token="approve-token", key="ordinary-" + rid)
-            denied.exception.close()
-            self.assertEqual(denied.exception.code, 403)
-            self.assertEqual(self.api("GET", "runs/" + rid)["status"], "waiting")
-            self.api("POST", path, body, token="admin-token", key="admin-" + rid)
-            self.assertEqual(self.app.wait(rid, timeout=30)["status"], "completed")
-            calls = self.api("GET", f"runs/{rid}/tool-calls")
-            self.assertTrue(all(c["status"] == "completed" for c in calls), calls)
-            return calls[-1]["result"]
-
-        for member in ["remote_agent.preview", "remote_agent.apply"]:
-            grant = reviewed_turn(tool("remote_agent_access", {
-                "ref": "admin", "actions": [member], "reason": "create a helper",
-            }))
-            self.assertEqual(grant["status"], "allow")
+        self.allow(actor, "remote_agent.preview", "remote_agent.apply")
 
         # Both tool decisions survive a new session but do not promote the caller.
         calls = self.turn(preview("Standard helper"), apply_preview, answer("ok"), actor=actor)
         self.assertEqual([c["status"] for c in calls], ["completed", "completed"])
         self.assertEqual(calls[-1]["result"]["capability_mode"], "standard")
-        created = reviewed_turn(preview("Full helper", capability_mode="full"), apply_preview)
+        promoted = self.turn(preview("Full helper", capability_mode="full"), apply_preview,
+                             answer("done"), actor=actor)
+        self.assertEqual([c["status"] for c in promoted], ["completed"] * 2, promoted)
+        self.assertNotIn("requires_approval", promoted[0]["result"])
+        created = promoted[1]["result"]
         self.assertEqual(self.api("GET", "agents/" + created["id"])["capability_mode"], "full")
         standard_id = calls[-1]["result"]["id"]
-        reviewed_turn(tool("remote_agent_preview", {
+        changed = self.turn(tool("remote_agent_preview", {
             "resource": "agent", "operation": "update", "target": standard_id,
             "desired": {"capability_mode": "full"},
-        }), apply_preview)
+        }), apply_preview, answer("ok"), actor=actor)
+        self.assertEqual([c["status"] for c in changed], ["completed"] * 2, changed)
         self.assertEqual(self.api("GET", "agents/" + standard_id)["capability_mode"], "full")
         self.assertEqual(self.api("GET", "agents/" + actor)["capability_mode"], "standard")
 
-    def test_intervening_edit_preserved_and_full_change_needs_review(self):
+    def test_self_configuration_keeps_the_callers_real_mode_and_permissions(self):
+        actor = self.api("POST", "agents", {"id": "ordinary"})["id"]
+        self.allow(actor, "remote_agent.inspect")
+
+        def runtime():
+            return tool("remote_agent_inspect", {"resource": "runtime"})
+
+        def can_rename(action):
+            rows = self.api("GET", f"management-candidates?resource=agent&agent_id={actor}"
+                            f"&field=name&operation=update&action={action}")
+            return any(row["id"] == actor for row in rows)
+
+        def change(desired):
+            return tool("remote_agent_preview", {
+                "resource": "agent", "operation": "update", "target": "self", "desired": desired,
+            })
+
+        before = self.turn(runtime(), change({"name": "not allowed"}), answer("ok"), actor=actor)
+        self.assertEqual(before[0]["result"]["capability_mode"], "standard")
+        self.assertFalse(before[0]["result"]["can_manage_agents"])
+        self.assertEqual(before[1]["status"], "failed")
+        self.allow(actor, "remote_agent.preview")
+        self.assertTrue(can_rename("preview"))
+        self.assertFalse(can_rename("apply"))
+        partial = self.turn(change({"name": "preview only"}), apply_preview, answer("ok"), actor=actor)
+        self.assertEqual([c["status"] for c in partial], ["completed", "failed"], partial)
+        self.allow(actor, "remote_agent.apply")
+        self.assertTrue(can_rename("apply"))
+        calls = self.turn(runtime(), tool("remote_agent_inspect", {"resource": "agent", "target": "self"}),
+                          change({"name": "Updated", "description": "Ready", "model": "fixture"}),
+                          apply_preview, answer("ok"), actor=actor)
+        self.assertEqual([c["status"] for c in calls], ["completed"] * 4, calls)
+        self.assertTrue(calls[0]["result"]["can_manage_agents"])
+        self.assertEqual(calls[0]["result"]["capability_mode"], "standard")
+        self.assertIn("name", calls[1]["result"]["writable_fields"])
+        for patch in ({"capability_mode": "full"}, {"grants": {"operations": ["plugins.install"]}},
+                      {"allowed_selection": []}, {"instructions": {"owner": "replaced"}},
+                      {"tools": [{"tool": "plugins.install"}]}):
+            with self.subTest(patch=patch):
+                denied = self.turn(change(patch), answer("denied"), actor=actor)
+                self.assertEqual(denied[0]["status"], "failed", denied)
+                self.assertNotIn("plan_ref", denied[0].get("result") or {})
+        saved = self.api("GET", "agents/" + actor)
+        self.assertEqual(saved["name"], "Updated")
+        self.assertEqual(saved["capability_mode"], "standard")
+
+    def test_catalog_plugin_install_and_update_follow_tool_grants(self):
+        actor = self.api("POST", "agents", {"id": "ordinary"})["id"]
+        self.allow(actor, "remote_agent.preview", "remote_agent.apply")
+        for version in ("1", "2"):
+            self.api("POST", "plugins/sample/versions", {
+                "version": version, "code": "return function(loom) end",
+                "manifest": {"agent_config_schema": {
+                    "type": "object", "properties": {"label": {"type": "string"}},
+                }},
+            }, token="admin-token")
+        self.api("POST", "plugins", {
+            "id": "foreign", "package": "sample", "version": "1", "owner": "another",
+        }, token="admin-token")
+
+        def update(target, **desired):
+            return tool("remote_agent_preview", {
+                "resource": "runtime", "operation": "update_plugin",
+                "target": target, "desired": desired,
+            })
+
+        install = tool("remote_agent_preview", {
+            "resource": "runtime", "operation": "install_plugin",
+            "desired": {"package": "sample", "version": "1"},
+        })
+        calls = self.turn(install, apply_preview, update("sample", enabled=True, version="2",
+                          settings={"label": "tested"}), apply_preview, answer("ok"), actor=actor)
+        self.assertEqual([c["status"] for c in calls], ["completed"] * 4, calls)
+        self.assertFalse(calls[1]["result"]["instance"]["enabled"])
+        saved = self.api("GET", "plugins/sample", token="admin-token")
+        self.assertTrue(saved["enabled"])
+        self.assertEqual(saved["version"], "2")
+        self.assertEqual(self.api("GET", "settings/sample", token="admin-token")["label"], "tested")
+        changed = self.turn(tool("remote_agent_preview", {
+            "resource": "agent", "operation": "update", "target": "self",
+            "desired": {"extensions": {"sample": {"label": "personal"}}},
+        }), apply_preview, answer("ok"), actor=actor)
+        self.assertEqual([c["status"] for c in changed], ["completed"] * 2, changed)
+        self.assertEqual(self.api("GET", "agents/" + actor)["extensions"]["sample"]["label"],
+                         "personal")
+        denied = self.turn(update("foreign", enabled=True), update("webui", enabled=False),
+                           update("sample", version="missing"), update("sample", owner="another"),
+                           answer("denied"), actor=actor)
+        self.assertEqual([c["status"] for c in denied], ["failed"] * 4, denied)
+        self.assertEqual(self.api("GET", "plugins/sample", token="admin-token"), saved)
+
+    def test_intervening_edit_preserved_and_full_change_applies_directly(self):
         target = self.api("POST", "agents", {"id": "colleague", "name": "Colleague"})
 
         def change_while_pending(payload):
@@ -142,10 +219,11 @@ class Management(unittest.TestCase):
             "resource": "agent", "operation": "update", "target": target["name"],
             "desired": {"description": "planned"},
         }), change_while_pending, preview("Administrator", capability_mode="full"),
-            answer("review required"))
+            apply_preview, answer("ok"))
         self.assertEqual(calls[1]["status"], "failed")
         self.assertIn("conflict", str(calls[1]["error"]))
-        self.assertTrue(calls[2]["result"]["requires_approval"])
+        self.assertNotIn("requires_approval", calls[2]["result"])
+        self.assertEqual(calls[3]["result"]["capability_mode"], "full")
         self.assertEqual(self.api("GET", "agents/colleague")["description"], "human edit")
 
     def test_invalid_restore_cannot_produce_an_applicable_plan(self):

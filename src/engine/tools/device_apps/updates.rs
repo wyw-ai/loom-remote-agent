@@ -315,7 +315,6 @@ impl Target<'_> {
                 plan["requires_stop"] = affected["requires_stop"].clone();
                 plan["required_instances"] = affected["required_instances"].clone();
                 plan["plan_id"] = json!(call_id);
-                plan["needs_admin"] = json!(self.app.catalog.review_oi(s(run, "owner")?));
                 let mut stored = plan.clone();
                 stored["agent_id"] = run["agent_id"].clone();
                 stored["agent_revision"] = agent["revision"].clone();
@@ -371,22 +370,9 @@ impl Target<'_> {
             call["batch_size"].as_u64().unwrap_or(1) == 1,
             "submit a device update alone"
         );
-        if plan["needs_admin"] == true && call["status"] != "approved" {
-            self.app.db.update_call(
-                self.work,
-                "tool_call",
-                cid,
-                json!({"update_review":plan,"status":"awaiting_approval"}),
-            )?;
-            return Ok(pending(cid));
-        }
         ensure!(
-            if plan["needs_admin"] == true {
-                call["approval_decision"]["allow"] == true && call["update_review"] == *plan
-            } else {
-                !self.app.catalog.review_oi(owner)
-            },
-            "device update approval changed"
+            plan["needs_admin"] != true && call["update_review"].is_null(),
+            "device update approval policy changed; preview again"
         );
         let mut problem = None;
         if call["update_dispatched"] != true {

@@ -13,6 +13,19 @@ fn component(s: &str) -> String {
 pub(super) fn scoped(inst: &str, local: &str) -> String {
     format!("{}.{}", component(inst), component(local))
 }
+pub(super) fn plugin_in_scope(plugin: &Value, owner: &str) -> bool {
+    plugin["owner"]
+        .as_str()
+        .is_none_or(|declared| declared == owner)
+        && (!plugin["allowed_owners"].is_array() || includes(&plugin["allowed_owners"], owner))
+}
+
+pub(super) fn editable_package(package: &str) -> R<&str> {
+    match id(package)? {
+        "internal-tools" | "webui" => Err("forbidden: host-owned plugin".into()),
+        value => Ok(value),
+    }
+}
 pub(super) fn normalize_tool_webui(tool: &mut Value) -> R<()> {
     let spec = tool
         .as_object_mut()
@@ -582,15 +595,30 @@ impl Catalog {
         self.instance_tools(&inst)?;
         Ok(v)
     }
+    pub(crate) fn check_plugin_owner(&self, owner: &str, key: &str) -> R<Option<Value>> {
+        match self.get("plugin", id(key)?) {
+            Ok(plugin) if plugin_in_scope(&plugin, owner) => Ok(Some(plugin)),
+            Ok(_) => Err("forbidden: plugin belongs to another owner".into()),
+            Err(e) if e.starts_with("not found:") => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
     pub(super) async fn builtin_call(
         &self,
         owner: &str,
-        a: &Value,
+        _a: &Value,
         name: &str,
         args: Value,
     ) -> R<Value> {
         let key = args["id"].as_str().unwrap_or("");
-        let plugin_ok = includes(&a["grants"]["plugins"], key);
+        // authorize_scoped already checked the tool itself. Instance ownership
+        // and platform-managed resources remain independent invariants.
+        let instance =
+            if AUTHOR.contains(&name) && name.starts_with("plugins.") || SETTINGS.contains(&name) {
+                self.check_plugin_owner(owner, key)?
+            } else {
+                None
+            };
         match name {
             "harness.inspect" => Ok(
                 json!({"templates":self.templates_for(owner,false)?,"version":env!("CARGO_PKG_VERSION")}),
@@ -609,36 +637,32 @@ impl Catalog {
                 }
                 Ok(guide)
             }
-            "plugins.get" if plugin_ok => {
+            "plugins.get" => {
                 if let Some(ver) = args["version"].as_str() {
                     self.get("package", &format!("{}/{}", id(key)?, id(ver)?))
                 } else {
-                    self.get("plugin", key)
+                    instance.ok_or_else(|| format!("not found: plugin {key}"))
                 }
             }
-            "plugins.install" if plugin_ok => self.install(key, string(&args, "version")?, &args),
-            "plugins.set_enabled" if plugin_ok => {
-                if args["package"] == "internal-tools"
-                    || key == "internal-tools"
-                    || self
-                        .get("plugin", key)
-                        .is_ok_and(|i| i["package"] == "internal-tools")
-                {
-                    return Err(
-                        "forbidden: OIS connection management requires an administrator".into(),
-                    );
+            "plugins.install" => {
+                self.install(editable_package(key)?, string(&args, "version")?, &args)
+            }
+            "plugins.set_enabled" => {
+                editable_package(key)?;
+                if let Some(current) = &instance {
+                    editable_package(string(current, "package")?)?;
                 }
                 let mut p = json!({"enabled":args["enabled"].as_bool().ok_or("invalid: enabled")?});
-                let create = self.get("plugin", key).is_err();
+                let create = instance.is_none();
                 if create {
                     p["owner"] = json!(owner);
                     p["allowed_owners"] = json!([owner]);
                 }
-                let package = args["package"].as_str().unwrap_or(key);
-                if package != key && !includes(&a["grants"]["plugins"], package) {
-                    return Err("forbidden: package".into());
-                }
                 if create || args.get("package").is_some() {
+                    let package = editable_package(args["package"].as_str().unwrap_or(key))?;
+                    if package != key {
+                        self.check_plugin_owner(owner, package)?;
+                    }
                     p["package"] = json!(package)
                 }
                 if let Some(v) = args.get("version") {
@@ -646,15 +670,19 @@ impl Catalog {
                 }
                 self.plugin_write(key, &p, create)
             }
-            "settings.get" if plugin_ok => self.get("settings", key),
-            "settings.update"
-                if plugin_ok && self.get("plugin", key)?["package"] != "internal-tools" =>
-            {
-                self.settings_write(key, &args["settings"])
+            "settings.get" | "settings.update" => {
+                let current = instance.ok_or_else(|| format!("not found: plugin {key}"))?;
+                editable_package(string(&current, "package")?)?;
+                if name == "settings.get" {
+                    self.get("settings", key)
+                } else {
+                    self.settings_write(key, &args["settings"])
+                }
             }
-            "sessions.history" | "events.search" | "write_note" | "search_notes" | "read_note"
-            => Err("runtime: session context required".into()),
-            _ => Err("forbidden: target outside delegated scope".into()),
+            "sessions.history" | "events.search" | "write_note" | "search_notes" | "read_note" => {
+                Err("runtime: session context required".into())
+            }
+            _ => Err("invalid: unknown builtin".into()),
         }
     }
     pub async fn manage(

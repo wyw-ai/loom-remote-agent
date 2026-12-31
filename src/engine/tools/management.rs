@@ -19,11 +19,12 @@ pub(super) async fn invoke(app: &App, w: &Work, dir: &Value, call: &Value) -> Re
         .strip_prefix("remote_agent.")
         .context("unknown management action")?;
     let cat = &app.catalog;
-    let mut actor = catalog(cat.get_agent(owner, false, aid))?;
-    let full = catalog(cat.elevated(&actor,s(call,"tool_id")?))? && (!granted(&actor)||granted(&run["agent_snapshot"]));
-    // Only this managed operation sees the wider target set. Never write
-    // this projection back into the caller's actual mode or self policy.
-    if full { actor["capability_mode"]="full".into(); }
+    let actor = catalog(cat.get_agent(owner, false, aid))?;
+    let can_manage = |id: &str| -> Result<bool> {
+        Ok((!granted(&actor) || granted(&run["agent_snapshot"]))
+            && catalog(cat.elevated(&actor, id))?)
+    };
+    let full = can_manage(s(call, "tool_id")?)?;
     let args = &call["arguments"];
     let mut request = args.clone();
     let mut key = cid;
@@ -33,15 +34,6 @@ pub(super) async fn invoke(app: &App, w: &Work, dir: &Value, call: &Value) -> Re
         let (plan, saved) = catalog(cat.load_management_plan(run, key))?;
         if let Some(v) = saved {
             return Ok(v);
-        }
-        if plan["approval"] == true && call["status"] != "approved" {
-            app.db.update_call(
-                w,
-                "tool_call",
-                cid,
-                json!({"status":"awaiting_approval","approval_reason":plan["summary"]}),
-            )?;
-            return Ok(pending(cid));
         }
         expected = plan["hash"].clone();
         request = plan["request"].clone();
@@ -59,7 +51,9 @@ pub(super) async fn invoke(app: &App, w: &Work, dir: &Value, call: &Value) -> Re
     {
         let a = catalog(cat.management_target(owner, name, aid))?;
         if !full && a["id"] != aid && action != "dispatch" {
-            bail!("forbidden: only your own settings are visible. Check remote_agent_inspect(resource=capability,view=access) for admin tools")
+            bail!(
+                "forbidden: only your own settings are visible. Check remote_agent_inspect(resource=capability,view=access) for admin tools"
+            )
         }
         target = Some(s(&a, "id")?.to_owned());
         request["target"] = a["id"].clone();
@@ -138,8 +132,10 @@ pub(super) async fn invoke(app: &App, w: &Work, dir: &Value, call: &Value) -> Re
                     return catalog(cat.local_plugin(&actor, &view, args, cid, true));
                 }
                 "runtime" => {
+                    let manage_agents =
+                        can_manage("remote_agent.preview")? && can_manage("remote_agent.apply")?;
                     return Ok(
-                        json!({"capability_mode":actor["capability_mode"],"can_manage_agents":full,"models":own("capabilities",&json!({"kind":"model"}))?,"next":"Use capability/apps, runtime/plugins or view docs for details."}),
+                        json!({"capability_mode":actor["capability_mode"],"can_manage_agents":manage_agents,"models":own("capabilities",&json!({"kind":"model"}))?,"next":"Use capability/apps, runtime/plugins or view docs for details."}),
                     );
                 }
                 "session" | "run" => return scoped("inspect", &request),
@@ -183,7 +179,8 @@ pub(super) async fn invoke(app: &App, w: &Work, dir: &Value, call: &Value) -> Re
             {
                 return Ok(pending(cid));
             }
-            if full && result["status"] == "completed"
+            if full
+                && result["status"] == "completed"
                 && (args["run_id"].is_string() || args["operation_id"].is_string())
             {
                 app.db.attach_delivery_evidence(owner, aid, &mut result)?;
@@ -197,6 +194,7 @@ pub(super) async fn invoke(app: &App, w: &Work, dir: &Value, call: &Value) -> Re
             let plugin = target
                 .as_deref()
                 .context("provide the OI plugin instance id as target")?;
+            catalog(cat.check_plugin_owner(owner, plugin))?;
             let _ = catalog(cat.refresh_oi(plugin).await)?;
             return Ok(
                 json!({"status":"completed","instance":plugin,"effective":"next run, or refresh the selected tools"}),
@@ -278,7 +276,7 @@ pub(super) async fn invoke(app: &App, w: &Work, dir: &Value, call: &Value) -> Re
     if let Some(map) = summary.as_object_mut() {
         map.remove("candidate");
     }
-    let plan = json!({"request":request,"hash":hash,"approval":summary["requires_approval"]==true,"summary":summary});
+    let plan = json!({"request":request,"hash":hash});
     summary["plan_ref"] = catalog(cat.management_plan(run, &plan))?.into();
     summary["status"] = "ready".into();
     Ok(summary)

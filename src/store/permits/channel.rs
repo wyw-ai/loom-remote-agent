@@ -6,6 +6,13 @@ use super::*;
 // Always load the persisted event. Current input can only point to a message,
 // never supply its source stamp, conversation or original words.
 pub(super) fn origin(c: &Connection, run: &Value) -> Result<Option<Value>> {
+    conversation(c, run, false)
+}
+pub(super) fn conversation(
+    c: &Connection,
+    run: &Value,
+    include_native: bool,
+) -> Result<Option<Value>> {
     let Some(eid) = run["inputs"]
         .as_array()
         .and_then(|a| a.last())
@@ -19,6 +26,17 @@ pub(super) fn origin(c: &Connection, run: &Value) -> Result<Option<Value>> {
         Err(StoreError::NotFound) => return Ok(None),
         Err(e) => return Err(e),
     };
+    if include_native
+        && event["_behavior_input"] == true
+        && event["content"]
+            .as_str()
+            .is_some_and(|v| !v.trim().is_empty())
+    {
+        return Ok(Some(
+            json!({"source": event["source"].as_str().unwrap_or("user"),
+            "conversation":run["session_id"],"event":eid,"message":eid,"single":true,"native":true}),
+        ));
+    }
     let m = &event["metadata"];
     if !event["_trusted_origin"].is_string()
         || event["source"] != event["_trusted_origin"]

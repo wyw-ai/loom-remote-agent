@@ -316,9 +316,7 @@ impl Catalog {
         let key = id(string(args, "package")?)?;
         let ver = id(string(args, "version")?)?;
         check_scope(entry, "packages", key)?;
-        if matches!(key, "webui" | "internal-tools") {
-            return Err("forbidden: host-owned package".into());
-        }
+        resources::editable_package(key)?;
         let src = &args["source"];
         let source = if let Some(name) = src.as_str() {
             entry["sources"]
@@ -359,11 +357,28 @@ impl Catalog {
         } else {
             Self::save_locked(c, "package", &name, Some(""), None, || Ok(d))?
         };
-        let mut receipt = json!({"package":key,"version":ver,"revision":p["revision"]});
+        self.plugin_install_receipt(
+            c,
+            string(entry, "owner")?,
+            &p,
+            includes(&entry["plugins"], key),
+        )
+    }
+
+    pub(super) fn plugin_install_receipt(
+        &self,
+        c: &Connection,
+        owner: &str,
+        package: &Value,
+        create_instance: bool,
+    ) -> R<Value> {
+        let key = string(package, "id")?;
+        let ver = string(package, "version")?;
+        let mut receipt = json!({"package":key,"version":ver,"revision":package["revision"]});
         // Separate permission for the instance. Installing a release alone can
         // neither activate code nor grant the caller access to any of its tools.
-        if includes(&entry["plugins"], key) && self.get("plugin", key).is_err() {
-            let instance = json!({"id":key,"package":key,"version":ver,"enabled":false,"owner":entry["owner"],"allowed_owners":[entry["owner"]]});
+        if create_instance && self.check_plugin_owner(owner, key)?.is_none() {
+            let instance = json!({"id":key,"package":key,"version":ver,"enabled":false,"owner":owner,"allowed_owners":[owner]});
             let path =
                 self.declaration_path(PathBuf::from("plugins").join(key).join("instance.yaml"))?;
             let saved = Self::save_locked(c, "plugin", key, Some(""), Some((&path, None)), || {
@@ -391,9 +406,7 @@ impl Catalog {
             return Err("conflict: stale instance".into());
         }
         let package = string(&old, "package")?;
-        if package == "internal-tools" || package == "webui" {
-            return Err("forbidden: host-owned plugin".into());
-        }
+        resources::editable_package(package)?;
         let mut next = old.clone();
         for (field, v) in patch
             .as_object()

@@ -1350,8 +1350,8 @@ async function sidebarCreation(p) {
   const historyAvailable = async () => (await read('agents/' + agent.id + '/tools'))
     .some(tool => tool.id === 'sessions.history');
   await openSettings();
-  await tab('工具权限');
-  await agentScope.getByText(/项待处理 · \d+ 个工具/).waitFor();
+  await tab('行为规则');
+  await agentScope.getByText(/项待处理 · 0 条行为 · \d+ 个工具/).waitFor();
   const permissionsPath = 'agents/' + agent.id + '/access';
   const action = 'remote_agent.apply';
   const permission = async () => (await read(permissionsPath)).items
@@ -1370,6 +1370,22 @@ async function sidebarCreation(p) {
     await state(label).waitFor();
     assert.equal((await permission()).status, operation);
   }
+  await button(agentScope,'添加行为').click();
+  await agentScope.getByLabel('行为描述').fill('离开前关灯');
+  await button(agentScope,'添加并生效').click();
+  const behavior = agentScope.getByRole('article').filter({hasText:'离开前关灯'});
+  await behavior.getByRole('button',{name:'待询问',pressed:true}).waitFor();
+  const rule = async () => (await read(permissionsPath)).items.find(r => r.description === '离开前关灯');
+  const createdRule = await rule();
+  assert.equal(createdRule.kind,'behavior');
+  await button(behavior,'禁止').click();
+  await behavior.getByRole('button',{name:'禁止',pressed:true}).waitFor();
+  assert.equal((await rule()).status,'ban');
+  assert.equal((await permission()).status,'ask');
+  await button(behavior,'删除').click();
+  await button(behavior,'确认删除').click();
+  await behavior.waitFor({state:'detached'});
+  assert.equal(await rule(),undefined);
   await tab('基础能力');
   assert.ok(await historyTool.isChecked());
   await historyTool.uncheck();
@@ -1509,7 +1525,7 @@ async function inaccessibleLinks(p) {
     const ownScope = p.locator('#desk-dialog');
     const ownSettings = p.locator('.agent-heading:has(.agent-row[data-agent-id="desktop"]) .agent-access');
     await ownSettings.click();
-    assert.equal(await ownScope.getByRole('tab',{name:'工具权限'}).count(),0);
+    assert.equal(await ownScope.getByRole('tab',{name:'行为规则'}).count(),0);
     await ownScope.getByRole('tab',{name:'基础能力'}).click();
     assert.ok(await ownScope.getByLabel('读取会话笔记',{exact:true}).isDisabled());
     await ownScope.getByRole('tab',{name:'能力模式'}).click();

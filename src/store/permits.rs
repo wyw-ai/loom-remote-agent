@@ -1,12 +1,20 @@
-//! One durable authorization per owner, Agent, instance and tool. A pending
-//! proposal is a conversation about a decision, never a fourth permission.
+//! One decision per owner, Agent and behavior or concrete tool. A pending
+//! request belongs to a conversation and is never a fourth state.
 use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+mod behavior;
 mod channel;
 mod delegated;
+use behavior::BEHAVIOR;
 use channel::*;
 const KIND: &str = "tool_permission";
+
+#[derive(Default)]
+pub(crate) struct ReplyContext {
+    pub external: bool,
+    pub pending: Vec<Value>,
+}
 fn conflict(s: &str) -> StoreError {
     StoreError::Conflict(s.into())
 }
@@ -30,6 +38,7 @@ pub(crate) fn overrides(
 ) -> Result<BTreeMap<(String, String), String>> {
     rows(c, owner, agent)?
         .iter()
+        .filter(|r| r["ref"] != BEHAVIOR)
         .map(|r| {
             Ok((
                 (field(r, "ref")?.into(), field(r, "member")?.into()),
@@ -66,7 +75,11 @@ pub(crate) fn tool_state(
     }
 }
 fn visible(r: &Value) -> Value {
-    let mut out = json!({});
+    let mut out = if r["ref"] == BEHAVIOR {
+        json!({"kind":"behavior","description":r["actions"][0]})
+    } else {
+        json!({"kind":"tool"})
+    };
     for k in [
         "id",
         "agent_id",
@@ -81,6 +94,7 @@ fn visible(r: &Value) -> Value {
         "decision",
         "origin",
         "updated_at",
+        "revision",
     ] {
         if !r[k].is_null() {
             out[k] = r[k].clone()
@@ -98,6 +112,7 @@ fn persist(c: &Connection, owner: &str, agent: &str, mut r: Value) -> Result<Val
     r["agent_id"] = agent.into();
     r["member"] = member.into();
     r["updated_at"] = now(c)?.into();
+    r["revision"] = id("rev").into();
     if r["id"] == rid && r["owner"] == owner {
         save(c, KIND, &r)?;
     } else {
@@ -201,7 +216,12 @@ impl Store {
     pub(crate) fn access_rows(&self, owner: &str, agent: &str) -> Result<Value> {
         self.scoped_access_rows(owner, agent, false)
     }
-    pub(crate) fn scoped_access_rows(&self, owner: &str, agent: &str, local_only: bool) -> Result<Value> {
+    pub(crate) fn scoped_access_rows(
+        &self,
+        owner: &str,
+        agent: &str,
+        local_only: bool,
+    ) -> Result<Value> {
         let cat = self.catalog.as_ref().ok_or(StoreError::NotFound)?;
         let mut items = cat
             .scoped_permissions(owner, agent, local_only)
@@ -212,6 +232,7 @@ impl Store {
             .map(|r| (r["id"].as_str().unwrap_or_default(), r))
             .collect();
         for item in &mut items {
+            item["kind"] = "tool".into();
             if let Some(row) = index.get(item["id"].as_str().unwrap_or_default()) {
                 for k in [
                     "status",
@@ -221,6 +242,7 @@ impl Store {
                     "decision",
                     "origin",
                     "updated_at",
+                    "revision",
                 ] {
                     if !row[k].is_null() {
                         item[k] = row[k].clone()
@@ -228,6 +250,7 @@ impl Store {
                 }
             }
         }
+        items.extend(stored.iter().filter(|r| r["ref"] == BEHAVIOR).map(visible));
         items.sort_by_key(|v| v["pending"] != true);
         Ok(json!({"items":items}))
     }
@@ -237,7 +260,7 @@ impl Store {
         agent: &str,
         rid: &str,
         op: &str,
-        expected: Option<&str>,
+        body: &Value,
         key: &str,
     ) -> Result<Value> {
         let inventory = self.access_rows(owner, agent)?;
@@ -248,7 +271,7 @@ impl Store {
             .find(|r| r["id"] == rid)
             .ok_or(StoreError::NotFound)?;
         self.tx(|c| {
-            let spec = json!([agent, rid, op, expected]);
+            let spec = json!([agent, rid, op, body]);
             if let Some(v) = replay(c, owner, "tool.decision", Some(key), &spec)? {
                 return Ok(serde_json::from_str(&v)?);
             }
@@ -259,28 +282,29 @@ impl Store {
                 field(tool, "ref")?,
                 tool["actions"][0].as_str().unwrap(),
             )?
-            .unwrap_or_else(|| tool.clone());
-            if row["request_id"].as_str() != expected {
-                return Err(conflict("request changed; refresh permissions"));
-            }
+            .or_else(|| (tool["ref"] != BEHAVIOR).then(|| tool.clone()))
+            .ok_or(StoreError::NotFound)?;
+            behavior::check_version(&row, body)?;
             let v = change(c, owner, agent, row, op, "administrator")?;
             remember(c, owner, "tool.decision", Some(key), &spec, &v.to_string())?;
             Ok(v)
         })
     }
-    pub(crate) fn reply_channel(&self, run: &Value) -> Result<Option<Vec<Value>>> {
+    pub(crate) fn external_channel(&self, run: &Value) -> Result<bool> {
+        self.read(|c| Ok(origin(c, run)?.is_some()))
+    }
+    pub(crate) fn reply_context(&self, run: &Value) -> Result<ReplyContext> {
         self.read(|c| {
-            let Some(o) = origin(c, run)? else {
-                return Ok(None);
+            let Some(o) = conversation(c, run, true)? else {
+                return Ok(ReplyContext::default());
             };
-            let owner = field(run, "owner")?;
-            let agent = field(run, "agent_id")?;
-            let pending = rows(c, owner, agent)?
+            let external = o["native"] != true;
+            let pending = rows(c, field(run, "owner")?, field(run, "agent_id")?)?
                 .iter()
-                .filter(|r| same_context(r, run, &o))
+                .filter(|r| same_context(r, run, &o) && (external || r["ref"] == BEHAVIOR))
                 .map(visible)
                 .collect();
-            Ok(Some(pending))
+            Ok(ReplyContext { external, pending })
         })
     }
     pub(crate) fn request_tool(&self, run: &Value, review: &Value) -> Result<Value> {
@@ -320,7 +344,8 @@ impl Store {
             if let Some(v) = replay(c, owner, "channel.decision", Some(cid), &spec)? {
                 return Ok(serde_json::from_str(&v)?);
             }
-            let o = origin(c, run)?.ok_or_else(|| conflict("no trusted original message"))?;
+            let o = conversation(c, run, rid.is_some())?
+                .ok_or_else(|| conflict("no trusted original message"))?;
             // Check the actual pending tool before consuming the reply, including
             // requests made before the external selection became fixed.
             let session = load(c, owner, "session", field(run, "session_id")?)?;
@@ -341,7 +366,10 @@ impl Store {
                         "ambiguous reply; review the pending tools in settings",
                     ));
                 }
-                if fixed && !crate::catalog::Catalog::local_access(v) {
+                if v["ref"] != BEHAVIOR && o["native"] == true {
+                    return Err(conflict("tool approval requires the original channel"));
+                }
+                if v["ref"] != BEHAVIOR && fixed && !crate::catalog::Catalog::local_access(v) {
                     return Err(conflict("fixed external selection"));
                 }
                 claim_evidence(c, owner, &o, Some(&v["proposal"]), cid)?;
@@ -356,7 +384,11 @@ impl Store {
                     .as_array()
                     .unwrap()
                     .iter()
-                    .find(|r| r["ref"] == args["ref"] && r["actions"] == args["actions"])
+                    .find(|r| {
+                        r["ref"] != BEHAVIOR
+                            && r["ref"] == args["ref"]
+                            && r["actions"] == args["actions"]
+                    })
                     .ok_or(StoreError::NotFound)?;
                 if fixed && !crate::catalog::Catalog::local_access(tool) {
                     return Err(conflict("fixed external selection"));

@@ -27,7 +27,6 @@ struct Members {
     static_only: bool,
     visible: BTreeSet<String>,
     active: BTreeSet<String>,
-    needs_approval: Option<bool>,
 }
 
 type Scope = BTreeMap<String, Members>;
@@ -186,7 +185,6 @@ impl Catalog {
         run: &Value,
         session: &Value,
         directory: &[Value],
-        executor: Option<&crate::store::native::Endpoint>,
         host: Option<&str>,
     ) -> R<Index> {
         let pinned = directory
@@ -249,16 +247,6 @@ impl Catalog {
                 || t["approval"] == "required"
                 || Self::check_access_binding(run, &t).is_err()
             {
-                continue;
-            }
-            // Endpoint approval is defined per instance, not per operation.
-            if *allowed.needs_approval.get_or_insert_with(|| {
-                self.native_config(&t).map_or(true, |ep| {
-                    ep.as_ref()
-                        .or(executor)
-                        .is_some_and(|ep| ep.requires_approval(&t))
-                })
-            }) {
                 continue;
             }
             allowed.active.insert(member.to_owned());

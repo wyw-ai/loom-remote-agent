@@ -75,8 +75,8 @@ class Fixture(BaseHTTPRequestHandler):
                         + ")"
                     },
                 )
-        elif n == 3:
-            step = ("refresh_context", {"scopes": ["tools"]})
+        # Finish the install turn. A fixed Session cannot activate a new
+        # publication until the client explicitly selects it.
         elif n == 4:
             step = ("search_tools", {"query": "browser"})
         elif n == 5 and "browser_open_tab" in content:
@@ -405,18 +405,28 @@ def run(args, folder, stack):
     assert run["status"] == "completed", (run.get("error"), summary())
     assert ra.api("GET", "sessions/" + other)["selection"] == []
     assert ra.api("GET", "agents/primary")["default_selection"] == []
+    original = ra.api("GET", "sessions/" + sid)
+    assert original["selection"] == selection
+    install_calls = calls()
+    assert next(c for c in install_calls if c["id"] == pending["id"])["install_access"]["state"] == "not_selected"
+    browser = next(r for r in ra.api("GET", "agents/primary/capabilities")
+                   if r["instance_ref"] == installed_ref)
+    expanded = [*selection, {"ref": browser["ref"], "actions": EXPORTS["actions"]}]
+    ra.api("PATCH", "sessions/" + sid, {"selection": expanded, "expected_revision": original["revision"]})
+    navigation_run = ra.send(sid, "Open GitHub in the selected browser")["run_id"]
+    assert ra.wait(navigation_run, timeout=160)["status"] == "completed"
+    navigation_calls = ra.api("GET", f"runs/{navigation_run}/tool-calls")
     answer = model.requests[-1]["messages"][-1]["content"]
     assert GITHUB in answer and "tab_id" in answer and "chrome-error:" not in answer, (
         summary()
     )
     if args.native:
         dispatched = [
-            c for c in calls() if c["tool_id"] not in ("refresh_context", "search_tools")
+            c for c in install_calls + navigation_calls if c["tool_id"] not in ("refresh_context", "search_tools")
         ]
         assert all(c["external_dispatch"]["transport"] == "core" for c in dispatched)
         installs = [c for c in dispatched if c["tool_id"].endswith(".install_app")]
         assert len(installs) == 1 and installs[0]["id"] == pending["id"]
-        assert installs[0]["install_access"]["state"] == "selected"
         trace = request(
             url + "/api/v1/requests/" + pending["id"], token=env["TEST_ADMIN"]
         )
@@ -446,13 +456,13 @@ def run(args, folder, stack):
             pending["id"],
             trace["call_id"],
         )
-        assert all(m["tools"] == model.requests[0]["tools"] for m in model.requests)
+        for turns in (model.requests[:4], model.requests[4:]):
+            assert all(m["tools"] == turns[0]["tools"] for m in turns)
         print(
             "Lost approval response: one install, one browser tab and one durable outcome.",
             flush=True,
         )
-    assert run["tool_directory_revision"] == 1
-    print("Verified", HOST, sha, "same Run", rid, "Browser tab", GITHUB, flush=True)
+    print("Verified", HOST, sha, "fixed Session", sid, "Browser tab", GITHUB, flush=True)
     if args.native:
         preview = lambda: admin(
             "POST", "agents/primary/tools/preview", {"session_id": sid}

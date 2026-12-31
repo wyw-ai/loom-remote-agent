@@ -24,6 +24,25 @@ fn with_installation(mut result: Value, mut installation: Value) -> Value {
     result
 }
 
+fn behavior_receipt(mut decision: Value) -> Value {
+    decision.as_object_mut().unwrap().remove("id");
+    decision["next"] = json!(
+        if decision["pending"] == true && decision["request_id"].is_null() {
+            "Already requested in another conversation. Wait for that decision, do not ask again here."
+        } else if decision["pending"] == true {
+            "Ask the user briefly now, mentioning that approval persists across sessions, and end the turn. Wait for their answer. Do not perform it yet."
+        } else if decision["decision"] == "deny" {
+            "Declined this time. Stop here. Do not ask again now."
+        } else if decision["status"] == "ban" {
+            "Saved across conversations. Do not perform or propose this behavior."
+        } else if decision["status"] == "allow" {
+            "Behavior allowed persistently across conversations. No future behavior approval required. Continue the task, respecting tool permissions."
+        } else {
+            "Rule updated across conversations."
+        }
+    );
+    decision
+}
 pub(super) fn handles(id: &str, args: &Value) -> bool {
     id == "remote_agent.access"
         || id == "remote_agent.inspect"
@@ -47,8 +66,10 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
                     .map_err(anyhow::Error::msg)?);
             }
             let fixed = crate::catalog::Catalog::fixed_access(run, &session);
-            let mut ledger = app.db.scoped_access_rows(s(run, "owner")?, s(run, "agent_id")?, fixed)?;
-            let pending = app.db.reply_channel(run)?.unwrap_or_default();
+            let mut ledger =
+                app.db
+                    .scoped_access_rows(s(run, "owner")?, s(run, "agent_id")?, fixed)?;
+            let pending = app.db.reply_context(run)?.pending;
             if let Some(items) = ledger["items"].as_array_mut() {
                 let query = call["arguments"]["query"]
                     .as_str()
@@ -127,6 +148,9 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
     {
         bail!("call access alone in the original session")
     }
+    if args["description"].is_string() {
+        return Ok(behavior_receipt(app.db.behavior_action(run, args, cid)?));
+    }
     if crate::catalog::Catalog::fixed_access(run, &session)
         && !args["request_id"].is_string()
         && !crate::catalog::Catalog::local_access(args)
@@ -137,6 +161,9 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
     let mut effective = call.clone();
     if op != "acquire" {
         let mut decision = app.db.channel_decision(run, args, cid)?;
+        if decision["kind"] == "behavior" {
+            return Ok(behavior_receipt(decision));
+        }
         decision.as_object_mut().unwrap().remove("id");
         if op != "allow" {
             decision["next"] = json!(if op == "deny" {
@@ -174,7 +201,7 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
         return Ok(receipt);
     }
     if review["needs_admin"] == true {
-        if app.db.reply_channel(run)?.is_some() {
+        if app.db.external_channel(run)? {
             let mut row = app.db.request_tool(run, &review)?;
             row.as_object_mut().unwrap().remove("id");
             row["next"] = json!(if row["pending"] != true {

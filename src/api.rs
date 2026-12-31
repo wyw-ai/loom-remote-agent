@@ -254,6 +254,7 @@ async fn handle(
         ["chat"]
             | ["connected-accounts", ..]
             | ["access-requests"]
+            | ["agents", _, "access", ..]
             | ["oi", "device-invitations", ..]
             | ["agents", _, "device-apps", ..]
     ) {
@@ -349,6 +350,21 @@ async fn route(
                 .map_err(catalog_err)?;
             Ok(db.access_rows(o, agent)?)
         }
+        ("POST", ["agents", agent, "access"] | ["agents", agent, "access", _, "remove"]) => {
+            if !who.admin {
+                return Err(deny());
+            }
+            app.catalog
+                .get_agent(o, false, agent)
+                .map_err(catalog_err)?;
+            Ok(db.edit_behavior(
+                o,
+                agent,
+                p.get(3).copied(),
+                &body,
+                key.ok_or_else(|| bad("behavior change requires Idempotency-Key"))?,
+            )?)
+        }
         (
             "POST",
             [
@@ -370,7 +386,7 @@ async fn route(
                 agent,
                 rid,
                 decision,
-                body["request_id"].as_str(),
+                &body,
                 key.ok_or_else(|| bad("access decision requires Idempotency-Key"))?,
             )?;
             app.ready.notify_one();
@@ -546,11 +562,17 @@ async fn route(
             {
                 let id = a["id"].as_str().unwrap();
                 let local = if target == Some(id) && resource == Some("agent") {
-                    action == "inspect" || matches!(action.as_str(),"preview"|"apply")
-                        && matches!(operation,Some("update"|"restore"))
-                        && app.catalog.can_edit_self(a, field)
+                    action == "inspect"
+                        || matches!(action.as_str(), "preview" | "apply")
+                            && matches!(operation, Some("update" | "restore"))
+                            && app
+                                .catalog
+                                .can_edit_self(a, field, action)
+                                .map_err(catalog_err)?
                 } else {
-                    a["capability_mode"] == "full"
+                    app.catalog
+                        .elevated(a, &format!("remote_agent.{action}"))
+                        .map_err(catalog_err)?
                 };
                 let allowed = if local {
                     app.catalog.tools(o,false,id).ok().is_some_and(|tools| tools.as_array().is_some_and(|rows| {
@@ -784,6 +806,17 @@ async fn route(
             }
             // Server-stamped, derived from credentials, never from rendered message text.
             body.as_object_mut().unwrap().remove("_trusted_origin");
+            body.as_object_mut().unwrap().remove("_behavior_input");
+            if !who.source
+                && body["source"].as_str().is_none_or(|v| v == "user")
+                && body["type"]
+                    .as_str()
+                    .is_none_or(|v| matches!(v, "message" | "user.message" | "one.message"))
+                && body["host_context"].is_null()
+                && body["source_session_id"].is_null()
+            {
+                body["_behavior_input"] = json!(true);
+            }
             if let Some(source) = body["source"].as_str()
                 && !matches!(source, "" | "user" | "loom" | "chat")
                 && (who.admin || (who.source && who.source_id.as_deref() == Some(source)))
@@ -1011,11 +1044,8 @@ async fn route(
         ("POST", ["tool-calls", cid, "approval"]) => {
             let call = db.get(o, "tool_call", cid)?;
             let needs_admin = call["tool_id"] == "remote_agent.access"
-                || (call["tool_id"] == "remote_agent.apply"
-                    && call["approval_reason"]["requires_approval"] == true)
                 || call["access_review"].is_object()
-                || call["install_review"]["needs_admin"] == true
-                || call["update_review"]["needs_admin"] == true;
+                || call["install_review"]["needs_admin"] == true;
             if (needs_admin && !who.admin) || (!needs_admin && !who.approve) {
                 return Err(deny());
             }

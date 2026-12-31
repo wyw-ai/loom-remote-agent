@@ -62,6 +62,12 @@ const PUBLIC: &[(&str, &str)] = &[
 ];
 const ADMIN: &[(&str, &str)] = &[
     ("access-requests", "get"),
+    ("agents/{id}/access", "get post"),
+    ("agents/{id}/access/{rule}/allow", "post"),
+    ("agents/{id}/access/{rule}/ask", "post"),
+    ("agents/{id}/access/{rule}/ban", "post"),
+    ("agents/{id}/access/{rule}/deny", "post"),
+    ("agents/{id}/access/{rule}/remove", "post"),
     ("model-routes", "get post"),
     ("model-routes/{id}", "patch delete"),
     ("replies/{id}/retry", "post"),
@@ -219,6 +225,24 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
             if matches!(method, "post" | "patch") {
                 op["requestBody"] =
                     json!({"content":{"application/json":{"schema":{"type":"object"}}}});
+            }
+            if path == "agents/{id}/access" && method == "get" {
+                op["summary"] = json!("List behavior and tool rules with allow, ask or ban state and any pending requests");
+            }
+            if method == "post" && path.starts_with("agents/{id}/access") {
+                let schema = if path == "agents/{id}/access" {
+                    op["summary"] = json!("Create a persistent behavior rule. Describe the action without permission words.");
+                    json!({"type":"object","additionalProperties":false,"required":["description","status"],
+                           "properties":{"description":{"type":"string","minLength":1,"maxLength":200},
+                                         "status":{"enum":["allow","ask","ban"]}}})
+                } else {
+                    op["summary"] = json!("Update a rule. Deny declines only the pending request. Remove deletes a settled behavior.");
+                    json!({"type":"object","additionalProperties":false,
+                           "properties":{"revision":{"type":"string","description":"Revision returned by the last read."},
+                                         "request_id":{"type":"string","description":"Required exactly when a request is pending."}}})
+                };
+                op["parameters"] = json!([{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string"}}]);
+                op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":schema}}});
             }
             if path == "tool-calls/{id}/approval" {
                 op["summary"] = json!("Decide the pending tool call without changing its arguments");

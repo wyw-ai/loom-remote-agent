@@ -1,6 +1,7 @@
 """Tool permissions through existing event and delivery APIs on an isolated RA."""
 import json
 import unittest
+from urllib.error import HTTPError
 
 from acceptance_context import Provider, answer, tool
 from acceptance_prompt_events import scripted
@@ -53,6 +54,85 @@ class EventAccess(unittest.TestCase):
         self.assertEqual(len(calls), len(steps))
         self.last_calls = calls
         return [c["status"] for c in calls]
+
+    def test_behavior_context_refreshed_and_isolated(self):
+        label = "eating green fruit"
+        rule = tool("remote_agent_access", {"operation": "ban", "description": label})
+        self.assertEqual(self.turn("Never eat green fruit", rule, source="user"), ["completed"])
+        banned = self.state(label, "behavior")
+        self.assertEqual((banned["kind"], banned["status"]), ("behavior", "ban"))
+
+        def system():
+            return " ".join(m["content"] for m in self.provider.calls[-1]["messages"]
+                            if m["role"] == "system")
+        self.assertIn(label, system())
+        sid = self.api("POST", "sessions", {"agent_id": "helper", "selection": []})["id"]
+        self.turn("What can you do?", session=sid)
+        self.assertIn(label, system())
+        self.api("POST", "agents", {"id": "other"})
+        other = self.api("POST", "sessions", {"agent_id": "other"})["id"]
+        self.turn("What can you do?", session=other)
+        self.assertNotIn(label, system())
+        self.assertEqual(self.turn("Go eat it", tool("remote_agent_access", {
+            "operation": "acquire", "description": label}), session=sid), ["failed"])
+        self.assertEqual(self.state(label, "behavior"), banned)
+        self.assertEqual(self.state()["status"], "ask")
+
+    def test_console_rules_replay_revision_and_removal(self):
+        path = "agents/helper/access"
+        endpoint = "/api/agents/{id}/access"
+        docs = self.api("GET", "openapi.json", token="admin-token")["paths"]
+        self.assertIn("post", docs[endpoint])
+        self.assertIn("post", docs[endpoint + "/{rule}/remove"])
+        self.assertNotIn(endpoint, self.api("GET", "openapi.json")["paths"])
+        def post(url, body, key):
+            return self.api("POST", url, body, token="admin-token", key=key)
+        def rejects(url, body, key):
+            with self.assertRaises(HTTPError) as context:
+                post(url, body, key)
+            self.assertIn(context.exception.code, (400, 409))
+            context.exception.close()
+        data = {"description": "booking travel", "status": "ban"}
+        rejects(path, data | {"target": "here"}, "target")
+        rejects(path, data | {"description": "first\nsecond"}, "newlines")
+        row = post(path, data, "create")
+        self.assertEqual(post(path, data, "create"), row)
+        rejects(path, data, "duplicate")
+        prefix = path + "/" + row["id"]
+        old = {"revision": row["revision"]}
+        next_row = post(prefix + "/ask", old, "ask")
+        rejects(prefix + "/remove", old, "stale")
+        rejects(prefix + "/allow", {"target": "secret"}, "no-target")
+        rev = {"revision": next_row["revision"]}
+        result = post(prefix + "/remove", rev, "del")
+        self.assertEqual(result, post(prefix + "/remove", rev, "del"))
+        self.assertEqual(result["status"], "removed")
+        self.turn("Plan a trip")
+        self.assertNotIn(data["description"], str(self.provider.calls[-1]["messages"]))
+
+    def test_behavior_reply_resolves_only_in_original_conversation(self):
+        label = "take supplies"
+        def act(op):
+            return tool("remote_agent_access", {"operation": op, "description": label})
+        self.turn("Ask before taking supplies", act("ask"))
+        self.turn("Take some", act("acquire"))
+        pending = self.state(label, "behavior")
+        self.assertTrue(pending["pending"])
+        self.assertEqual(self.turn("Take some", act("acquire"), room="other"), ["completed"])
+        receipt = self.last_calls[0]["result"]
+        self.assertNotIn("request_id", receipt)
+        self.assertNotIn("reason", receipt)
+        allow = access("allow", pending["request_id"])
+        self.assertEqual(self.turn("OK", allow, room="other"), ["failed"])
+        self.assertEqual(self.turn("Not today", access("deny", pending["request_id"])), ["completed"])
+        self.assertEqual(self.state(label, "behavior")["status"], "ask")
+        self.assertFalse(self.state(label, "behavior")["pending"])
+        self.assertEqual(self.turn("OK", allow), ["failed"])
+        self.turn("Try again", act("acquire"), source="user")
+        rid = self.state(label, "behavior")["request_id"]
+        self.assertEqual(self.turn("OK", access("allow", rid), source="user"), ["completed"])
+        self.assertEqual(self.state(label, "behavior")["status"], "allow")
+        self.assertEqual(self.state()["status"], "ask")
 
     def test_plain_conversation_denial_approval_and_prohibition(self):
         self.assertEqual(self.turn("Check the task", access("acquire")), ["completed"])
