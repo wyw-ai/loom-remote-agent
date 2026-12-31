@@ -325,13 +325,23 @@ fn search(app: &App, w: &Work, directory: &[Value], call: &Value) -> Result<Valu
                 &crate::catalog::Catalog::effective_session(&w.run, &current)
                     .map_err(anyhow::Error::msg)?,
             );
-            discovery::search_page(
+            let mut page = discovery::search_page(
                 directory,
                 tools,
                 &call["arguments"],
                 app.cfg.note_threshold,
                 result_budget(w, call),
-            )
+            )?;
+            if let Some(docs) = oi_docs::suggest(app, &w.run, directory, &call["arguments"]) {
+                page["documentation"] = docs;
+                let raw = page.to_string();
+                if raw.len() > app.cfg.note_threshold
+                    || json!(raw).to_string().len() > result_budget(w, call)
+                {
+                    page.as_object_mut().unwrap().remove("documentation");
+                }
+            }
+            Ok(page)
         });
     settle(app, w, call, value)
 }
@@ -545,6 +555,9 @@ async fn invoke(app: &App, w: &Work, dir: &[Value], call: &Value) -> Result<Valu
             }
         }
         if !app.db.renew(w,app.cfg.lease_seconds)?{bail!("run is no longer active")}
+        if tool["source"]=="builtin" && id==crate::catalog::oi_docs::NAME {
+            return oi_docs::invoke(app,&w.run,dir,args).await;
+        }
         if tool["source"]=="builtin" && matches!(id,"discover_capabilities"|"select_capabilities"|"request_access"){
             return access::execute(app,w,call).await;
         }

@@ -199,3 +199,11 @@ python tests/environment_targets_e2e.py --bundle DIR --browser BROWSER/app.yaml 
 | 刷新与在途操作 | 后台同步不改 Run。显式刷新与旧工具同批发起，再换 Pod 重试。原调用、审批、在途脚本及迟到回执保持原绑定，下一次模型调用才使用新目录。刷新失败保留原修订，撤权后立即禁止新派发。同名新实例不能顶替旧目标。 |
 
 Windows 与 Mac 联验分别记录实测结论，包括实际打开网页和原生双项目读写。以下首轮回归用于历史对照，涉及本机执行器时仅使用隔离的历史夹具。[RA API](../../../tests/acceptance_internal_tools.py) · [托管工作区](../../../tests/acceptance_managed_workspaces.py) · [双仓联验](../../../tests/oi_managed_e2e.py) · [本机安装](../../../deploy/local-workspace/README.md)
+
+<a id="documentation"></a>
+
+## 应用文档发现
+
+标准空白 Agent 接入 OI 即能根据用户意图发现开发指南、实例说明与操作契约。首轮只匹配授权目录的短摘要，不为各个产品增加专用提示词。
+
+用全新会话分别询问开发、编写应用、事件接收、上架、撰写说明和使用陌生工具。观察首轮发现、文档回执、调用次数和失败，缺少上文时先澄清。 [Spec](../reference/documentation.md)

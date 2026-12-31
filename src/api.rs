@@ -546,6 +546,9 @@ async fn route(
             .map_err(catalog_err),
         ("GET", ["agents", id]) => app.catalog.agent_details(o, who.admin, id).map_err(catalog_err),
         ("POST", ["agents", id, "interpret"]) => interpret::run(app, who, id, body).await,
+        ("POST", ["agents", id, "docs"]) => crate::engine::oi_docs::browse(app, o, id, body)
+            .await
+            .map_err(catalog_err),
         ("DELETE", ["agents", id]) => app
             .catalog
             .delete_agent(o, who.admin, id, &body)

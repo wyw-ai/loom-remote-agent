@@ -202,6 +202,11 @@ button.desk-row:focus-visible, .desk-search:focus-visible { outline-offset: -2px
 .desk-data + .desk-data { margin-top: 8px; }
 .desk-data summary { cursor: pointer; font-weight: 500; }
 .desk-data pre, .desk-json { white-space: pre-wrap; overflow-wrap: anywhere; font: var(--text-sm)/1.6 var(--mono); margin: 12px 0 0; }
+.oi-docs .desk-collection, .oi-docs div.desk-controls:not(:empty) { margin-top: 12px; }
+.oi-docs .desk-empty:empty { display: none; }
+.oi-doc-excerpt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.oi-docs .desk-data small { color: var(--muted); }
+.oi-docs .desk-data pre { font-size: var(--text-md); line-height: 1.75; }
 #desk-dialog { width: min(570px, calc(100% - 24px)); }
 .desk-dialog-head h2 { margin: 0; font-size: var(--text-lg); overflow-wrap: anywhere; }
 .desk-dialog-head > button { flex: none; }

@@ -16,7 +16,7 @@ pub(super) fn refreshable(directory: &[Value]) -> bool {
         tool["source"] == "oi"
             || matches!(
                 tool["id"].as_str(),
-                Some("remote_agent.inspect" | "discover_capabilities")
+                Some("remote_agent.inspect" | "discover_capabilities" | "oi.docs")
             )
     })
 }

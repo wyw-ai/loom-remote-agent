@@ -300,7 +300,7 @@ pub(super) fn app_action_name(app: &str, member: &str) -> R<String> {
     // Local Agent controls and selected OIS instances can coexist in a Run.
     // Only qualify the remote binding in the model's namespace. The OIS
     // action and authenticated source remain unchanged.
-    if prefix == "remote_agent" {
+    if prefix == "remote_agent" || (prefix == "oi" && member == "docs") {
         return Ok(format!("oi_{prefix}_{member}"));
     }
     Ok(format!("{prefix}_{member}"))

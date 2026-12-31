@@ -1,3 +1,4 @@
+use super::oi_http::Directory;
 use super::{resources::scoped, *};
 use loom_core::db::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::time::{Duration, Instant};
@@ -184,14 +185,32 @@ impl Catalog {
         inst: &Value,
         settings: &Value,
         peers: Option<&oi_http::InstancePeers>,
-    ) -> R<(Vec<InstanceSnapshot>, Vec<Value>, Option<Value>)> {
-        let (instances, issues, binding) = if let Some(peers) = peers {
+    ) -> R<Directory<InstanceSnapshot>> {
+        let Directory {
+            instances,
+            issues,
+            binding,
+            documentation,
+        } = if let Some(peers) = peers {
             // Authenticate one paginated catalog per credential, not per
             // action. A public entry may appear in every response.
             let mut scoped = Vec::new();
+            let mut documentation = None;
             for alias in peers.values().collect::<BTreeSet<_>>() {
-                let (rows, _, _) = self.oi_http_instances(settings, Some(alias)).await?;
-                for row in rows {
+                let page = self.oi_http_instances(settings, Some(alias)).await?;
+                if let Some(topics) = page.documentation {
+                    let index = documentation.get_or_insert_with(Vec::new);
+                    for topic in topics {
+                        if let Some(target) = topic["target"].as_str() {
+                            if peers.get(target) == Some(alias) {
+                                index.push(topic);
+                            }
+                        } else if !index.contains(&topic) {
+                            index.push(topic);
+                        }
+                    }
+                }
+                for row in page.instances {
                     let entry = string(&row, "id")?;
                     if peers.get(entry) == Some(alias) {
                         scoped.push(row);
@@ -205,7 +224,12 @@ impl Catalog {
                     scoped.push(json!({"id":entry,"ready":false,"error":"unavailable to the configured OIS consumer peer"}));
                 }
             }
-            (scoped, Vec::new(), None)
+            Directory {
+                instances: scoped,
+                issues: Vec::new(),
+                binding: None,
+                documentation,
+            }
         } else {
             self.oi_http_instances(settings, None).await?
         };
@@ -226,7 +250,12 @@ impl Catalog {
                     .await,
             });
         }
-        Ok((snapshots, issues, binding))
+        Ok(Directory {
+            instances: snapshots,
+            issues,
+            binding,
+            documentation,
+        })
     }
 
     pub async fn refresh_oi(&self, key: &str) -> R<Value> {
@@ -286,7 +315,7 @@ impl Catalog {
         let generation: i64 = self.db()?.query_row(
             "INSERT INTO catalog_refresh VALUES(?1,1) ON CONFLICT(id) DO UPDATE SET generation=generation+1 RETURNING generation",
             [&job], |r|r.get(0)).map_err(err)?;
-        let peer_scoped;
+        let peer_scope;
         let result = {
             let instance = string(&settings, "ois_instance_id")?;
             let previous = self.get("oi-discovery", key);
@@ -297,15 +326,15 @@ impl Catalog {
             };
             match oi_http::instance_peers(instance, key) {
                 Err(e) => {
-                    peer_scoped = false;
+                    peer_scope = None;
                     Err(e)
                 }
                 Ok(None) if previously_scoped => {
-                    peer_scoped = true;
+                    peer_scope = Some(Value::Null);
                     Err("forbidden: missing OIS consumer peer mapping".into())
                 }
                 Ok(mapping) => {
-                    peer_scoped = mapping.is_some();
+                    peer_scope = mapping.as_ref().map(|m| json!(sha(&json!(m))));
                     self.oi_snapshot(&inst, &settings, mapping.as_ref()).await
                 }
             }
@@ -337,10 +366,15 @@ impl Catalog {
         let mut remaining_tools = owned(&tx, "tool", key)?;
         let mut remaining_sets: BTreeSet<_> = old_sets.keys().cloned().collect();
         let error = result.as_ref().err().cloned();
-        let (instances, issues, binding) = match result {
+        let Directory {
+            instances,
+            issues,
+            binding,
+            documentation,
+        } = match result {
             Ok(snapshot) => snapshot,
-            Err(e) => (
-                old_sets
+            Err(e) => Directory {
+                instances: old_sets
                     .values()
                     .filter_map(|set| set["instance_ref"].as_str())
                     .map(|id| InstanceSnapshot {
@@ -351,9 +385,10 @@ impl Catalog {
                         definitions: Err(e.clone()),
                     })
                     .collect(),
-                Vec::new(),
-                None,
-            ),
+                issues: Vec::new(),
+                binding: None,
+                documentation: None,
+            },
         };
         let mut summary = vec![];
         for mut entry in instances {
@@ -455,8 +490,26 @@ impl Catalog {
         }
         let mut status = json!({"id":key,"healthy":error.is_none() && summary.iter().all(|s|s["ready"]==true),"error":error,"instances":summary,"workspace_issues":issues,
             "source":"oi","instance_revision":inst["revision"],"settings_revision":oi_workspace::binding_revision(&settings)});
-        if peer_scoped {
+        if peer_scope.is_some() {
             status["instance_peer_scope"] = settings["ois_instance_id"].clone();
+        }
+        // The private index has the same publication lifetime as the actions.
+        // Do not include it in the public connection status or a model snapshot.
+        if let Some(topics) = documentation {
+            put(
+                &tx,
+                "oi-docs",
+                key,
+                json!({"id":key,"source":"oi","topics":topics,
+                "instance_revision":status["instance_revision"],"settings_revision":status["settings_revision"],
+                "peer_scope":peer_scope}),
+            )?;
+        } else {
+            tx.execute(
+                "DELETE FROM catalog_current WHERE kind='oi-docs' AND id=?1",
+                [key],
+            )
+            .map_err(err)?;
         }
         put(&tx, "oi-discovery", key, status.clone())?;
         // Keep the publication marker transactional and out of the versioned

@@ -172,6 +172,42 @@ class NativeOiPeer(OiPeer):
         }})
 
 
+class DocumentationPeer(NativeOiPeer):
+    """A documentation directory and a scripted model on the loopback fixture."""
+
+    def reply(self, obj, status=200):
+        if "instances" in obj and getattr(self.server, "topics", None) is not None:
+            obj["documentation"] = {"version": 1, "topics": self.server.topics}
+            self.server.directory_reads = getattr(self.server, "directory_reads", 0) + 1
+        return super().reply(obj, status)
+
+    def do_POST(self):
+        if self.path.endswith("/chat/completions"):
+            model = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.server.models.append(model)
+            message = {"role": "assistant", "content": "done"}
+            if self.server.steps:
+                name, args = self.server.steps.pop(0)
+                message = {"role": "assistant", "tool_calls": [{
+                    "type": "function", "id": f"call-{len(self.server.models)}",
+                    "function": {"name": name, "arguments": json.dumps(args)},
+                }]}
+            reason = "tool_calls" if "tool_calls" in message else "stop"
+            return self.reply({"choices": [{"message": message, "finish_reason": reason}]})
+        if self.path != "/api/v1/consumer/docs":
+            return super().do_POST()
+        if (self.headers.get("Authorization") != "Bearer consumer"
+                or self.headers.get("Loom-Expected-Instance") != "ois-native"):
+            return self.reply({}, 403)
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.reads.append(request)
+        if request.get("target") and request["scope"][0].get("static_only"):
+            return self.reply({"items": [{"app": "docs", "doc": "intro", "target": "docs",
+                                          "title": "Public guide", "text": "Getting started"}]})
+        return self.reply({"items": [{"app": "atlas", "doc": "spec", "title": "Fixture",
+                                      "text": "body only from POST"}], "cursor": "next-page"})
+
+
 class InternalTools(unittest.TestCase):
     def start_peer(self, handler=NativeOiPeer):
         peer = ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -208,13 +244,159 @@ class InternalTools(unittest.TestCase):
         plugin, = [p for p in admin("GET", "plugins") if p["package"] == "internal-tools"]
         key = plugin["id"]
         admin("PATCH", "settings/" + key, {"auto_sync_instances":False})
-        self.assertTrue(admin("POST", f"plugins/{key}/refresh", {})["healthy"])
+        # A startup poll may already be queued when auto-sync is disabled.
+        # Retry only a superseded setup read, never other conflicts or a Run.
+        try:
+            status = admin("POST", f"plugins/{key}/refresh", {})
+        except HTTPError as err:
+            with err:
+                if err.code != 409 or b"stale OI discovery" not in err.read():
+                    raise
+            status = admin("POST", f"plugins/{key}/refresh", {})
+        self.assertTrue(status["healthy"])
         return key, admin
 
     def choices(self, admin, agent):
         admin("POST", "agents", {"id":agent})
         rows = admin("GET", f"agents/{agent}/capabilities?all=true")
         return {item["instance_ref"]:{"ref":item["ref"]} for item in rows}
+
+    def test_oi_docs_blank_agent_first_request_discovery_and_read(self):
+        peer, _, env = self.start_peer(DocumentationPeer)
+        peer.instances = {}
+        peer.reads = []
+        peer.topics = [
+            {"app": "atlas", "doc": "spec", "title": "格式规范",
+             "summary": "record layout", "keywords": ["Crystal Pack"]},
+            {"app": "hidden", "doc": "private", "title": "Hidden Guide",
+             "target": "absent", "keywords": ["Crystal Pack"]},
+        ]
+        with Instance(env) as app:
+            key, admin = self.connection(app)
+            app.api("POST", "agents", {"id": "blank"})
+            sid = app.api("POST", "sessions", {"agent_id": "blank"})["id"]
+            before = peer.directory_reads
+            read = {"app": "atlas", "doc": "spec", "connection": key}
+            peer.steps = [("discover_capabilities", {"query": "crystalpack"}),
+                          ("search_tools", {"query": "crystalpack"}), ("oi_docs", read)]
+            rid = app.send(sid, "如何使用 Crystal-Pack 编写记录？")["run_id"]
+            self.assertEqual(app.wait(rid, timeout=15)["status"], "completed")
+            schemas = {x["function"]["name"]: x["function"] for x in peer.models[0]["tools"]}
+            self.assertIn("格式规范", schemas["oi_docs"]["description"])
+            self.assertNotIn("scope", schemas["oi_docs"]["parameters"]["properties"])
+            self.assertNotIn("Hidden Guide", str(peer.models))
+            self.assertNotIn("body only from POST", str(peer.models[0]))
+            self.assertNotIn("格式规范", str(peer.models[1]["tools"]))
+            discover, search, docs = app.api("GET", f"runs/{rid}/tool-calls")
+            for lookup in [discover, search]:
+                self.assertEqual(lookup["result"]["items"], [])
+                self.assertEqual(lookup["result"]["documentation"], {
+                    "tool": "oi_docs", "topics": [dict(read, title="格式规范")]})
+            self.assertEqual(docs["result"]["items"][0]["connection"], key)
+            self.assertEqual(docs["result"]["cursor"], "next-page")
+            self.assertEqual(peer.reads, [{"app": "atlas", "doc": "spec", "scope": []}])
+            self.assertEqual(peer.directory_reads, before)
+            self.assertFalse(peer.calls)
+            # The management API must use the same identity and host-generated scope.
+            api = "agents/blank/docs"
+            app.api("POST", api, {**read, "session_id": sid, "cursor": "next-page"})
+            self.assertEqual(peer.reads[-1]["cursor"], "next-page")
+            self.assertEqual(peer.reads[-1]["scope"], [])
+            for request in [{"scope": []}, {"target": "absent"}]:
+                with self.assertRaises(HTTPError) as denied:
+                    app.api("POST", api, request)
+                denied.exception.close()
+            self.assertEqual(len(peer.reads), 2)
+            peer.topics = None
+            admin("POST", f"plugins/{key}/refresh", {})
+            self.assertNotIn("oi.docs", {t["id"] for t in app.api("GET", "agents/blank/tools")})
+
+    def test_oi_docs_public_guide_does_not_uncover_operations_or_grant_access(self):
+        peer, _, env = self.start_peer(DocumentationPeer)
+        peer.instances = {"docs": ["lookup", "publish"], "viewer": ["open"]}
+        peer.reads = []
+        peer.topics = [
+            {"app": "docs", "doc": "intro", "title": "Public guide", "target": "docs"},
+            {"app": "docs", "doc": "locked", "title": "Restricted guide",
+             "target": "docs", "actions": ["publish"]},
+            {"app": "docs", "doc": "live", "title": "Live guide",
+             "target": "docs", "action": "lookup"},
+            {"app": "viewer", "doc": "lookup", "title": "Other guide",
+             "target": "viewer", "actions": ["open"]},
+        ]
+        with Instance(env) as app:
+            _, admin = self.connection(app)
+            app.api("POST", "agents", {"id": "newcomer"})
+            sid = app.api("POST", "sessions", {"agent_id": "newcomer"})["id"]
+            read = {"app": "docs", "doc": "intro", "target": "docs"}
+            peer.steps = [("discover_capabilities", {"query": "guide"}), ("oi_docs", read)]
+            rid = app.send(sid, "Public guide")["run_id"]
+            self.assertEqual(app.wait(rid, timeout=25)["status"], "completed")
+            self.assertIn("Public guide", str(peer.models[0]["tools"]))
+            for private in ["Live guide", "Restricted guide", "Other guide", "docs_lookup"]:
+                self.assertNotIn(private, str(peer.models))
+            discover, docs = app.api("GET", f"runs/{rid}/tool-calls")
+            self.assertEqual(discover["result"]["items"], [])
+            intro, = discover["result"]["documentation"]["topics"]
+            self.assertEqual(intro["access"], "documentation_only")
+            self.assertNotIn("refresh", discover["result"]["next"])
+            self.assertEqual(docs["result"]["items"][0]["access"], "documentation_only")
+            self.assertEqual(peer.reads[-1], {**read, "scope": [
+                {"instance_ref": "docs", "actions": [], "static_only": True}]})
+            self.assertEqual(app.api("GET", "agents/newcomer/capabilities"), [])
+            fixed = app.api("POST", "sessions", {"agent_id": "newcomer", "selection": []})["id"]
+            app.api("POST", "agents/newcomer/docs", {"session_id": fixed})
+            self.assertEqual(peer.reads[-1]["scope"], [])
+            admin("PATCH", "agents/newcomer", {"allowed_selection": []})
+            app.api("POST", "agents/newcomer/docs", {})
+            self.assertEqual(peer.reads[-1]["scope"], [])
+            self.assertFalse(peer.calls)
+
+    def test_oi_docs_static_visibility_dynamic_scope_and_session_revocation(self):
+        peer, _, env = self.start_peer(DocumentationPeer)
+        peer.instances = {"docs": ["lookup", "publish"], "viewer": ["open"]}
+        peer.reads = []
+        peer.topics = [
+            {"app": "atlas", "doc": "spec", "title": "Atlas", "keywords": ["fixture"]},
+            {"app": "docs", "doc": "static", "title": "Visible static",
+             "target": "docs", "keywords": ["fixture"]},
+            {"app": "docs", "doc": "live", "title": "Live reference",
+             "target": "docs", "action": "lookup", "keywords": ["fixture"]},
+            {"app": "docs", "doc": "locked", "title": "Restricted reference",
+             "target": "docs", "action": "publish", "keywords": ["fixture"]},
+            {"app": "docs", "doc": "restricted", "title": "Restricted static",
+             "target": "docs", "actions": ["publish"], "keywords": ["fixture"]},
+        ]
+        with Instance(env) as app:
+            key, admin = self.connection(app)
+            choice = self.choices(admin, "reader")["docs"]
+            selected = [{**choice, "actions": ["lookup"]}]
+            admin("PATCH", "agents/reader", {"allowed_selection": selected,
+                                            "default_selection": []})
+            api = "agents/reader/docs"
+            app.api("POST", api, {})
+            self.assertEqual(peer.reads[-1]["scope"], [{"instance_ref": "docs", "actions": [],
+                                                        "visible_actions": ["lookup"]}])
+            sid = app.api("POST", "sessions", {"agent_id": "reader", "selection": selected})["id"]
+            peer.steps = [("oi_docs", {"app": "docs", "doc": "live", "target": "docs",
+                                       "connection": key})]
+            rid = app.send(sid, "Explain the fixture.")["run_id"]
+            self.assertEqual(app.wait(rid, timeout=15)["status"], "completed")
+            first = str(peer.models[0]["tools"])
+            self.assertIn("Live reference", first)
+            self.assertIn("Visible static", first)
+            self.assertNotIn("Restricted reference", first)
+            self.assertNotIn("Restricted static", first)
+            self.assertEqual(peer.reads[-1], {"app": "docs", "doc": "live", "target": "docs",
+                "scope": [{"instance_ref": "docs", "actions": ["lookup"], "visible_actions": ["lookup"]}]})
+            admin("PATCH", "agents/reader", {"allowed_selection": []})
+            app.api("POST", api, {"session_id": sid})
+            self.assertEqual(peer.reads[-1]["scope"], [])
+            app.api("POST", "agents", {"id": "other"}, token="other-token")
+            with self.assertRaises(HTTPError) as denied:
+                app.api("POST", "agents/other/docs", {}, token="other-token")
+            denied.exception.close()
+            self.assertFalse(peer.calls)
 
     def test_http_catalog_and_dispatch_keep_source_and_receipt_without_mcp(self):
         peer, base, env = self.start_peer()

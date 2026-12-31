@@ -36,6 +36,14 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
             .catalog
             .discover_capabilities(run, &session, &call["arguments"])
             .map_err(anyhow::Error::msg)?;
+        if let Some(docs) =
+            oi_docs::suggest(app, run, &objects(&call["directory"]), &call["arguments"])
+        {
+            if docs["next"].is_string() && result["status"] == "no_visible_capabilities" {
+                result["next"] = docs["next"].clone();
+            }
+            result["documentation"] = docs;
+        }
         if crate::catalog::Catalog::fixed_access(run, &session) {
             result["scope"] = json!(
                 "This Session has a fixed selection. Only active actions can run here. Refresh can reload selected bindings but cannot expand the selection."
