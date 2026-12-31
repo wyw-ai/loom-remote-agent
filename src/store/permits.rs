@@ -199,9 +199,12 @@ fn same_context(row: &Value, run: &Value, o: &Value) -> bool {
 
 impl Store {
     pub(crate) fn access_rows(&self, owner: &str, agent: &str) -> Result<Value> {
+        self.scoped_access_rows(owner, agent, false)
+    }
+    pub(crate) fn scoped_access_rows(&self, owner: &str, agent: &str, local_only: bool) -> Result<Value> {
         let cat = self.catalog.as_ref().ok_or(StoreError::NotFound)?;
         let mut items = cat
-            .permission_inventory(owner, agent)
+            .scoped_permissions(owner, agent, local_only)
             .map_err(StoreError::Invalid)?;
         let stored = self.read(|c| rows(c, owner, agent))?;
         let index: BTreeMap<_, _> = stored
@@ -308,7 +311,7 @@ impl Store {
         let op = field(args, "operation")?;
         let rid = args["request_id"].as_str();
         let inventory = if rid.is_none() {
-            self.access_rows(owner, agent)?
+            self.scoped_access_rows(owner, agent, crate::catalog::Catalog::local_access(args))?
         } else {
             Value::Null
         };
@@ -318,6 +321,10 @@ impl Store {
                 return Ok(serde_json::from_str(&v)?);
             }
             let o = origin(c, run)?.ok_or_else(|| conflict("no trusted original message"))?;
+            // Check the actual pending tool before consuming the reply, including
+            // requests made before the external selection became fixed.
+            let session = load(c, owner, "session", field(run, "session_id")?)?;
+            let fixed = crate::catalog::Catalog::fixed_access(run, &session);
             let mut row = if let Some(rid) = rid {
                 let entries = rows(c, owner, agent)?;
                 let mut matching = entries
@@ -334,6 +341,9 @@ impl Store {
                         "ambiguous reply; review the pending tools in settings",
                     ));
                 }
+                if fixed && !crate::catalog::Catalog::local_access(v) {
+                    return Err(conflict("fixed external selection"));
+                }
                 claim_evidence(c, owner, &o, Some(&v["proposal"]), cid)?;
                 v.clone()
             } else {
@@ -348,6 +358,9 @@ impl Store {
                     .iter()
                     .find(|r| r["ref"] == args["ref"] && r["actions"] == args["actions"])
                     .ok_or(StoreError::NotFound)?;
+                if fixed && !crate::catalog::Catalog::local_access(tool) {
+                    return Err(conflict("fixed external selection"));
+                }
                 claim_evidence(c, owner, &o, None, cid)?;
                 current(
                     c,

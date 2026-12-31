@@ -472,7 +472,7 @@ def verify_mixed_routes(ra, admin, model, origin, token, actions, paired_marker,
     assert key not in model.offers[1] and key in model.offers[2], details
     assert all("code_exec" in offer for offer in model.offers)
     for offer in model.offers:
-        assert "remote_agent_inspect" in offer and "remote_agent_access" not in offer
+        assert "remote_agent_inspect" in offer and "remote_agent_access" in offer
         assert {"discover_capabilities", "select_capabilities", "request_access"}.isdisjoint(offer)
     missed = next(c for c in calls if c["tool_id"] == "remote_agent.inspect")["result"]
     assert missed["status"] == "no_matching_capability" and "installation" not in missed

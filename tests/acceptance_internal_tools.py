@@ -494,10 +494,10 @@ class InternalTools(unittest.TestCase):
             self.assertEqual(app.wait(rid)["status"], "completed")
             names = {t["function"]["name"] for t in peer.models[0]["tools"]}
             self.assertIn("remote_agent_inspect", names)
-            self.assertNotIn("remote_agent_access", names)
+            self.assertIn("remote_agent_access", names)
             call, = app.api("GET", f"runs/{rid}/tool-calls")
-            # A stale model call is rejected before resolving a dispatchable tool.
-            self.assertEqual(call["tool_id"], "")
+            # Local permissions remain available, but the pinned external set cannot grow.
+            self.assertEqual(call["tool_id"], "remote_agent.access")
             self.assertEqual(call["status"], "failed")
             self.assertEqual(app.api("GET", "sessions/" + sid)["selection"], fixed)
             permissions = admin("GET", "agents/reader/access")["items"]

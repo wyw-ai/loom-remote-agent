@@ -77,9 +77,12 @@ impl Catalog {
         )
     }
     pub(crate) fn permission_inventory(&self, owner: &str, aid: &str) -> R<Vec<Value>> {
+        self.scoped_permissions(owner, aid, false)
+    }
+    pub(crate) fn scoped_permissions(&self, owner: &str, aid: &str, local_only: bool) -> R<Vec<Value>> {
         let a = self.get_agent(owner, false, aid)?;
         let mut out = self.local_permissions(&a, &self.tool_overrides(&a)?);
-        if self.access_enabled(&a) {
+        if !local_only && self.access_enabled(&a) {
             let run = json!({"owner":owner,"agent_id":aid});
             for group in self.tool_inventory(&run, &json!({}))? {
                 for action in array(&group["actions"]) {

@@ -40,13 +40,14 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
             let session = app
                 .db
                 .get(s(run, "owner")?, "session", s(run, "session_id")?)?;
-            if crate::catalog::Catalog::fixed_access(run, &session) {
+            if run["context_branch"].is_object() {
                 return Ok(app
                     .catalog
                     .discover_capabilities(run, &session, &call["arguments"])
                     .map_err(anyhow::Error::msg)?);
             }
-            let mut ledger = app.db.access_rows(s(run, "owner")?, s(run, "agent_id")?)?;
+            let fixed = crate::catalog::Catalog::fixed_access(run, &session);
+            let mut ledger = app.db.scoped_access_rows(s(run, "owner")?, s(run, "agent_id")?, fixed)?;
             let pending = app.db.reply_channel(run)?.unwrap_or_default();
             if let Some(items) = ledger["items"].as_array_mut() {
                 let query = call["arguments"]["query"]
@@ -92,7 +93,7 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
         }
         if crate::catalog::Catalog::fixed_access(run, &session) {
             result["scope"] = json!(
-                "This Session has a fixed selection. Only active actions can run here. Refresh can reload selected bindings but cannot expand the selection."
+                "This Session has a fixed selection of external actions. Only selected external actions can run here. Refresh can reload selected bindings but cannot expand the selection."
             );
             return Ok(result);
         }
@@ -120,11 +121,17 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
         .db
         .get(s(run, "owner")?, "session", s(run, "session_id")?)?;
     let args = &call["arguments"];
-    if crate::catalog::Catalog::fixed_access(run, &session)
+    if run["context_branch"].is_object()
         || call["entry"] != "direct"
         || call["batch_size"].as_u64().unwrap_or(1) > 1
     {
-        bail!("call access alone in a session following Agent defaults")
+        bail!("call access alone in the original session")
+    }
+    if crate::catalog::Catalog::fixed_access(run, &session)
+        && !args["request_id"].is_string()
+        && !crate::catalog::Catalog::local_access(args)
+    {
+        bail!("fixed external selection: only builtin and admin permissions can change here")
     }
     let op = args["operation"].as_str().unwrap_or("acquire");
     let mut effective = call.clone();
@@ -144,7 +151,7 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
         effective["arguments"] = json!({"ref":decision["ref"],"actions":decision["actions"]});
     }
     let args = &effective["arguments"];
-    let local = matches!(args["ref"].as_str(), Some("admin" | "builtin"));
+    let local = crate::catalog::Catalog::local_access(args);
     let (review, selection, receipt) = if local {
         let review = app
             .catalog

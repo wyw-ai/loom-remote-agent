@@ -504,16 +504,16 @@ fn fixed_session_discovers_only_active_pins_even_when_selection_matches_defaults
         let access: Vec<_> = array(directory)
             .filter(|t| Catalog::access_tool(t))
             .collect();
-        assert_eq!(access.len(), 1);
-        assert_eq!(access[0]["id"], "remote_agent.inspect");
-        assert!(
-            access[0]["description"]
-                .as_str()
-                .unwrap()
-                .contains("fixed selection")
-        );
-        assert!(!access[0].to_string().contains("request_access"));
-        assert!(!access[0].to_string().contains("select_capabilities"));
+        assert_eq!(access.len(), 2);
+        assert!(access.iter().any(|t| t["id"] == "remote_agent.inspect"));
+        assert!(access.iter().any(|t| t["id"] == "remote_agent.access"));
+        for tool in access {
+            let help = tool["description"].as_str().unwrap();
+            assert!(help.contains("fixed selection"));
+            assert!(help.contains("builtin"));
+            assert!(!help.contains("request_access"));
+            assert!(!help.contains("select_capabilities"));
+        }
     };
     let (tools, _) = c.run_tools("qa", false, "worker", &defaults).unwrap();
     assert_eq!(array(&tools).filter(|t| Catalog::access_tool(t)).count(), 2);

@@ -34,9 +34,9 @@ class EventAccess(unittest.TestCase):
         self.api("POST", "agents", {"id": "helper"})
         self.sid = self.api("POST", "sessions", {"agent_id": "helper"})["id"]
 
-    def state(self, member="remote_agent.track"):
+    def state(self, member="remote_agent.track", ref="admin"):
         rows = self.api("GET", "agents/helper/access", token="admin-token")["items"]
-        return next(r for r in rows if r["ref"] == "admin" and r["actions"] == [member])
+        return next(r for r in rows if r["ref"] == ref and r["actions"] == [member])
 
     def turn(self, text, *steps, session=None, room="table", source="game", token="admin-token"):
         self.provider.respond = scripted(*steps, answer("done"))
@@ -51,6 +51,7 @@ class EventAccess(unittest.TestCase):
         self.assertEqual(run["status"], "completed", (run.get("error"), self.provider.errors))
         calls = self.api("GET", f"runs/{rid}/tool-calls")
         self.assertEqual(len(calls), len(steps))
+        self.last_calls = calls
         return [c["status"] for c in calls]
 
     def test_plain_conversation_denial_approval_and_prohibition(self):
@@ -89,6 +90,52 @@ class EventAccess(unittest.TestCase):
         self.assertEqual(status, ["completed", "failed"])
         self.assertEqual(self.state()["status"], "allow")
         self.assertEqual(self.state("remote_agent.control")["status"], "ask")
+
+    def test_pinned_session_accepts_builtin_decisions_in_the_original_chat(self):
+        # POST with explicit selection sets the private _selection_version marker.
+        # The public revision includes that marker and must not change on approval.
+        pinned = self.api("POST", "sessions", {"agent_id": "helper", "selection": []})
+        chat = {"session": pinned["id"], "source": "wechat", "room": "group-1"}
+        member = "harness.docs"
+        self.assertEqual(self.state(member, "builtin")["status"], "ask")
+        acquire = tool("remote_agent_access", {
+            "operation": "acquire", "ref": "builtin", "actions": [member],
+            "reason": "Check the plugin guide",
+        })
+        self.assertEqual(self.turn("Show the plugin guide", acquire, **chat), ["completed"])
+        offered = {t["function"]["name"] for t in self.provider.calls[0]["tools"]}
+        self.assertIn("remote_agent_access", offered)
+        request = self.state(member, "builtin")
+        self.assertTrue(request["pending"])
+        rid = request["request_id"]
+        for other in ({"room": "group-2"}, {"session": self.sid}):
+            with self.subTest(other=other):
+                self.assertEqual(self.turn("Go ahead", access("allow", rid), **(chat | other)),
+                                 ["failed"])
+                self.assertEqual(self.state(member, "builtin")["request_id"], rid)
+        self.assertEqual(self.turn("That's fine", access("allow", rid), **chat), ["completed"])
+        state = self.state(member, "builtin")
+        self.assertEqual(state["status"], "allow")
+        self.assertFalse(state["pending"])
+        self.assertIn(member, {t["id"] for t in self.api("GET", "agents/helper/tools")})
+        after = self.api("GET", "sessions/" + pinned["id"])
+        self.assertEqual(after["selection"], [])
+        self.assertEqual(after["revision"], pinned["revision"])
+
+    def test_pinned_session_still_refuses_external_expansion(self):
+        pinned = self.api("POST", "sessions", {"agent_id": "helper", "selection": []})
+        attempt = tool("remote_agent_access", {
+            "operation": "acquire", "ref": "office:docs", "actions": ["read"],
+            "reason": "Read external documents",
+        })
+        self.assertEqual(self.turn("Read external documents", attempt, session=pinned["id"],
+                                   source="wechat"), ["failed"])
+        self.assertRegex(str(self.last_calls[0]["error"]), r"(?i)fixed|pinned|selection|defaults")
+        after = self.api("GET", "sessions/" + pinned["id"])
+        self.assertEqual(after["selection"], [])
+        self.assertEqual(after["revision"], pinned["revision"])
+        rows = self.api("GET", "agents/helper/access", token="admin-token")["items"]
+        self.assertFalse(any(row["pending"] for row in rows))
 
     def test_existing_named_source_and_regular_admin_approval(self):
         # The publisher can use an existing named source. Delivery still goes

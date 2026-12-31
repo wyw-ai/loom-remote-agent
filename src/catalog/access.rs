@@ -3,7 +3,7 @@ use super::*;
 
 pub(super) const NAMES: [&str; 2] = ["remote_agent.inspect", "remote_agent.access"];
 
-const FIXED_SCOPE: &str = "This Session has a fixed selection. Only active actions can run here. Use search_tools for their signatures. Refresh can reload selected bindings but cannot expand the selection.";
+const FIXED_SCOPE: &str = "This Session has a fixed selection of external actions. Only selected external actions can run here. Use search_tools for their signatures. Refresh can reload selected bindings but cannot expand the selection.";
 
 #[derive(Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -330,17 +330,19 @@ impl Catalog {
 
     // A restored ModelCall may still carry the unrestricted first-turn
     // description and host list. Replace it instead of appending a warning.
-    pub(super) fn restrict_access(directory: &mut Vec<Value>) {
-        directory.retain_mut(|tool| {
-            if !Self::access_tool(tool) {
-                return true;
-            }
-            if tool["id"] != "remote_agent.inspect" { return false; }
-            tool["description"] = json!(format!(
-                "Inspect agents or use resource=capability, view=discover to see selected actions. {FIXED_SCOPE}"
-            ));
-            true
-        });
+    pub(super) fn restrict_access(directory: &mut [Value]) {
+        for tool in directory.iter_mut().filter(|t| Self::access_tool(t)) {
+            let help = if tool["id"] == "remote_agent.inspect" {
+                "Use resource=capability, view=discover for selected external actions, view=access for builtin and admin permissions."
+            } else {
+                "Call alone for builtin or admin tools only. Use inspect(resource=capability, view=access) for exact IDs. For ask use operation=acquire, ref, actions=[one tool], reason. Respect ban and do not repeat a declined request."
+            };
+            tool["description"] = json!(format!("{help} {FIXED_SCOPE}"));
+        }
+    }
+
+    pub(crate) fn local_access(item: &Value) -> bool {
+        matches!(item["ref"].as_str(), Some("admin" | "builtin"))
     }
 
     pub(super) fn document_members(&self, run: &Value, session: &Value) -> R<Visibility> {
@@ -622,6 +624,9 @@ impl Catalog {
         first: bool,
     ) {
         if Self::fixed_access(run, session) {
+            if run["context_branch"].is_object() {
+                directory.retain(|t| t["id"] != "remote_agent.access");
+            }
             Self::restrict_access(directory);
             return;
         }

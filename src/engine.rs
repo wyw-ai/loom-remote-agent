@@ -952,13 +952,18 @@ async fn step(app: &App, w: &Work) -> Result<()> {
         let session = app.db.get(owner, "session", sid)?;
         app.catalog
             .describe_hosts(run, &session, &mut directory, baseline.is_none());
-        if let Some(pending) = app.db.reply_channel(run)? {
+        if let Some(mut pending) = app.db.reply_channel(run)? {
             directory.retain(|t| t["id"] != "ask_user");
             if let Some(t) = directory
                 .iter_mut()
                 .find(|t| t["id"] == "remote_agent.access")
             {
-                let mut desc = crate::catalog::Catalog::access_description();
+                let mut desc = if crate::catalog::Catalog::fixed_access(run, &session) {
+                    pending.retain(crate::catalog::Catalog::local_access);
+                    t["description"].as_str().unwrap_or_default().to_owned()
+                } else {
+                    crate::catalog::Catalog::access_description()
+                };
                 desc.push_str(" External chat. Interpret the current user reply in context. For ask submit operation=acquire before replying. If pending, ask a short question and end this turn. Never invent a request_id.");
                 if let [row] = pending.as_slice() {
                     desc.push_str(&format!(" Current pending tool {} {}. Resolve ONLY a clear reply about this tool: remote_agent_access(request_id={},operation=allow|deny|ban). No other fields. Then use the tool only after allow. Unrelated messages do not decide.",row["name"],row["actions"],row["request_id"]));
