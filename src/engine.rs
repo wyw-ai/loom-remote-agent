@@ -922,8 +922,14 @@ async fn step(app: &App, w: &Work) -> Result<()> {
                 .map_err(anyhow::Error::msg)?;
             let mut tools = objects(&live);
             if let Some(first) = first {
-                tools.retain(|t| t["source"] == "oi");
-                tools.extend(first.iter().filter(|t| t["source"] != "oi").cloned());
+                // The read-only docs tool is built in, but its revision is
+                // derived from the OI connections refreshed with this directory.
+                let from_oi = |t: &Value| {
+                    t["source"] == "oi"
+                        || (t["source"] == "builtin" && t["id"] == crate::catalog::oi_docs::NAME)
+                };
+                tools.retain(from_oi);
+                tools.extend(first.iter().filter(|t| !from_oi(t)).cloned());
             }
             (tools, reason)
         }

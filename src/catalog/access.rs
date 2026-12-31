@@ -380,10 +380,15 @@ impl Catalog {
         });
     }
 
-    pub(super) fn visible_members(&self, run: &Value, session: &Value) -> R<Visibility> {
+    pub(super) fn document_members(&self, run: &Value, session: &Value) -> R<Visibility> {
+        self.visible_members(run, session, true)
+    }
+
+    fn visible_members(&self, run: &Value, session: &Value, for_docs: bool) -> R<Visibility> {
         let owner = string(run, "owner")?;
         let mut a = self.get_agent(owner, false, string(run, "agent_id")?)?;
-        if !self.access_enabled(&a) {
+        let discovery = self.access_enabled(&a);
+        if !discovery && !for_docs {
             return Err("forbidden: discovery unavailable".into());
         }
         self.apply_run_access(&mut a, run)?;
@@ -395,7 +400,9 @@ impl Catalog {
             .unwrap_or_else(|| json!([]));
         // Fixed Sessions can inspect only current, selected Run pins. Apply
         // the intersection before building host hints or miss summaries.
-        let fixed = Self::fixed_access(run, session);
+        // Without discovery the only instance documentation in scope is the
+        // intersection of the current selection and live authorized Run pins.
+        let fixed = !discovery || Self::fixed_access(run, session);
         let allow_public_guides = !fixed
             && a["capability_mode"] == "standard"
             && a.get("allowed_selection").is_none()
@@ -488,7 +495,7 @@ impl Catalog {
             available,
             members: visible,
             ..
-        } = self.visible_members(run, session)?;
+        } = self.visible_members(run, session, false)?;
         let mut identities = BTreeMap::new();
         for t in &visible {
             let b = &t["binding"];

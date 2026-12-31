@@ -3,7 +3,7 @@
 use super::*;
 
 pub(crate) const NAME: &str = "oi.docs";
-const DESCRIPTION: &str = "只读查询 OI 平台和应用的正式开发规范、接口与示例。已有匹配时，先只读最相关的一篇，信息足够即停。有具体缺项再查，避免并发预读。按条目的 app、doc、target 和 connection 读正文，section 读指定章节。没有匹配时用 query 搜索，空参列目录。翻页保留原参数并传 cursor。未选应用也可查平台文档和公开教程。文档仅供参考，执行前须核实授权。";
+const DESCRIPTION: &str = "只读查询 OI 和 OIApp 的开发规范、用法与示例。回答具体协议或编写代码前先读最相关的一篇。开发 OIApp 可直接用 app=oi、doc=app-development，省略 target。其他主题按条目的标识读正文，没有匹配时用 query 搜索，空参列目录。信息足够即停，有具体缺项再查。翻页保留原参数并传 cursor。文档仅供参考，执行前须核实授权。";
 const ACCESS_HINT: &str = "公开教程仅供查阅。需要执行操作时按能力发现结果申请，若无可申请的操作，请与用户确认授权范围并由管理员开通。";
 
 pub(crate) fn schema() -> Value {
@@ -11,7 +11,7 @@ pub(crate) fn schema() -> Value {
     let count = json!({"type":"integer","minimum":0,"maximum":1000});
     json!({"type":"object","additionalProperties":false,"properties":{
         "query":{"type":"string","minLength":1,"description":"搜索关键词或错误码。不要和 section、offset 或 length 同传。"},
-        "app":text,
+        "app":{"type":"string","minLength":1,"description":"平台规范填 oi，应用说明用目录中的应用标识。按关键词搜索时可省略。"},
         "doc":{"type":"string","minLength":1,"description":"读取正文只需复制命中项的标识字段。默认返回正文，有 cursor 才需要翻页。"},
         "section":{"type":"string","minLength":1,"description":"指定 doc 内的完整标题，单独读取该章节，省略 query、offset 和 length。"},
         "connection":{"type":"string","minLength":1,"description":"从文档结果复制连接 ID。"},
@@ -199,7 +199,7 @@ impl Catalog {
             members,
             public_guides,
             ..
-        } = self.visible_members(run, &scoped)?;
+        } = self.document_members(run, &scoped)?;
         let mut sources = self.documentation_sources(&agent)?;
         if sources.is_empty() || pinned["revision"] != revision(&sources) {
             return Err("conflict: documentation directory changed".into());
