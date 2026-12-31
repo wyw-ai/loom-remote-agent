@@ -759,10 +759,12 @@ impl Catalog {
                 tools.insert(name.to_owned(), access::descriptor(name));
                 automatic.insert(name.to_owned());
             }
-            if let Some(tool) = self.documentation_tool(a)? {
-                tools.insert(oi_docs::NAME.into(), tool);
-                automatic.insert(oi_docs::NAME.into());
-            }
+        }
+        // Reading a platform guide does not require a discovery / access workflow.
+        // Connection ownership, action scope and the owner's builtin ceiling still apply.
+        if let Some(tool) = self.documentation_tool(a)? {
+            tools.insert(oi_docs::NAME.into(), tool);
+            automatic.insert(oi_docs::NAME.into());
         }
         // This is a per-owner ceiling, never an additive grant. Apply it to
         // discovery, implicit self tools, toolsets and live reauthorization.

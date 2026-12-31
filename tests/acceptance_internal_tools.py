@@ -201,6 +201,9 @@ class DocumentationPeer(NativeOiPeer):
             return self.reply({}, 403)
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.reads.append(request)
+        if request.get("app") == "oi" and request.get("doc") == "app-development":
+            return self.reply({"items": [{"app": "oi", "doc": "app-development",
+                                          "title": "OIApp 开发指南", "text": "Use app.yaml and worker.py."}]})
         if request.get("target") and request["scope"][0].get("static_only"):
             return self.reply({"items": [{"app": "docs", "doc": "intro", "target": "docs",
                                           "title": "Public guide", "text": "Getting started"}]})
@@ -310,6 +313,47 @@ class InternalTools(unittest.TestCase):
             peer.topics = None
             admin("POST", f"plugins/{key}/refresh", {})
             self.assertNotIn("oi.docs", {t["id"] for t in app.api("GET", "agents/blank/tools")})
+
+    def test_oi_docs_existing_custom_agent_can_read_platform_without_discovery(self):
+        peer, _, env = self.start_peer(DocumentationPeer)
+        peer.instances = {"docs": ["lookup"]}
+        peer.reads = []
+        with Instance(env) as app:
+            key, admin = self.connection(app)
+            agent = app.api("POST", "agents", {"id": "custom", "tools": []})
+            self.assertEqual(agent["capability_mode"], "custom")
+            sid = app.api("POST", "sessions", {"agent_id": "custom"})["id"]
+            before = {t["id"] for t in app.api("GET", "agents/custom/tools")}
+            self.assertTrue(before.isdisjoint({"oi.docs", "discover_capabilities",
+                                                "select_capabilities", "request_access"}))
+
+            # An existing Agent and Session should pick up the platform guide on sync.
+            peer.topics = [
+                {"app": "oi", "doc": "app-development", "title": "OIApp 开发指南",
+                 "keywords": ["OIApp"]},
+                {"app": "docs", "doc": "intro", "title": "Hidden OIApp guide",
+                 "target": "docs", "keywords": ["OIApp"]},
+            ]
+            admin("POST", f"plugins/{key}/refresh", {})
+            after = {t["id"] for t in app.api("GET", "agents/custom/tools")}
+            self.assertEqual(after, before | {"oi.docs"})
+            read = {"app": "oi", "doc": "app-development", "connection": key}
+            peer.steps = [("oi_docs", read)]
+            rid = app.send(sid, "你知道怎么开发一个 OIApp 吗？")["run_id"]
+            self.assertEqual(app.wait(rid, timeout=15)["status"], "completed")
+            schemas = {t["function"]["name"]: t["function"] for t in peer.models[0]["tools"]}
+            self.assertIn("OIApp 开发指南", schemas["oi_docs"]["description"])
+            self.assertNotIn("Hidden OIApp guide", str(peer.models))
+            call, = app.api("GET", f"runs/{rid}/tool-calls")
+            self.assertEqual(call["result"]["items"][0]["text"], "Use app.yaml and worker.py.")
+            api = "agents/custom/docs"
+            self.assertEqual(app.api("POST", api, {**read, "session_id": sid}), call["result"])
+            with self.assertRaises(HTTPError) as denied:
+                app.api("POST", api, {"session_id": sid, "target": "docs", "doc": "intro"})
+            self.assertEqual(denied.exception.code, 403)
+            denied.exception.close()
+            self.assertEqual(peer.reads, [{"app": "oi", "doc": "app-development", "scope": []}] * 2)
+            self.assertFalse(peer.calls)
 
     def test_oi_docs_public_guide_does_not_uncover_operations_or_grant_access(self):
         peer, _, env = self.start_peer(DocumentationPeer)
