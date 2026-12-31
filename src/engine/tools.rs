@@ -572,14 +572,7 @@ async fn invoke(app: &App, w: &Work, dir: &[Value], call: &Value) -> Result<Valu
         }
         crate::catalog::Catalog::check_access_binding(&w.run,&tool).map_err(anyhow::Error::msg)?;
         if install::prepare(app,w,&tool,call)?{return Ok(pending(s(call,"id")?))}
-        let host_review=tool["source"]=="oi" && match app.catalog.native_config(&tool).map_err(anyhow::Error::msg)? {
-            Some(endpoint) => endpoint.requires_approval(&tool),
-            None if call["entry"]=="program" && call["parent_id"].is_string() =>
-                app.db.executor(owner,agent)?.context("executor revoked")?.1.requires_approval(&tool),
-            None if app_direct => app.db.executor(owner,agent)?.is_some_and(|(_,ep)|ep.requires_approval(&tool)),
-            None => false,
-        };
-        if (host_review||tool["requires_approval"]==true||tool["approval"]=="required") && call["status"]!="approved"{
+        if (tool["requires_approval"]==true||tool["approval"]=="required") && call["status"]!="approved"{
             app.db.update_call(w,"tool_call",s(call,"id")?,json!({"status":"awaiting_approval"}))?;
             return Ok(pending(s(call,"id")?))
         }

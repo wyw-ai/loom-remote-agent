@@ -349,8 +349,12 @@ fn agent_and_session_choose_members_without_ambient_access() {
 }
 
 #[test]
-fn owner_review_is_live_for_authorization_restored_runs_and_code_delegation() {
-    let (_home, mut c) = oi_fixture();
+fn publisher_approval_survives_restored_runs_and_code_delegation() {
+    let (_home, c) = oi_fixture();
+    let id = "office.docs.read";
+    let mut published = c.get("tool", id).unwrap();
+    published["requires_approval"] = true.into();
+    c.save("tool", id, published, None, None).unwrap();
     c.create_agent("qa", true, json!({"id":"operator"}))
         .unwrap();
     let rows = c.capabilities_for("qa", true, "operator", true).unwrap();
@@ -371,16 +375,18 @@ fn owner_review_is_live_for_authorization_restored_runs_and_code_delegation() {
         )
         .unwrap();
     let (before, _) = c.run_tools("qa", false, "operator", &frozen).unwrap();
-    let id = "office.docs.read";
     let original = c.authorize("qa", false, "operator", id, &before).unwrap();
     let ep: crate::store::native::Endpoint =
         serde_json::from_value(json!({"realm":"lab","endpoint":"loopback","peer":"code",
         "executor":{"local_instances":["docs"]}}))
         .unwrap();
-    assert!(ep.local_dispatch(&original));
-    c.first_use =
-        Arc::new(serde_json::from_value(json!({"qa":{"require_approval":true}})).unwrap());
-    assert!(!c.review_oi("another"));
+    assert!(!ep.local_dispatch(&original));
+    assert!(
+        serde_json::from_value::<crate::store::native::Endpoint>(
+            json!({"realm":"lab","endpoint":"loopback","peer":"code","approval_instances":["docs"]})
+        )
+        .is_err()
+    );
     let (restored, _) = c.run_tools("qa", false, "operator", &frozen).unwrap();
     let restored_tool = array(&restored).find(|t| t["id"] == id).unwrap();
     assert_eq!(restored_tool["requires_approval"], true);
@@ -898,9 +904,75 @@ fn peer_discovers_only_the_connected_action_and_ban_invalidates_a_live_directory
         .unwrap()
         .with_catalog(c.clone())
         .unwrap();
+    let peer = c.get_agent("qa", false, "peer").unwrap();
+    let manual = json!({"selection":selected});
+    let peer_read = peers[0]["id"].as_str().unwrap();
+    assert!(c.prepare_selection(&peer, None, &manual).is_err());
+    store
+        .decide_access("qa", "peer", peer_read, "allow", &json!({}), "allow-read")
+        .unwrap();
+    let choices = c.capabilities_for("qa", false, "peer", false).unwrap();
+    let docs_row = array(&choices).find(|r| r["ref"] == docs).unwrap();
+    assert_eq!(docs_row["whole"], false);
+    assert_eq!(docs_row["actions"].as_array().unwrap().len(), 1);
+    assert_eq!(docs_row["actions"][0]["id"], "read");
+    let pinned = c
+        .freeze_selection(&peer, &c.prepare_selection(&peer, None, &manual).unwrap())
+        .unwrap();
+    let (manual_dir, _) = c.run_tools("qa", false, "peer", &pinned).unwrap();
+    let granted = c.authorize("qa", false, "peer", id, &manual_dir).unwrap();
+    assert_ne!(granted["requires_approval"], true);
+    let delegated = c
+        .delegation_directory("qa", "peer", &manual_dir, &pinned)
+        .unwrap();
+    let ep: crate::store::native::Endpoint = serde_json::from_value(
+        json!({"realm":"lab","endpoint":"loopback","peer":"code","executor":{"local_instances":["docs"]}})
+    ).unwrap();
+    assert!(ep.local_dispatch(delegated.iter().find(|t| t["id"] == id).unwrap()));
+    store
+        .decide_access("qa", "peer", peer_read, "ask", &json!({}), "ask-read")
+        .unwrap();
+    assert!(c.prepare_selection(&peer, None, &manual).is_err());
+    assert!(c.authorize("qa", false, "peer", id, &manual_dir).is_err());
+    assert!(
+        !c.delegation_directory("qa", "peer", &manual_dir, &pinned)
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == id)
+    );
+
     let tools = c.permission_inventory("qa", "worker").unwrap();
-    let read = tools.iter().find(|t| t["ref"] == docs && t["actions"][0] == "read").unwrap();
-    store.decide_access("qa", "worker", read["id"].as_str().unwrap(), "ban", None, "deny-read").unwrap();
-    let reason = c.authorize("qa", false, "worker", id, &snapshot).unwrap_err();
+    let read = tools
+        .iter()
+        .find(|t| t["ref"] == docs && t["actions"][0] == "read")
+        .unwrap();
+    store
+        .decide_access(
+            "qa",
+            "worker",
+            read["id"].as_str().unwrap(),
+            "ban",
+            &json!({}),
+            "deny-read",
+        )
+        .unwrap();
+    let reason = c
+        .authorize("qa", false, "worker", id, &snapshot)
+        .unwrap_err();
     assert!(reason.contains("ban"), "{reason}");
+    assert!(
+        !array(&c.capabilities_for("qa", false, "worker", false).unwrap())
+            .any(|row| row["ref"] == docs)
+    );
+    assert!(c.prepare_selection(&worker, None, &manual).is_err());
+    assert!(
+        !array(&c.preview_selection(&worker, None, &json!({})).unwrap()).any(|t| t["id"] == id)
+    );
+    assert!(!array(&c.run_tools("qa", false, "worker", &frozen).unwrap().0).any(|t| t["id"] == id));
+    assert!(
+        !c.delegation_directory("qa", "worker", &snapshot, &frozen)
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == id)
+    );
 }

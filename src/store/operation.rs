@@ -153,15 +153,7 @@ fn authorized(app: &App, watch: &Value) -> Option<Value> {
             && t["settings_revision"] == watch["settings_revision"]
             && t["agent_config_revision"] == watch["agent_config_revision"]
     })?;
-    let review = match app.catalog.native_config(query).ok()? {
-        Some(endpoint) => endpoint.requires_approval(query),
-        None => app
-            .db
-            .executor(owner, watch["agent_id"].as_str()?)
-            .ok()?
-            .is_some_and(|(_, ep)| ep.requires_approval(query)),
-    };
-    if review || query["requires_approval"] == true || query["approval"] == "required" {
+    if query["requires_approval"] == true || query["approval"] == "required" {
         return None;
     }
     Some(query.clone())

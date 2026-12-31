@@ -162,7 +162,7 @@ fn install_adds_one_instance_and_refreshes_current_run_exactly_once() -> Result<
             .unwrap(),
         json!([])
     );
-    let session = db.create_session("u", json!({"agent_id":"reader","selection":[]}))?;
+    let session = db.create_session("u", json!({"agent_id":"reader"}))?;
     let sid = field(&session, "id")?;
     let event = db.post_event("u", json!({"type":"message","text":"install editor"}), None)?;
     db.deliver(
@@ -180,6 +180,13 @@ fn install_adds_one_instance_and_refreshes_current_run_exactly_once() -> Result<
             "instance":"office","host":"pc","channel":"pc","packages":[{"name":"editor","publisher":"lab"}],
             "instances":[{"name":"editor","package":"editor","exports":{"instance_ref":"editor","actions":["read"]}}],
             "session_id":sid,"agent_id":agent["id"],"needs_admin":false});
+        let mut fixed = before.clone();
+        fixed["_selection_version"] = "fixed".into();
+        assert!(
+            catalog
+                .preview_device_install(&w.run, &fixed, &review, directory.as_array().unwrap())
+                .is_err()
+        );
         let (_, selection, refresh, _) = catalog
             .preview_device_install(&w.run, &before, &review, directory.as_array().unwrap())
             .unwrap();
@@ -206,6 +213,11 @@ fn install_adds_one_instance_and_refreshes_current_run_exactly_once() -> Result<
         assert_eq!(
             db.get("u", "session", sid)?["selection"],
             selection["selection"]
+        );
+        assert!(
+            db.get("u", "session", sid)?
+                .get("_selection_version")
+                .is_none()
         );
         let current = catalog.get_agent("u", false, "reader").unwrap();
         assert_eq!(current["allowed_selection"], selection["selection"]);

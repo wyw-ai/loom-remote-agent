@@ -5,16 +5,8 @@ use crate::catalog::{
 };
 
 fn index(app: &App, run: &Value, session: &Value, dir: &[Value], args: &Value) -> R<Index> {
-    let owner = run["owner"].as_str().ok_or("missing owner")?;
-    let agent = run["agent_id"].as_str().ok_or("missing Agent")?;
-    let executor = app.db.executor(owner, agent).map_err(|e| e.to_string())?;
-    app.catalog.document_index(
-        run,
-        session,
-        dir,
-        executor.as_ref().map(|(_, ep)| ep),
-        args["host"].as_str(),
-    )
+    app.catalog
+        .document_index(run, session, dir, args["host"].as_str())
 }
 
 fn session(app: &App, run: &Value) -> R<Value> {

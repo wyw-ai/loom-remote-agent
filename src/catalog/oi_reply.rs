@@ -44,9 +44,6 @@ impl Catalog {
                 )
                 || tool["requires_approval"] == true
                 || tool["approval"] == "required"
-                || self
-                    .native_config(tool)?
-                    .is_some_and(|ep| ep.requires_approval(tool))
             {
                 return Err(
                     "invalid: OI replies require an ordinary Action without approval".into(),

@@ -732,7 +732,7 @@ window.createLoomDesk = function createLoomDesk(client) {
         button('能力模式', () => configure('mode')),
         button('基础能力', () => configure('basics')),
         button('外部能力', () => configure('workspaces')),
-        identity.admin && identity.owner === a.owner && button('工具权限', () => configure('access')),
+        identity.admin && identity.owner === a.owner && button('行为规则', () => configure('access')),
         button('绑定工具', () => configure('tools')),
         identity.admin && a.capability_mode === 'custom' && button('高级授权', () => {
           edit('高级授权 · ' + (a.name || id), [field('grants', '授权范围', a.grants || {}, 'json')], async v => {
@@ -1884,31 +1884,9 @@ window.createLoomDesk = function createLoomDesk(client) {
           .filter(Boolean)
       : [];
     const review = c.install_review;
-    const update = c.update_review;
-    const updateLabel = update?.operation === 'rollback' ? '回滚' : '升级';
     const access = c.access_review && accessSummary(c.access_review);
-    const promotion = c.tool_id === 'remote_agent.apply' && c.approval_reason?.requires_approval && c.approval_reason;
-    const adminReview = access || promotion || review?.needs_admin || update?.needs_admin;
-    const requester = (access || update || promotion) && (update?.agent_id || c.agent_id || (await activeRead('runs/' + eid(c.run_id))).agent_id);
-    const promotionFacts = promotion ? [
-      ['申请者', requester],
-      ['目标 Agent', promotion.name || promotion.id],
-      ['目标标识', promotion.id],
-      ['能力模式', '全部能力'],
-      ['授权效果', '目标 Agent 将能管理当前 RA 和其他 Agent。禁止的工具仍不可用。'],
-    ] : [];
-    const updateFacts = update ? [
-      ['申请者', requester],
-      ['目标设备', update.host],
-      ['操作', updateLabel + ' ' + update.app],
-      ['发起会话', update.session_id],
-      ['发布者', update.publisher],
-      ['版本', update.from.version + ' → ' + update.to.version],
-      ['包含应用', update.members?.map(m => m.name + ' ' + m.version).join('、')],
-      ['需重启实例', update.requires_stop?.join('、') || '无需重启'],
-      ['当前 SHA-256', update.from.sha256],
-      ['目标 SHA-256', update.to.sha256],
-    ] : [];
+    const adminReview = access || review?.needs_admin;
+    const requester = access && (c.agent_id || (await activeRead('runs/' + eid(c.run_id))).agent_id);
     const accessFacts = access ? [
       ['申请者', requester],
       ['目标设备', access.host],
@@ -1928,9 +1906,7 @@ window.createLoomDesk = function createLoomDesk(client) {
     function approval(allow) {
       const op = client.uid();
       const fields = [];
-      if (promotion) fields.push(field('promotion', '全部能力', {element:facts(promotionFacts), read:()=>null}, 'custom'));
-      if (access) fields.push(field('access', '工具权限', {element:facts(accessFacts), read:()=>null}, 'custom'));
-      if (update) fields.push(field('update', '核对' + updateLabel + '范围', {element:facts(updateFacts), read:()=>null}, 'custom'));
+      if (access) fields.push(field('access', '行为规则', {element:facts(accessFacts), read:()=>null}, 'custom'));
       if (review) fields.push(
         field('host', '目标设备', review.host + ' · ' + review.instance, 'text', {disabled:true}),
         field('packages', '安装包与摘要', artifacts, 'textarea', {disabled:true}),
@@ -1942,9 +1918,7 @@ window.createLoomDesk = function createLoomDesk(client) {
         maxLength:240, hint:'理由会随工具结果返回并保存在审批记录中。请勿填写凭据。',
       }));
       edit(
-        promotion ? (allow ? '授予全部能力' : '拒绝授予全部能力') :
           access ? (allow ? '确认放行' : '拒绝本次申请') :
-          update ? (allow ? '确认' : '拒绝') + updateLabel :
           review ? (allow ? '确认安装与授权' : '拒绝安装') : (allow ? '批准工具调用' : '拒绝工具调用'),
         fields,
         async ({reason}) => {
@@ -1976,8 +1950,6 @@ window.createLoomDesk = function createLoomDesk(client) {
         ['Action', binding.source?.action],
         ['绑定修订', c.binding_revision],
         ...accessFacts,
-        ...promotionFacts,
-        ...updateFacts,
         ['目标设备', review?.host],
         ['安装包', artifacts],
         ['发布的操作', proposed],
@@ -1996,7 +1968,7 @@ window.createLoomDesk = function createLoomDesk(client) {
       (adminReview ? identity.admin : identity.approve) &&
         ['awaiting_approval', 'pending_approval'].includes(c.status) &&
         controls(
-          (!access || c.access_review.actions?.length === 1) && button(promotion ? '授予全部能力' : access ? '放行' : update ? '批准' + updateLabel : review?.needs_admin ? '批准安装与授权' : '批准', () => approval(true), 'desk-button primary'),
+          (!access || c.access_review.actions?.length === 1) && button(access ? '放行' : review?.needs_admin ? '批准安装与授权' : '批准', () => approval(true), 'desk-button primary'),
           button(access ? '拒绝本次' : '拒绝', () => approval(false)),
         ),
       identity.source &&

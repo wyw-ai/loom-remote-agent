@@ -1,4 +1,7 @@
-"""A signed-in OIS, a management OIApp and a model; no local code execution."""
+"""OI management calls with a local model and an isolated Code Mode fixture.
+
+Build the test harness with cargo build --features legacy-fixtures.
+"""
 
 import json
 import threading
@@ -207,7 +210,14 @@ class InstallRefresh(unittest.TestCase):
         self.assertEqual(run["status"], "completed", run.get("error"))
         return run, app.api("GET", f"runs/{rid}/tool-calls")
 
-    def test_install_approved_session_only_then_refresh_in_same_run(self):
+    def test_fixed_session_requires_manual_selection_after_install(self):
+        def select_installed():
+            current = self.app.api("GET", "sessions/" + self.sid)
+            self.assertEqual(current["selection"], [self.manager])
+            browser = dict(self.choices()["browser"], actions=ACTION_NAMES)
+            return self.select(self.sid, [self.manager, browser])
+
+        self.peer.steps[2] = select_installed
         run, calls = self.review()
         self.assertEqual(
             [req["action"] for req in self.peer.calls],
@@ -232,7 +242,8 @@ class InstallRefresh(unittest.TestCase):
         self.assertIn("tab-1", self.peer.models[-1]["messages"][-1]["content"])
         self.assertGreater(run["tool_directory_revision"], 0)
         installed = next(c for c in calls if c["tool_id"].endswith(".install_app"))
-        self.assertEqual(installed["install_access"]["next"], "refresh_context")
+        self.assertEqual(installed["install_access"]["state"], "not_selected")
+        self.assertIn("fixed selection", installed["install_access"]["next"])
         self.assertTrue(
             all(m["tools"] == self.peer.models[0]["tools"] for m in self.peer.models)
         )
@@ -295,14 +306,17 @@ class InstallRefresh(unittest.TestCase):
         names = {t["function"]["name"] for t in initial}
         self.assertTrue({"refresh_context", "search_tools"} <= names)
         self.assertNotIn("refresh_tools", names)
-        # Selecting OI adds a Code Mode note about structured results.
-        # The native tool list and all input schemas must stay unchanged.
-        self.assertEqual(self.peer.models[-1]["tools"], initial)
+        # Selecting OI updates Code Mode guidance. An explicit selection
+        # (including []) fixes the external scope but keeps behavior rules.
+        final = {t["function"]["name"]: t["function"] for t in self.peer.models[-1]["tools"]}
+        for tool in ("remote_agent_access", "remote_agent_inspect"):
+            self.assertIn("fixed selection", final[tool]["description"])
+        self.assertIn("ban|allow|ask", final["remote_agent_access"]["description"])
         for model in self.peer.models:
             actual = model["tools"]
             self.assertEqual({t["function"]["name"] for t in actual}, names)
             for current, original in zip(actual, initial, strict=True):
-                if current["function"]["name"] == "code_exec":
+                if current["function"]["name"] in {"code_exec", "remote_agent_access", "remote_agent_inspect"}:
                     self.assertEqual(current["function"]["parameters"], original["function"]["parameters"])
                 else:
                     self.assertEqual(current, original)
@@ -395,12 +409,17 @@ class InstallRefresh(unittest.TestCase):
         self.peer.catalog.append(app_instance("browser", "browser", ACTION_NAMES + ["delete_profile"]))
         self.app.api("POST", f"plugins/{self.instance}/refresh", {}, "admin-token")
         granted = self.admit()
+        browser = dict(self.choices()["browser"], actions=ACTION_NAMES)
+        self.select(self.sid, [self.manager, browser])
         rid = self.app.send(self.sid, "install Browser")["run_id"]
         run = self.app.wait(rid, ("waiting", "failed", "completed"), timeout=15)
         self.assertEqual(run["status"], "completed", run.get("error"))
         calls = self.app.api("GET", f"runs/{rid}/tool-calls")
         refresh = next(c for c in calls if c["tool_id"] == "refresh_context")
         self.assertEqual(refresh["result"]["scopes"], ["tools"])
+        install = next(c for c in calls if c["tool_id"].endswith(".install_app"))
+        self.assertEqual(install["install_access"]["state"], "selected")
+        self.assertNotIn("approval_decision", install)
         self.assertEqual(
             [r["action"] for r in self.peer.calls],
             ["plan_install", "install_app", "create_session", "open_tab"],

@@ -101,7 +101,7 @@ def exercise(model, api, wait, host, publisher, versions, endpoint, viewer):
         rule = {"publisher": publisher, "packages": [] if review_required else [APP]}
         api("agents/assistant", {"grants": {"device_apps": {host: rule}}}, method="PATCH")
         sid, other = [
-            api("sessions", {"agent_id": "assistant", "selection": []})["id"]
+            api("sessions", {"agent_id": "assistant"})["id"]
             for _ in range(2)
         ]
         for session in (sid, other):

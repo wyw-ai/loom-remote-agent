@@ -1,4 +1,4 @@
-"""Exercise refresh_context through ordinary Workspace dispatch and Core approval."""
+"""Exercise refresh_context through ordinary Workspace and Core dispatch."""
 from contextlib import closing
 from http.server import ThreadingHTTPServer
 import json
@@ -58,7 +58,6 @@ class SkillRefresh(unittest.TestCase):
                 "realm": "qa", "endpoint": "ois", "peer": "ra", "origin": base,
                 "consumer_token_env": "LOOM_OI_LOCAL_WORKSPACE_TOKEN",
                 "redis_url": "redis://127.0.0.1:1", "key": "test-skill-peer",
-                "approval_instances": ["project-local-home"]
             }})
         self.ra = self.enterContext(Instance(env))
         self.ra.api("POST", "agents", {"id": "reader"})
@@ -166,31 +165,19 @@ class SkillRefresh(unittest.TestCase):
         self.assertEqual(page["target"], "mac/dev")
         self.assertNotIn("read_tool", page)
 
-    def test_core_child_is_approved_before_dispatch_and_denial_resumes_parent(self):
+    def test_allowed_skill_refresh_dispatches_the_core_child_directly(self):
         self.start(native=True)
         self.model.respond = lambda p: (answer("done") if p["messages"][-1]["role"] == "tool"
                                         else tool("refresh_context", {"scopes": ["skills"]}))
         with closing(sqlite3.connect(self.ra.home / "state" / "loom.db")) as db:
-            for allow in (False, True):
-                _, rid = self.begin("home")
-                run = self.ra.wait(rid, ("waiting", "completed", "failed"), timeout=15)
-                self.assertEqual(run["status"], "waiting", run.get("error"))
-                parent, child = self.ra.api("GET", f"runs/{rid}/tool-calls")
-                self.assertEqual(child["parent_id"], parent["id"])
-                self.assertEqual(child["status"], "awaiting_approval")
-                self.assertEqual(run["waiting_for"], [child["id"]])
-                self.assertEqual(db.execute("SELECT count(*) FROM core_pending").fetchone()[0], 0)
-                self.ra.api("POST", f"tool-calls/{child['id']}/approval",
-                            {"allow": allow, "arguments": child["arguments"]},
-                            "approve-token", f"approval-{rid}")
-                if not allow:
-                    self.assertEqual(self.ra.wait(rid, timeout=15)["status"], "completed")
-                    value = json.loads(self.model.calls[-1]["messages"][-1]["content"])
-                    self.assertEqual(value["skills"]["status"], "unavailable")
+            _, rid = self.begin("home")
             deadline = time.monotonic() + 10
             while not (rows := db.execute("SELECT body FROM core_pending").fetchall()):
                 self.assertLess(time.monotonic(), deadline, "approved call never reached Core")
                 time.sleep(0.05)
+            parent, child = self.ra.api("GET", f"runs/{rid}/tool-calls")
+            self.assertEqual(child["parent_id"], parent["id"])
+            self.assertNotIn("approval_decision", child)
             command, = [json.loads(row[0]) for row in rows]
             self.assertEqual(command["request_id"], child["id"])
             self.assertEqual(command["payload"]["action"], "list_skills")

@@ -25,9 +25,8 @@ const queue = [
   access('for-group','agent-1','group-1','保存小组汇总',['write_file']),
   access('for-work','agent-0',undefined,'工作会话专属',['write_file']),
   access('foreign','agent-1','dm-1','非本会话成员',['write_file']),
-  {id:'promote',run_id:'run-promote',tool_id:'remote_agent.apply',status:'awaiting_approval',
-    arguments:{plan_ref:'management-plan'},
-    approval_reason:{id:'delegate',name:'管理助手',capability_mode:'full',requires_approval:true}},
+  {id:'export',run_id:'run-export',tool_id:'reports.export',status:'awaiting_approval',
+    arguments:{report:'monthly'}},
 ];
 const errors = [], decisions = [], queries = [];
 let admin = true;
@@ -59,7 +58,7 @@ async function serve(route) {
     // Deliberately include unrelated rows. Even a mis-scoped response must not leak into Chat.
     return send(queue.filter(item=>item.status==='awaiting_approval'));
   }
-  if (dest==='runs/run-for-work' || dest==='runs/run-promote') return send({agent_id:'agent-0'});
+  if (dest==='runs/run-for-work') return send({agent_id:'agent-0'});
   if (dest.startsWith('tool-calls/')) {
     const item=queue.find(item=>item.id===dest.split('/')[1]);
     if (req.method()==='POST') {
@@ -134,16 +133,6 @@ async function test(page) {
   await button(dialog,'确认拒绝').click();
   await dialog.waitFor({state:'hidden'});
   assert.deepEqual(decisions[3].body,{allow:false,arguments:queue[2].arguments,reason:'只读'});
-  await page.goto(base+'#view=toolcall&id=promote');
-  await details.getByText('管理助手').waitFor();
-  await details.getByText('管理员',{exact:true}).waitFor();
-  await button(page,'授予全部能力').click();
-  await dialog.getByText(/目标 Agent 将能管理/).waitFor();
-  await dialog.getByText('管理助手',{exact:true}).waitFor();
-  await snap('first-ui-promote');
-  await button(dialog,'确认批准').click();
-  await dialog.waitFor({state:'hidden'});
-  assert.deepEqual(decisions[4].body,{allow:true,arguments:queue[4].arguments});
   await page.goto(base+'#view=inbox');
   await page.locator('#chat-work').click();
   await page.locator('#new-agent').click();
@@ -159,12 +148,18 @@ async function test(page) {
   await page.locator('.lc-welcome').waitFor();
   assert.equal(queries.length,previous);
   assert.equal(await cards.locator('.lc-request').count(),0);
-  queue[4].status='awaiting_approval';
-  await page.goto(base+'#view=toolcall&id=promote');
-  await details.getByText('管理助手').waitFor();
-  assert.equal(await button(page,'授予全部能力').count(),0);
+  queue[2].status='awaiting_approval';
+  await page.goto(base+'#view=toolcall&id=for-work');
+  await details.getByText('工作会话专属').waitFor();
+  assert.equal(await button(page,'放行').count(),0);
   assert.equal(await button(page,'批准').count(),0);
-  assert.equal(await button(page,'拒绝').count(),0);
+  assert.equal(await button(page,'拒绝本次').count(),0);
+  await page.goto(base+'#view=toolcall&id=export');
+  await button(page,'批准').click();
+  await dialog.getByText('批准工具调用').waitFor();
+  await button(dialog,'确认批准').click();
+  await dialog.waitFor({state:'hidden'});
+  assert.deepEqual(decisions[4].body,{allow:true,arguments:queue[4].arguments});
   assert.deepEqual(errors,[]);
 }
 (async()=>{

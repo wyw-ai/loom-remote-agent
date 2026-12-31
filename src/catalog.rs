@@ -530,7 +530,9 @@ impl Catalog {
         let mut managed_access = BTreeMap::new();
         let mut device_access = BTreeMap::new();
         let grants = &a["grants"];
-        let local_permissions = self.local_permissions(a, &self.tool_overrides(a)?);
+        let decisions = self.tool_overrides(a)?;
+        let local_permissions = self.local_permissions(a, &decisions);
+        let mut discovery = access::Discovery::default();
         let workspace_enabled = !matches!(scope, OiScope::Exclude) && self.workspace_enabled();
         for &name in agent_tools::NAMES {
             tools.insert(name.into(), builtin(name));
@@ -697,6 +699,16 @@ impl Catalog {
                             _ => false,
                         }
                 };
+                if !permitted && matches!(scope, OiScope::AllowedInstances) && !decisions.is_empty()
+                {
+                    let key = oi_workspace::capability_ref(&src, settings)?;
+                    let member = string(binding, "member")?;
+                    permitted = self.access_enabled(a)
+                        && decisions
+                            .get(&(key.clone(), member.to_owned()))
+                            .is_some_and(|s| s == "allow")
+                        && self.discoverable_member(a, &src, &json!(key), &mut discovery)?;
+                }
                 if permitted {
                     automatic.insert(name.to_owned());
                 }
@@ -705,9 +717,6 @@ impl Catalog {
                 continue;
             }
             let mut d = src.clone();
-            if src["source"] == "oi" && self.review_oi(string(a, "owner")?) {
-                d["requires_approval"] = json!(true);
-            }
             if let Some(instance) = src["instance"].as_str() {
                 d["agent_revision"] = a["revision"].clone();
                 d["agent_config_revision"] = json!(sha(&a["extensions"][instance]));
@@ -819,9 +828,13 @@ impl Catalog {
     }
     fn selected_tools(&self, a: &Value) -> R<Value> {
         let defaults = self.default_choices(a)?;
-        Ok(self
-            .project_selection(a, &json!({"selection":defaults}), false)?
-            .0)
+        let (mut tools, _) = self.project_selection(a, &json!({"selection":defaults}), false)?;
+        self.filter_policy(
+            string(a, "owner")?,
+            string(a, "id")?,
+            tools.as_array_mut().unwrap(),
+        )?;
+        Ok(tools)
     }
     pub fn authorize(
         &self,

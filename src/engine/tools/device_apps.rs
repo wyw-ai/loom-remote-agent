@@ -263,7 +263,6 @@ async fn prepare(app: &App, work: &Work, args: &Value, conn: &str, agent: &Value
         search || args["action"] == "install",
         "unknown device action"
     );
-    let review_required = app.catalog.review_oi(s(&work.run, "owner")?);
     let rules = &agent["grants"]["device_apps"];
     let devices = agent_devices(app, &work.run, conn).await?;
     let mut candidates = vec![];
@@ -326,7 +325,7 @@ async fn prepare(app: &App, work: &Work, args: &Value, conn: &str, agent: &Value
                 let capabilities: Vec<_> = r["capabilities"].as_array().into_iter().flatten()
                     .filter_map(Value::as_str).filter(|v| v.len() <= 128).take(12).collect();
                 json!({"app":name,"kind":r["kind"],"entry_app":r["entry_app"],"version":r["version"],
-                    "capabilities":capabilities,"requires_admin":review_required || !automatic(rule,&name)})
+                    "capabilities":capabilities,"requires_admin":!automatic(rule,&name)})
             })
             .collect();
         let (status, next) = if items.is_empty() {
@@ -374,7 +373,7 @@ async fn prepare(app: &App, work: &Work, args: &Value, conn: &str, agent: &Value
         json!({"host":host,"channel":host,"instance":conn,"instance_ref":instance_ref,
         "plan_id":plan["plan_id"],"packages":[{"kind":r["kind"],"name":name,"entry_app":r["entry_app"],"version":r["version"],"source":source,"sha256":r["sha256"],"publisher":publisher}],
         "instances":[instance],"agent_id":agent["id"],"agent_revision":agent["revision"],
-        "session_id":work.run["session_id"],"needs_admin":review_required || !automatic(rule,&selector(r))}),
+        "session_id":work.run["session_id"],"needs_admin":!automatic(rule,&selector(r))}),
     )
 }
 
@@ -470,6 +469,13 @@ pub(super) async fn execute(app: &App, work: &Work, call: &Value) -> Result<Valu
         return updates::execute(app, work, call, &conn, &agent).await;
     }
     let session = app.db.get(owner, "session", sid)?;
+    if call["arguments"]["action"] == "install"
+        && crate::catalog::Catalog::fixed_access(run, &session)
+    {
+        bail!(
+            "This Session has a fixed selection. Install in a Session following Agent defaults, then select the new actions here."
+        );
+    }
     let review = if call["install_review"].is_object() {
         call["install_review"].clone()
     } else {
@@ -518,7 +524,7 @@ pub(super) async fn execute(app: &App, work: &Work, call: &Value) -> Result<Valu
         if review["needs_admin"] == true {
             call["status"] == "approved" && call["approval_decision"]["allow"] == true
         } else {
-            !app.catalog.review_oi(owner) && automatic(rule, &selector(artifact))
+            automatic(rule, &selector(artifact))
         },
         "installation requires admin approval"
     );

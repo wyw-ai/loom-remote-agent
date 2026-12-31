@@ -27,8 +27,9 @@ impl Catalog {
         {
             return Ok(choices.clone());
         }
-        let rows =
-            self.capabilities_for(string(agent, "owner")?, false, string(agent, "id")?, false)?;
+        // Never persist a single tool decision as a grant for the entire instance.
+        let members = self.capability_members(agent, OiScope::DeclaredInstances)?;
+        let rows = Self::rows_from_members(agent, false, &members)?;
         Ok(Value::Array(
             array(&rows).map(|v| json!({"ref":v["ref"]})).collect(),
         ))
@@ -89,6 +90,7 @@ impl Catalog {
             None
         };
         let mut added = BTreeSet::new();
+        let decisions = self.tool_overrides(a)?;
         a["allowed_selection"] = self.allowed_before_install(a)?;
         for app in array(&review["instances"]).filter(|app| app["exports"].is_object()) {
             let app_name = string(app, "name")?;
@@ -132,6 +134,14 @@ impl Catalog {
                     return Err("forbidden: device scope changed".into());
                 }
                 let cap = oi_workspace::capability_ref(&t, &settings)?;
+                if decisions
+                    .get(&(cap.clone(), action.to_owned()))
+                    .is_some_and(|s| s != "allow")
+                {
+                    return Err(format!(
+                        "forbidden: {action} is not allowed; installation cannot change this decision"
+                    ));
+                }
                 extend(&mut a["allowed_selection"], &cap, action)?;
                 if let Some(choices) = selected.as_deref_mut() {
                     extend(choices, &cap, action)?;
@@ -151,6 +161,7 @@ impl Catalog {
         let mut review = plan.clone();
         let mut names = Vec::new();
         let mut needs_admin = false;
+        let decisions = self.tool_overrides(&agent)?;
         for app in array(&plan["instances"]).filter(|app| app["exports"].is_object()) {
             let name = id(string(app, "name")?)?;
             let exports = &app["exports"];
@@ -163,11 +174,23 @@ impl Catalog {
                 )?);
                 let candidate = json!({"instance":instance,"binding":{"host":plan["host"],
                     "instance_ref":key,"member":op,"source":{"app":name,"channel":plan["channel"]}}});
-                needs_admin |= !oi_workspace::contains_member(
-                    &agent["allowed_selection"],
-                    &candidate,
-                    &settings,
-                )?;
+                let cap = oi_workspace::capability_ref(&candidate, &settings)?;
+                match decisions.get(&(cap, op.to_owned())).map(String::as_str) {
+                    Some("allow") => {}
+                    Some(status) => {
+                        return Err(format!(
+                            "forbidden: tool permission for {op} is {status}; installation cannot change this decision"
+                        ));
+                    }
+                    None => {
+                        needs_admin |= !modes::full(&agent)
+                            && !oi_workspace::contains_member(
+                                &agent["allowed_selection"],
+                                &candidate,
+                                &settings,
+                            )?;
+                    }
+                }
             }
         }
         review["tool_names"] = json!(names);
@@ -212,6 +235,10 @@ impl Catalog {
                 return Err("conflict: installation scope changed".into());
             }
         }
+        let fixed = Self::fixed_access(&Value::Null, session);
+        if device && fixed {
+            return Err("fixed Session: install from a Session following Agent defaults".into());
+        }
         let old = a.clone();
         let mut selected = session["selection"].clone();
         let added = self.admit_members(&mut a, review, device, Some(&mut selected))?;
@@ -253,8 +280,12 @@ impl Catalog {
     ) -> R<Value> {
         let (agent, next, added) = self.admitted_install(owner, session, review, false)?;
         self.save_install_agent(db, &agent, review)?;
+        if Self::fixed_access(&Value::Null, session) && next["selection"] != session["selection"] {
+            return Ok(json!({"state":"not_selected","members":added,
+                "next":"Installed for this Agent. This Session has a fixed selection. Select the new actions manually before using them."}));
+        }
         *session = next;
-        Ok(json!(added))
+        Ok(json!({"state":"selected","members":added,"next":"refresh_context"}))
     }
 
     pub(crate) fn preview_device_install(

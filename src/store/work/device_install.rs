@@ -121,8 +121,11 @@ impl Store {
                 .device_toolset_id(field(review, "instance")?, field(review, "instance_ref")?)
                 .map_err(StoreError::Conflict)?;
             check_publication(c, &key, selection)?;
-            let patch = json!({"selection":selection["selection"]});
-            Self::select_resources_in(c, owner, sid, &current, &patch)?;
+            // Automatic activation must not turn a following Session into a
+            // user-pinned selection. The preview already rejected fixed Sessions.
+            let mut next = current.clone();
+            next["selection"] = selection["selection"].clone();
+            save(c, "session", &next)?;
             run["selection"] = selection["selection"].clone();
             refresh_tools(c, &mut run, cid, selection, &mut receipt["refresh"])?;
             catalog

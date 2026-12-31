@@ -46,7 +46,7 @@ RA 的主干构建、DevOps 签收与滚动更新见[更新目标](goals/project
 | 工作区 Skill 索引如何刷新、读取与隔离？ | [工作区 Skill](reference/oi-http-workspaces.md#session-skills) · [当前 Run 采用的索引与正文](reference/agent-management.md#refresh-context) |
 | 如何编写 Agent spec、添加独立 Tool，或配置同一插件实例的多个连接？ | [HOME 资源规范](reference/home.md)和[配置生效与恢复的验收](goals/v1.md#home-acceptance) |
 | 首个 Loom 和新助手各有什么能力？怎样创建绘图助手并交办？ | [最小接入与验收](goals/agent-management.md) · [七个 Action、能力模式与生效时间](reference/agent-management.md) · [管理数据流](architecture/oi-integration.md#ra-management) · [已有 Agent 与权限边界](reference/agent-management.md#migration) |
-| 哪些工具直接用、先问或禁止？如何从微信申请、拒绝和解除禁止？ | [工具权限与原会话答复](reference/agent-access.md) · [管理台操作](goals/webui.md#tool-access) · [基础工具与管理操作](reference/agent-management.md#actions) |
+| 哪些工具直接用、先问或禁止？如何从微信申请、拒绝和解除禁止？ | [行为规则与原会话答复](reference/agent-access.md) · [管理台操作](goals/webui.md#tool-access) · [基础工具与管理操作](reference/agent-management.md#actions) |
 | 怎样从官方或第三方 AgentTemplate 创建 Agent，核验实际权限和插件效果？ | [模板、包清单与插件配置](reference/home.md#agent-templates) · [授权与真实调用验收](goals/v1.md#agent-template-acceptance) |
 | 受限 Lua 插件、模型提交的程序与 OI 工具怎样分工？ | [Rust 宿主与 Lua 插件](architecture/runtime.md#rust-宿主与-lua-插件) · [工具来源与固定修订](reference/tool-sources.md) |
 | Chat 发来的消息会进入哪个 Session？ | [原生接待](reference/matter-routing.md) · [按场合交办与定向投递](architecture/oi-integration.md#inbound) · [One 按原事项接手](architecture/oi-integration.md#one-handoff) · [收件扩展的状态](reference/event-catalog.md#one-inbox) |

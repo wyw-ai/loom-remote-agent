@@ -12,7 +12,6 @@ pub(super) struct Policy {
     initial_apps: Vec<InitialApp>,
     discover: Vec<Value>,
     discover_connections: BTreeSet<String>,
-    require_approval: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -64,9 +63,6 @@ fn parse_policies(raw: &str) -> R<BTreeMap<String, Policy>> {
         }
         for connection in &policy.discover_connections {
             id(connection)?;
-            if !policy.require_approval {
-                return Err("invalid: discover_connections requires require_approval=true".into());
-            }
         }
     }
     Ok(owners)
@@ -115,6 +111,14 @@ struct Inventory {
     rows: Vec<Value>,
     // Server-only identity. Descriptions, credentials and tool bindings are never returned.
     identities: BTreeMap<(String, String), Value>,
+}
+
+// Discovery and manual selection use the same live account, publication
+// and per-connection checks. An allow decision never creates a new route.
+#[derive(Default)]
+pub(super) struct Discovery {
+    peers: Option<Value>,
+    authenticated: BTreeMap<String, bool>,
 }
 
 pub(super) struct Visibility {
@@ -179,14 +183,6 @@ fn visible_scopes(rows: &[Value]) -> Value {
 }
 
 impl Catalog {
-    // Operator policy is external to the Agent. It can only add a review
-    // requirement, including on restored Runs and delegated child calls.
-    pub(crate) fn review_oi(&self, owner: &str) -> bool {
-        self.first_use
-            .get(owner)
-            .is_some_and(|p| p.require_approval)
-    }
-
     pub(super) fn access_enabled(&self, a: &Value) -> bool {
         !includes(&a["basic_tools_disabled"], "remote_agent.inspect")
             && self
@@ -314,12 +310,6 @@ impl Catalog {
         Ok(())
     }
 
-    pub(crate) fn access_description() -> String {
-        builtin("remote_agent.access")["description"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned()
-    }
     pub(crate) fn access_tool(tool: &Value) -> bool {
         tool["source"] == "builtin" && tool["id"].as_str().is_some_and(|id| NAMES.contains(&id))
     }
@@ -333,9 +323,9 @@ impl Catalog {
     pub(super) fn restrict_access(directory: &mut [Value]) {
         for tool in directory.iter_mut().filter(|t| Self::access_tool(t)) {
             let help = if tool["id"] == "remote_agent.inspect" {
-                "Use resource=capability, view=discover for selected external actions, view=access for builtin and admin permissions."
+                "Use resource=capability, view=discover for selected external actions or view=access for builtin, admin and behavior rules."
             } else {
-                "Call alone for builtin or admin tools only. Use inspect(resource=capability, view=access) for exact IDs. For ask use operation=acquire, ref, actions=[one tool], reason. Respect ban and do not repeat a declined request."
+                "Call alone. For a builtin or admin tool, inspect(resource=capability, view=access), then acquire with ref, actions=[one tool] and reason. For behavior rules use operation=ban|allow|ask with description (a positive action label), or acquire with description and reason. Respect bans and do not repeat a declined request."
             };
             tool["description"] = json!(format!("{help} {FIXED_SCOPE}"));
         }
@@ -349,6 +339,52 @@ impl Catalog {
         self.visible_members(run, session, true)
     }
 
+    pub(super) fn discoverable_member(
+        &self,
+        a: &Value,
+        t: &Value,
+        key: &Value,
+        cache: &mut Discovery,
+    ) -> R<bool> {
+        let b = &t["binding"];
+        if b["manager"] == true || b["host_manager"] == true || b["source"]["app"] == "code-mode" {
+            return Ok(false);
+        }
+        let owner = string(a, "owner")?;
+        let member = &b["member"];
+        let policy = self.first_use.get(owner);
+        if let Some(row) = policy.and_then(|p| p.discover.iter().find(|r| r["ref"] == *key)) {
+            // Explicit per-ref choices take precedence over broad discovery.
+            return Ok(row
+                .get("actions")
+                .is_none_or(|actions| array(actions).any(|v| v == member)));
+        }
+        // The catalog already checked the paired account subject.
+        if b["device_app"]["subject"].is_object()
+            || b["device_app"]["subject"].is_string()
+            || b["managed"].get("enrollment_subject").is_some()
+        {
+            return Ok(true);
+        }
+        if !ordinary_app(b) {
+            return Ok(false);
+        }
+        if cache.peers.is_none() {
+            cache.peers = Some(self.peer_selections(owner, string(a, "id")?)?);
+        }
+        if contains(cache.peers.as_ref().unwrap(), key, member) {
+            return Ok(true);
+        }
+        let conn = string(t, "instance")?;
+        Ok(
+            policy.is_some_and(|p| p.discover_connections.contains(conn))
+                && *cache
+                    .authenticated
+                    .entry(conn.to_owned())
+                    .or_insert_with(|| self.paired_discovery(t).unwrap_or(false)),
+        )
+    }
+
     fn visible_members(&self, run: &Value, session: &Value, for_docs: bool) -> R<Visibility> {
         let owner = string(run, "owner")?;
         let mut a = self.get_agent(owner, false, string(run, "agent_id")?)?;
@@ -358,11 +394,6 @@ impl Catalog {
         }
         self.apply_run_access(&mut a, run)?;
         let available = self.allowed_before_install(&a)?;
-        let policy = self
-            .first_use
-            .get(owner)
-            .map(|p| json!(p.discover))
-            .unwrap_or_else(|| json!([]));
         // Fixed Sessions can inspect only current, selected Run pins. Apply
         // the intersection before building host hints or miss summaries.
         // Without discovery the only instance documentation in scope is the
@@ -398,8 +429,7 @@ impl Catalog {
             self.capability_members(&a, OiScope::AllInstances)?
         };
         let mut visible = Vec::new();
-        let mut authenticated = BTreeMap::new();
-        let mut peer_selections = None;
+        let mut cache = Discovery::default();
         for t in members.iter().filter(|t| t["source"] == "oi") {
             let b = &t["binding"];
             let key = &t["capability_ref"];
@@ -407,55 +437,22 @@ impl Catalog {
             if b["manager"] == true
                 || b["host_manager"] == true
                 || b["source"]["app"] == "code-mode"
-                || (fixed && !contains(&available, key, member))
             {
                 continue;
             }
-            // The catalog has already checked the paired account subject. Arbitrary shared
-            // projects on the same OIS are never discoverable on that basis alone.
-            let enrolled = b["device_app"]["subject"].is_object()
-                || b["managed"].get("enrollment_subject").is_some()
-                || b["device_app"]["subject"].is_string();
-            let listed = array(&policy).any(|p| p["ref"] == *key);
-            if !contains(&available, key, member) && !contains(&policy, key, member) {
-                // An explicit per-ref rule always wins over broad discovery.
-                // Never inherit another connection or another delivery scope.
-                if listed {
-                    continue;
+            if !contains(&available, key, member)
+                && !self.discoverable_member(&a, t, key, &mut cache)?
+            {
+                if allow_public_guides && ordinary_app(b) {
+                    public_guides.insert(
+                        (
+                            string(t, "instance")?.to_owned(),
+                            string(b, "instance_ref")?.to_owned(),
+                        ),
+                        b["host"].clone(),
+                    );
                 }
-                if !enrolled {
-                    let conn = string(t, "instance")?;
-                    if allow_public_guides && ordinary_app(b) {
-                        public_guides.insert(
-                            (conn.to_owned(), string(b, "instance_ref")?.to_owned()),
-                            b["host"].clone(),
-                        );
-                    }
-                    // An ordinary tool explicitly connected by a sibling is
-                    // discoverable for this owner. Neither the sibling's
-                    // permission nor any workspace or manager is copied.
-                    if ordinary_app(b) {
-                        if peer_selections.is_none() {
-                            peer_selections = Some(self.peer_selections(owner, string(&a, "id")?)?);
-                        }
-                        if contains(peer_selections.as_ref().unwrap(), key, member) {
-                            visible.push(t.clone());
-                            continue;
-                        }
-                    }
-                    if !self.first_use.get(owner).is_some_and(|p| {
-                        p.require_approval && p.discover_connections.contains(conn)
-                    }) || !ordinary_app(b)
-                    {
-                        continue;
-                    }
-                    let paired = authenticated
-                        .entry(conn)
-                        .or_insert_with(|| self.paired_discovery(t).unwrap_or(false));
-                    if !*paired {
-                        continue;
-                    }
-                }
+                continue;
             }
             visible.push(t.clone());
         }
@@ -708,7 +705,7 @@ impl Catalog {
                 if p.discover_connections.is_empty() {
                     json!(p.discover)
                 } else {
-                    json!([p.discover, p.discover_connections, p.require_approval])
+                    json!([p.discover, p.discover_connections])
                 }
             })
             .unwrap_or(Value::Null))
@@ -906,22 +903,18 @@ mod tests {
     }
 
     #[test]
-    fn discovery_is_opt_in_per_connection_and_requires_review() {
+    fn discovery_is_opt_in_per_connection_without_per_call_approval() {
         let plain = parse_policies(r#"{"qa":{}}"#).unwrap();
         assert!(plain["qa"].discover_connections.is_empty());
-        assert!(!plain["qa"].require_approval);
         for bad in [
-            json!({"discover_connections":["office"]}),
-            json!({"discover_connections":["office"],"require_approval":false}),
-            json!({"discover_connections":["*"],"require_approval":true}),
-            json!({"discover_connections":[""],"require_approval":true}),
-            json!({"discover_connections":["a","b/c"],"require_approval":true}),
+            json!({"require_approval":true}),
+            json!({"discover_connections":["*"]}),
+            json!({"discover_connections":[""]}),
+            json!({"discover_connections":["a","b/c"]}),
         ] {
             assert!(parse_policies(&json!({"qa":bad}).to_string()).is_err());
         }
-        let valid =
-            parse_policies(r#"{"qa":{"discover_connections":["office"],"require_approval":true}}"#)
-                .unwrap();
+        let valid = parse_policies(r#"{"qa":{"discover_connections":["office"]}}"#).unwrap();
         assert!(valid["qa"].discover_connections.contains("office"));
     }
 

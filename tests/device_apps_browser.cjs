@@ -33,12 +33,8 @@ const catalog = [
 const bundles = [], apps = [{name:'registry',version:'2026.1215.1',manageable:false}];
 let instances = [], listed = devices, corruptPreview = false, admin = true, onRead;
 const requests = [], errors = [];
-let plan, busy = false, approval;
+let plan, busy = false;
 const nextRelease = {version:'2026.1223.1002',sha256:'c'.repeat(64)};
-const updateCall = {id:'device-approval',agent_id:'desk',status:'awaiting_approval',tool_id:'device_apps',
-  arguments:{operation:'rollback',plan_id:'p-123',restart:true},
-  update_review:{operation:'rollback',host:'windows',app:'bundle:workspace',publisher:'polaris-b',needs_admin:true,
-    requires_stop:['workspace-manager'],from:nextRelease,to:{version:'2026.1223.1001',sha256:'b'.repeat(64)}}};
 async function serve(route) {
   const request = route.request(), url = new URL(request.url());
   if (url.origin !== 'http://127.0.0.1:7360') return route.abort();
@@ -54,8 +50,6 @@ async function serve(route) {
   if (dest === 'identity') return send({owner:'qa',admin});
   if (dest === 'openapi.json') return send({paths:{}});
   if (dest === 'agents') return send([agent,agents[1]]);
-  if (dest === 'tool-calls/device-approval') return send({...updateCall,status:approval ? 'accepted' : 'awaiting_approval'});
-  if (dest === 'tool-calls/device-approval/approval') {approval = body; return send({});}
   if (dest === 'agents/desk') {
     if (request.method() === 'PATCH') {
       if (body.expected_revision !== agent.revision)
@@ -229,7 +223,7 @@ async function test(page) {
   await card('code-mode').locator('summary').click();
   await click(card('code-mode'),'启动');
   await submit('确认启动实例');
-  await page.getByText(/已发布到当前账号.*开发助手.*工具权限/).waitFor();
+  await page.getByText(/已发布到当前账号.*开发助手.*行为规则/).waitFor();
   await scope.selectOption('desk');
   assert.equal(await card('registry').locator('button').count(),0);
   await target.selectOption('desktop');
@@ -427,13 +421,6 @@ async function test(page) {
     r.dest === 'agents/other/device-apps/windows/' + r.action)));
   assert.deepEqual(requests.filter(r=>r.dest.startsWith('agents/other/') && !['get_host','list_apps','list_instances','search_packages'].includes(r.action))
     .map(r=>r.action),['stop_instance','start_instance']);
-  await page.goto(base + '#view=toolcall&id=device-approval');
-  await click(page,'批准回滚');
-  await dialog.getByText('workspace-manager',{exact:true}).waitFor();
-  await dialog.getByText(nextRelease.sha256,{exact:true}).waitFor();
-  await dialog.getByText(wsRelease.sha256,{exact:true}).waitFor();
-  await submit('确认批准');
-  assert.deepEqual(approval,{allow:true,arguments:updateCall.arguments});
   const before = requests.length;
   admin = false;
   await page.reload();
@@ -450,6 +437,6 @@ async function test(page) {
     page.on('pageerror',e=>errors.push(e.message));
     page.setDefaultTimeout(5000);
     await test(page);
-    console.log('PASS device switch, scoped install/update grants and revocation, Registry filtering, policy, busy preview, upgrade, rollback, approvals, instances and uninstall');
+    console.log('PASS device switch, scoped install/update grants and revocation, Registry filtering, policy, busy preview, upgrade, rollback, instances and uninstall');
   } finally { await browser.close(); }
 })().catch(e=>{console.error(e,errors);process.exitCode=1;});

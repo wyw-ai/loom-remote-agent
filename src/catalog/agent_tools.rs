@@ -27,7 +27,7 @@ pub(super) fn descriptor(name: &str) -> Value {
         .to_string();
     desc.push_str(match action {
  "inspect"=>" For yourself use target=self. For creating an Agent, go straight to preview; matching, permission and model checks are automatic. To find actions, access status, device IDs or hosts use resource=capability, view=discover and optional query. Use view=access for permissions, pending requests, built-ins and administrator tools. Request the corresponding admin action via remote_agent_access before managing another agent if needed. Use view=apps to browse configurations. Here target is an Agent, never an app. For session history use track with view=events and session_id. view=docs searches the management guide.",
- "preview"=>" Create in one preview: {resource:'agent',operation:'create',desired:{name:'Helper',instructions:{owner:'...'},capabilities:['example-app']}}. Both resource and operation are required. Omit target on create. To change yourself use operation=update, target=self and desired.instructions.self. Never invent refs. Choose only what the new agent needs.",
+ "preview"=>" Create in one preview: {resource:'agent',operation:'create',desired:{name:'Helper',instructions:{owner:'...'},capabilities:['example-app']}}. For an explicitly requested full Agent set desired.capability_mode='full' and omit capabilities. Apply returns the Agent ID and mode. Omit target on create. For self updates use target=self and inspect your writable_fields. Tool permissions go through remote_agent_access. For runtime install_plugin use desired={package,version} from the catalog. For update_plugin set target to the instance and supply only changed enabled, version or settings.",
  "dispatch"=>" Use the id returned by apply. Ask the recipient to verify requested outputs and return short receipts (exact paths, sizes, hashes or record references) in the reply. Respect the producing app's storage scope. Track the operation before reporting completion.",
  "track"=>" Set wait=true and keep tracking the same operation until terminal. For your completed handoffs, check delivery_evidence before making more calls. Use verified file receipts and exact record references. An app exchange path is relative to its producer, not a workspace or shell path.",
  _=>""
@@ -303,9 +303,12 @@ impl Catalog {
     // Return a candidate to be fingerprinted and revalidated at commit. No grants
     // or trusted metadata can come from the model's desired object.
     pub(crate) fn plan_managed_agent(&self, actor: &Value, request: &Value) -> R<Value> {
-        if !modes::full(actor) {
-            return Err("forbidden: Agent management requires full mode".into());
+        if !self.elevated(actor, "remote_agent.preview")? {
+            return Err("forbidden: Agent management preview is not allowed".into());
         }
+        self.managed_agent_candidate(actor, request)
+    }
+    fn managed_agent_candidate(&self, actor: &Value, request: &Value) -> R<Value> {
         let owner = string(actor, "owner")?;
         let op = string(request, "operation")?;
         let key = string(request, "target")?;
@@ -325,7 +328,10 @@ impl Catalog {
                 json!({"revision":old["revision"],"id":key,"name":old["name"],"remove":true}),
             );
         }
-        let allowed = self.management_choices(actor)?;
+        // Only the catalog lookup needs the owner's delegable choices.
+        let mut catalog_scope = actor.clone();
+        catalog_scope["capability_mode"] = "full".into();
+        let allowed = self.management_choices(&catalog_scope)?;
         let mut desired = request.get("desired").cloned().unwrap_or(json!({}));
         if op == "restore" {
             if request.get("desired").is_some() {
@@ -425,10 +431,9 @@ impl Catalog {
         merge(&mut next, &patch);
         let next = management::normalized(next)?;
         self.validate_agent(&next, old.is_object().then_some(&old))?;
-        let approval = next["capability_mode"] == "full" && old["capability_mode"] != "full";
         Ok(
             json!({"id":key,"name":next["name"],"revision":old["revision"],"resolved":resolved["resolved"],
-        "capability_mode":next["capability_mode"],"requires_approval":approval,
+        "capability_mode":next["capability_mode"],
         "changes":management::receipt(&next,&patch),"candidate":next}),
         )
     }
@@ -445,10 +450,11 @@ impl Catalog {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(err)?;
-        let mut current = self.get_agent(owner, false, string(actor, "id")?)?;
-        if !self.elevated(&current,"remote_agent.apply")? {return Err("forbidden: management permission changed".into())}
-        current["capability_mode"]="full".into();
-        let mut checked = self.plan_managed_agent(&current, request)?;
+        let current = self.get_agent(owner, false, string(actor, "id")?)?;
+        if !self.elevated(&current, "remote_agent.apply")? {
+            return Err("forbidden: management permission changed".into());
+        }
+        let mut checked = self.managed_agent_candidate(&current, request)?;
         if sha(&checked) != *expected {
             return Err("conflict: Agent or available capabilities changed, preview again".into());
         }
@@ -487,40 +493,60 @@ impl Catalog {
         key: &str,
         preview: bool,
     ) -> R<Value> {
-        if !modes::full(actor) {
-            return Err("forbidden: plugin management requires full mode".into());
-        }
         let owner = string(actor, "owner")?;
-        let plugins = self
-            .all("plugin")?
-            .into_iter()
-            .filter(|v| !v["allowed_owners"].is_array() || includes(&v["allowed_owners"], owner))
-            .map(|v| v["id"].clone())
-            .collect::<Vec<_>>();
-        let mut entry = json!({"owner":owner,"principal":actor["id"],"plugins":plugins});
-        if op == "install_plugin" {
-            let d = &args["desired"];
-            let name = string(d, "package")?;
-            let ver = string(d, "version")?;
-            let p = self.get("package", &format!("{name}/{ver}"))?;
-            let source =
-                json!({"package":name,"version":ver,"manifest":p["manifest"],"code":p["code"]});
-            entry["packages"] = json!([name]);
-            entry["sources"] = json!({"catalog":source});
-        }
         let mut db = self.db()?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(err)?;
-        let result = self.remote_action(
-            &tx,
-            &entry,
-            &format!("runtime.{op}"),
-            args,
-            actor["id"].as_str(),
-            key,
-            preview,
-        )?;
+        let result = if op == "install_plugin" {
+            // Local installs only select immutable, already validated packages.
+            // Retain their original manifests, templates and revision.
+            let d = &args["desired"];
+            if d.get("source").is_some_and(|s| s != "catalog") {
+                return Err("invalid: use a registered catalog package".into());
+            }
+            let name = resources::editable_package(string(d, "package")?)?;
+            let ver = id(string(d, "version")?)?;
+            let current = self.check_plugin_owner(owner, name)?;
+            let package = self.get("package", &format!("{name}/{ver}"))?;
+            if preview {
+                json!({"package":name,"version":ver,"revision":package["revision"],
+                    "instance_revision":current.as_ref().map(|p| &p["revision"])})
+            } else {
+                self.plugin_install_receipt(&tx, owner, &package, true)?
+            }
+        } else {
+            // The local caller already passed the per-tool check. Restrict
+            // native resource handling to instances in this owner's catalog.
+            let mut entry = json!({"owner":owner,"principal":actor["id"]});
+            if op == "plugins" {
+                entry["plugins"] = self
+                    .all("plugin")?
+                    .into_iter()
+                    .filter(|v| resources::plugin_in_scope(v, owner))
+                    .map(|v| v["id"].clone())
+                    .collect::<Value>();
+            } else {
+                let target = string(args, "target")?;
+                let plugin = self
+                    .check_plugin_owner(owner, target)?
+                    .ok_or("not found: plugin")?;
+                entry["plugins"] = json!([target]);
+                if op == "update_plugin" {
+                    entry["packages"] = json!([plugin["package"]]);
+                    entry["fields"] = json!(["enabled", "version", "settings"]);
+                }
+            }
+            self.remote_action(
+                &tx,
+                &entry,
+                &format!("runtime.{op}"),
+                args,
+                actor["id"].as_str(),
+                key,
+                preview,
+            )?
+        };
         if !preview {
             if tx.execute("UPDATE requests SET resource=? WHERE owner=? AND op='ra.plan' AND key=? AND resource=''",params![result.to_string(),owner,key]).map_err(err)? != 1 {
                 return Err("conflict: plan already committed".into());

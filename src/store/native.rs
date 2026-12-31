@@ -72,6 +72,7 @@ fn workspace_invocation(deployment: String, run: &Value) -> Result<InvocationCon
 }
 
 #[derive(Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Endpoint {
     realm: String,
     endpoint: String,
@@ -96,8 +97,6 @@ pub(crate) struct Endpoint {
     executor: Value,
     #[serde(default)]
     share_with_executor: Vec<String>,
-    #[serde(default)]
-    approval_instances: Vec<String>,
 }
 fn secret(literal: &str, name: &str) -> anyhow::Result<String> {
     let value = if !name.is_empty() {

@@ -309,7 +309,7 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
     }};
   }
 
-  function toolPermissions() {
+  function behaviorRules() {
     const box = node('div', 'as-access');
     const list = node('div', 'as-grants');
     const bar = node('div', 'as-access-bar');
@@ -327,35 +327,110 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
       ['settings.get','查看设置'], ['settings.update','修改设置'],
     ]);
     const refresh = button('刷新', () => load(), 'desk-button');
-    const search = input('filter_tools');
+    const add = button('添加行为', () => toggleComposer(composer.hidden), 'desk-button primary');
+    add.setAttribute('aria-controls','as-add-behavior');
+    add.setAttribute('aria-expanded','false');
+    const composer = node('div','as-add-behavior');
+    composer.id = 'as-add-behavior';
+    composer.hidden = true;
+    const description = input('behavior_description');
+    description.placeholder = '例如吃苹果';
+    description.autocomplete = 'off';
+    description.addEventListener('keydown', e => {
+      if (e.key !== 'Enter' || e.isComposing) return;
+      e.preventDefault();
+      create();
+    });
+    const initialState = input('behavior_status', '', 'select');
+    for (const [state,label] of states) initialState.add(new Option(label, state));
+    initialState.value = 'ask';
+    const composeError = node('small','as-behavior-error');
+    composeError.setAttribute('role','alert');
+    description.addEventListener('input', () => { composeError.textContent = ''; });
+    const composeActions = node('div','as-add-actions');
+    composeActions.append(button('收起', () => toggleComposer(false)),
+      button('添加并生效', create, 'desk-button primary'));
+    composer.append(field('行为描述', description), field('初始状态', initialState),
+      node('small', '', '最多 200 字。行为由模型判断，不会改变工具的可用范围。'), composeError, composeActions);
+    function toggleComposer(open) {
+      composer.hidden = !open;
+      add.setAttribute('aria-expanded',String(open));
+      composeError.textContent = '';
+      if (open) composer.scrollIntoView({block:'nearest'});
+      (open ? description : add).focus();
+    }
+    const search = input('filter_rules');
     search.type = 'search';
-    search.placeholder = '搜索工具、应用或主机';
+    search.placeholder = '搜索行为、工具、应用或主机';
     search.setAttribute('aria-label', search.placeholder);
     search.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+    const kind = input('filter_kind', '', 'select');
+    kind.setAttribute('aria-label', '筛选规则类型');
+    kind.add(new Option('全部类型', ''));
+    kind.add(new Option('行为', 'behavior'));
+    kind.add(new Option('工具', 'tool'));
     const filter = input('filter_access', '', 'select');
-    filter.setAttribute('aria-label', '筛选工具权限');
-    filter.add(new Option('全部权限', ''));
+    filter.setAttribute('aria-label', '筛选规则状态');
+    filter.add(new Option('全部状态', ''));
     filter.add(new Option('待处理申请', 'pending'));
     for (const [state,label] of states) filter.add(new Option(label, state));
     const filters = node('div','as-access-filters');
-    filters.append(search,filter);
-    bar.append(summary, refresh);
-    box.append(bar, node('small', '', '更改立即生效，适用于此 Agent 的所有会话。待询问的工具可申请，禁止后不能再申请。'),
-      filters, notice, list);
+    filters.append(search,kind,filter,notice);
+    bar.append(summary, refresh, add);
+    box.append(bar, node('small', '', '行为由模型理解并遵循，工具由系统在调用时检查。更改立即生效，适用于此 Agent 的所有会话。'),
+      composer, filters, list);
     let busy = false, entries = [];
+    function setBusy(value) {
+      busy = add.disabled = refresh.disabled = composer.inert = list.inert = value;
+    }
+
+    async function create() {
+      if (busy || signal.aborted) return;
+      const text = description.value.trim();
+      if (!text || [...text].length > 200 || /[\p{Cc}\u2028\u2029]/u.test(text)) {
+        composeError.textContent = '请填写 1 至 200 字的单行行为描述。';
+        description.focus();
+        return;
+      }
+      setBusy(true);
+      let message;
+      try {
+        await request(path, {method:'POST', key:'behavior-' + client.uid(), body:{description:text,status:initialState.value}});
+        message = '已添加行为 · ' + text;
+        description.value = '';
+        initialState.value = 'ask';
+        composer.hidden = true;
+        add.setAttribute('aria-expanded','false');
+      } catch (e) {
+        if (e.status !== 409) {
+          composeError.textContent = '添加失败。' + e.message;
+          return;
+        }
+        message = '该行为已存在，请直接修改下方规则。';
+      } finally { setBusy(false); }
+      search.value = text;
+      kind.value = 'behavior';
+      filter.value = '';
+      await load(message);
+      if (box.isConnected && !box.closest('[hidden]')) (list.querySelector('article') || search).focus();
+    }
 
     const describe = (record,call) => {
       const info = accessSummary(record);
-      const local = ['admin','builtin'].includes(record.ref) && localNames.get(info.actions);
-      const query = [local,info.actions,info.resource,info.host,record.ref,record.reason].filter(Boolean).join(' ').toLowerCase();
-      return {record,call,info,local,query};
+      const behavior = record.kind === 'behavior';
+      const local = !behavior && ['admin','builtin'].includes(record.ref) && localNames.get(info.actions);
+      const query = [local,info.actions,info.resource,info.host,record.description,record.ref,record.reason,record.origin]
+        .filter(Boolean).join(' ').toLowerCase();
+      return {record,call,info,local,query,behavior};
     };
-    function item({record, call, info, local}) {
+    function item({record, call, info, local, behavior}) {
       const row = node('article', 'as-grant');
+      row.dataset.kind = record.kind;
       row.tabIndex = -1;
       const heading = node('div', 'as-grant-copy');
-      const title = node('strong', '', local || info.actions);
-      const target = [info.resource,info.host].filter(Boolean).join(' · ');
+      const title = node('strong', '', behavior ? record.description : local || info.actions);
+      const target = behavior ? '' : [info.resource,info.host].filter(Boolean).join(' · ');
+      title.prepend(node('span', 'as-kind', behavior ? '行为' : '工具'));
       if (record.pending) title.prepend(node('span', 'as-pending', call ? '运行待批' : '待处理'));
       heading.append(title, node('small', '', local ? [target,info.actions].join(' · ') : target));
       if (record.ref === 'admin')
@@ -364,10 +439,10 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
         heading.append(node('span','as-grant-reason',record.reason));
       const details = node('details');
       details.append(node('summary', '', '查看详情'));
-      for (const [key,value] of [['实例',record.ref], ['来源',record.origin], ['会话',record.session_id],
+      for (const [key,value] of [['实例',!behavior && record.ref], ['来源',record.origin], ['会话',record.session_id],
         ['更新时间',record.updated_at && time(record.updated_at)]])
         if (value) details.append(node('small', '', key + ' · ' + value));
-      if (!local || record.origin || record.session_id || record.updated_at) heading.append(details);
+      if (details.childElementCount > 1) heading.append(details);
       const controls = node('div','as-grant-controls');
       controls.setAttribute('role','group');
       controls.setAttribute('aria-label', [target,info.actions].filter(Boolean).join(' · '));
@@ -375,19 +450,22 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
 
       async function submit(operation) {
         if (busy || !row.isConnected || signal.aborted) return;
-        busy = refresh.disabled = list.inert = true;
+        setBusy(true);
         notice.textContent = '正在更新…';
         const url = call ? 'tool-calls/' + encodeURIComponent(call.id) + '/approval' :
           path + '/' + encodeURIComponent(record.id) + '/' + operation;
-        const body = call ? {allow:operation === 'allow', arguments:call.arguments} :
-          record.pending && record.request_id ? {request_id:record.request_id} : {};
+        const body = call ? {allow:operation === 'allow', arguments:call.arguments} : {
+          ...(record.pending && record.request_id ? {request_id:record.request_id} : {}),
+          ...(record.revision != null ? {revision:record.revision} : {}),
+        };
         let message;
         try {
           await request(url, {method:'POST', body, key:'approval-' + client.uid()});
-          message = info.actions + (operation === 'deny' ? ' 已拒绝本次申请，仍可再次申请。' :
+          message = info.actions + (operation === 'remove' ? ' 已删除。' :
+            operation === 'deny' ? ' 已拒绝本次申请，仍可再次申请。' :
             ' 已设为' + states.get(operation) + '。');
         } catch (e) {
-          message = '未确认操作结果。' + e.message;
+          message = e.status === 409 ? '规则已变更，请核对后重新操作。' : '未确认操作结果。' + e.message;
         }
         busy = false;
         await load(message);
@@ -413,6 +491,19 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
         }
         controls.append(options);
         if (record.pending) controls.append(button('拒绝本次', () => submit('deny')));
+        if (behavior && !record.pending) {
+          const remove = button('删除', () => {
+            const cancel = button('取消删除', () => {
+              confirm.replaceWith(remove);
+              remove.focus();
+            });
+            const confirm = node('div', 'as-add-actions');
+            confirm.append(cancel, button('确认删除', () => submit('remove')));
+            remove.replaceWith(confirm);
+            cancel.focus();
+          });
+          controls.append(remove);
+        }
       }
       return row;
     }
@@ -420,6 +511,7 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
     function visible() {
       const query = search.value.trim().toLowerCase();
       return entries.filter(({record,query:terms}) => {
+        if (kind.value && kind.value !== record.kind) return false;
         if (filter.value === 'pending' ? !record.pending : filter.value && filter.value !== record.status)
           return false;
         return terms.includes(query);
@@ -429,16 +521,17 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
       const results = visible();
       list.replaceChildren(...results.map(item));
       if (!results.length) list.append(node('p', 'agent-tools-empty',
-        entries.length ? '没有符合条件的工具。' : '还没有可管理的工具。'));
+        entries.length ? '没有符合条件的规则。' : '还没有规则。可以先添加一条行为。'));
     }
     search.addEventListener('input', render);
+    kind.addEventListener('change', render);
     filter.addEventListener('change', render);
 
     async function load(message = '') {
       if (busy || signal.aborted) return;
-      busy = refresh.disabled = list.inert = true;
+      setBusy(true);
       notice.textContent = message;
-      summary.textContent = '正在读取工具权限…';
+      summary.textContent = '正在读取行为规则…';
       try {
         const [records,calls] = await Promise.all([
           request(path), request('access-requests?agent_id=' + encodeURIComponent(agent.id)),
@@ -447,28 +540,30 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
         entries = [];
         for (const call of calls) {
           if (call.agent_id !== agent.id || !call.id || call.access_review?.actions?.length !== 1 || !call.arguments) continue;
-          const record = {...call.access_review,status:'ask',pending:true,id:call.id,session_id:call.session_id};
+          const record = {...call.access_review,kind:'tool',status:'ask',pending:true,id:call.id,session_id:call.session_id};
           entries.push(describe(record,call));
         }
         for (const record of records.items) {
           if (!record.id || (record.agent_id && record.agent_id !== agent.id) ||
-              !states.has(record.status) || record.actions?.length !== 1) continue;
+              !['tool','behavior'].includes(record.kind) || !states.has(record.status) || record.actions?.length !== 1) continue;
           entries.push(describe(record));
         }
         entries.sort((a,b) => Number(!!b.call) - Number(!!a.call) ||
           Number(!!b.record.pending) - Number(!!a.record.pending) ||
+          Number(b.behavior) - Number(a.behavior) ||
           a.info.resource.localeCompare(b.info.resource,'zh') || a.info.actions.localeCompare(b.info.actions,'zh'));
         summary.textContent = entries.filter(e => e.record.pending).length + ' 项待处理 · ' +
-          entries.filter(e => !e.call).length + ' 个工具';
+          entries.filter(e => e.behavior).length + ' 条行为 · ' +
+          entries.filter(e => !e.call && !e.behavior).length + ' 个工具';
         render();
       } catch (e) {
         if (!signal.aborted) {
           entries = [];
           summary.textContent = '读取失败';
           list.replaceChildren();
-          notice.textContent = message + '无法核对工具权限，请刷新。' + e.message;
+          notice.textContent = message + '无法核对行为规则，请刷新。' + e.message;
         }
-      } finally { busy = refresh.disabled = list.inert = false; }
+      } finally { setBusy(false); }
     }
     load();
     return {element:box, reopen:load};
@@ -662,7 +757,7 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
   tab('workspaces', '外部能力', '应用', 'M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7zM3 10h18',
     async () => scopedEditor(await access(agent, read), '允许或默认范围'));
   if (actor.admin && actor.owner === agent.owner)
-    tab('access', '工具权限', '权限', 'M5 4h14v16H5zM8 8h8M8 12h8M8 16h4', toolPermissions);
+    tab('access', '行为规则', '规则', 'M5 4h14v16H5zM8 8h8M8 12h8M8 16h4', behaviorRules);
   navigation.addEventListener('keydown', e => {
     const keys = [...tabs.keys()];
     const i = keys.findIndex(key => tabs.get(key).link === e.target);

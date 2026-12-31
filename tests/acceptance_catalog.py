@@ -883,73 +883,72 @@ class CatalogAcceptance(unittest.TestCase):
         self.admin(
             "POST",
             "plugins/cilog/versions",
-            {"version": "1", "code": "return function(loom) end"},
+            {"version": "1", "code": """return function(loom)
+            loom.register_tool({id='build_report',exposure='direct',handler=function()
+              return string.rep('ordinary build log\\n', 250) .. 'E421 missing dependency'
+            end})
+            end"""},
         )
         self.admin(
             "POST",
             "plugins",
-            {"id": "cilog", "package": "cilog", "version": "1", "enabled": True},
+            {"id": "cilog", "package": "cilog", "version": "1", "enabled": True, "owner": "other"},
         )
-        self.admin(
-            "POST",
-            "mcp/connections",
-            {"id": "build", "instance": "cilog", "url": self.peer_url + "/log"},
-        )
-        self.peer.tools["/log"] = ["build_report"]
-        self.peer.results["build_report"] = "\n".join(
-            "E421 missing dependency" if i == 280 else "ordinary line %d" % i
-            for i in range(1, 301)
-        )
-        self.admin("POST", "mcp/connections/cilog/build/refresh", {})
         base = [
             {"toolset": x}
             for x in ["loom.daily", "plugins.authoring"]
         ]
         self.agent(
             "author",
-            base + [{"tool": "cilog.build.build_report"}],
+            base + [{"tool": "cilog.build_report"}],
             {
-                "plugins": ["extract"],
                 "operations": [
+                    "plugins.get",
                     "plugins.install",
                     "plugins.set_enabled",
+                    "settings.get",
+                    "settings.update",
                 ],
-                "tools": ["cilog.build.build_report"],
+                "tools": ["cilog.build_report", "extract.code"],
             },
             template="standard",
             self_management={"enabled": True, "fields": ["tools"]},
         )
         sid = self.session("author")
-        _, original = self.run_tools(
-            sid, ["return tools.call('cilog_build_build_report',{})"]
-        )
+        _, original = self.run_tools(sid, [("cilog_build_report", {})])
         ref = next(
             c["result"]["note_ref"]
             for c in original
-            if c["tool_id"] == "cilog.build.build_report"
+            if c["tool_id"] == "cilog.build_report"
         )
-        package = """return function(loom) loom.register_tool({id='code',input_schema={type='object',properties={note_ref={type='string'}}},handler=function(ctx,args) return ctx.read_note(args.note_ref):match('E%d+') end}) end"""
-        bind = """local plan = tools.call('remote_agent_preview', {
-          resource='agent', operation='update', target='self',
-          desired={tools={{toolset='loom.daily'},{toolset='plugins.authoring'},{tool='extract.code'}}}
-        })
-        return tools.call('remote_agent_apply', {plan_ref=plan.plan_ref})"""
+        package = """return function(loom) loom.register_tool({id='code',exposure='direct',input_schema={type='object',properties={note_ref={type='string'}}},handler=function(ctx,args) return ctx.read_note(args.note_ref):match('E%d+') end}) end"""
+
+        def bind(request):
+            message = next(m for m in reversed(request["messages"]) if m["role"] == "tool")
+            return "remote_agent_apply", {"plan_ref": json.loads(message["content"])["plan_ref"]}
+
         _, calls = self.run_tools(
             sid,
             [
-                "return tools.call('harness_docs',{id='agent-authoring'})",
-                "return tools.call('search_notes',{keyword='build_report'})",
-                "return tools.call('plugins_install',{id='extract',version='1',manifest={},code=[[%s]]})"
-                % package,
-                "return tools.call('plugins_set_enabled',{id='extract',version='1',enabled=true})",
+                ("harness_docs", {"id": "agent-authoring"}),
+                ("search_notes", {"keyword": "build_report"}),
+                ("plugins_install", {"id": "extract", "version": "1", "manifest": {}, "code": package}),
+                ("plugins_set_enabled", {"id": "extract", "version": "1", "enabled": True}),
+                ("plugins_get", {"id": "extract"}),
+                ("settings_update", {"id": "extract", "settings": {"label": "enabled"}}),
+                ("settings_get", {"id": "extract"}),
+                ("remote_agent_preview", {"resource": "agent", "operation": "update", "target": "self",
+                                          "desired": {"tools": base + [{"tool": "extract.code"}]}}),
                 bind,
             ],
         )
         self.assertEqual(next(c for c in calls if c["tool_id"] == "remote_agent.apply")["result"]["effective"]["tools"], "next_run_or_refresh")
+        self.assertTrue(next(c for c in calls if c["tool_id"] == "plugins.get")["result"]["enabled"])
+        self.assertEqual(next(c for c in calls if c["tool_id"] == "settings.get")["result"]["label"], "enabled")
         _, calls = self.run_tools(
             sid,
             [
-                "return tools.call('extract_code',{note_ref='%s'})" % ref,
+                ("extract_code", {"note_ref": ref}),
             ],
         )
         executed = next(c for c in calls if c["tool_id"] == "extract.code")
@@ -965,24 +964,26 @@ class CatalogAcceptance(unittest.TestCase):
                 flush=True,
             )
         self.assertEqual(executed["result"], "E421")
-        self.assertEqual(self.peer.counts["/log", "build_report"], 1)
+        self.assertEqual(sum(c["tool_id"] == "cilog.build_report" for c in original), 1)
         snapshots = [
             m
             for m in self.peer.inputs
-            if "extract.code" in json.dumps(m.get("tools", []))
+            if "extract_code" in json.dumps(m.get("tools", []))
         ]
         self.assertTrue(snapshots)
         _, denied = self.run_tools(
             sid,
             [
-                "return tools.call('remote_agent_preview',{resource='agent',operation='update',target='stranger',desired={description='bad'}})",
-                "return tools.call('plugins_set_enabled',{id='cilog',enabled=false})",
-                "return tools.call('plugins_set_enabled',{id='extract',enabled=false})",
+                ("remote_agent_preview", {"resource": "agent", "operation": "update",
+                                          "target": "stranger", "desired": {"description": "bad"}}),
+                ("plugins_set_enabled", {"id": "cilog", "enabled": False}),
+                ("plugins_set_enabled", {"id": "alias", "package": "webui", "version": "1", "enabled": True}),
+                ("plugins_set_enabled", {"id": "extract", "enabled": False}),
             ],
         )
         self.assertEqual(
             sum(c["status"] == "failed" for c in denied if c["tool_id"] != "code_exec"),
-            2,
+            3,
         )
         self.assertTrue(self.admin("GET", "plugins/cilog")["enabled"])
         self.assertNotIn(
@@ -995,7 +996,7 @@ class CatalogAcceptance(unittest.TestCase):
 
         def disable_after_model_input(_):
             self.admin("PATCH", "plugins/extract", {"enabled": False})
-            return "return tools.call('extract_code',{note_ref='%s'})" % ref
+            return "extract_code", {"note_ref": ref}
 
         _, late = self.run_tools(sid, [disable_after_model_input])
         self.assertTrue(
