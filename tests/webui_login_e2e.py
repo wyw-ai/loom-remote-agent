@@ -14,7 +14,7 @@ from harness import Instance
 
 def run():
     with Instance({"LOOM_ROLE": "api", "LOOM_EVENT_BUS": "local"}) as app:
-        app.api("POST", "agents", {"id": "first-agent"})
+        app.api("POST", "agents", {"id": "first-agent", "work_mode": "session"})
         target = app.api("POST", "sessions", {"agent_id": "first-agent", "title": "Pinned session"})
         app.api("POST", "sessions", {"agent_id": "first-agent", "title": "Other session"})
         app.api("POST", "agents", {"id": "second-agent"}, token="other-token")

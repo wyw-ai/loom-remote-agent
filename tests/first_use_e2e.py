@@ -229,7 +229,7 @@ class Model(BaseHTTPRequestHandler):
             return self.send_error(404)
         s = self.server
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        msg = {"role": "assistant", "content": "Done"}
+        msg = {"role": "assistant", "content": getattr(s, "final", "Done")}
         try:
             tools = {r["function"]["name"]: r["function"] for r in req["tools"]}
             last = req["messages"][-1]
@@ -307,10 +307,51 @@ def exercise(ra, workspace, model, desktop, agent, allow, *, extra_files=False):
     ra.api("POST", "agents", {"id": agent})
     sid = ra.api("POST", "sessions", {"agent_id": agent})["id"]
     model.error = None
+    model.final = "可以使用 Windows 桌面的文件写入工具来交付简历吗？同意后其他会话也可以使用，直到你撤销。"
     model.steps = [
         ("write_file", begin),
         ("remote_agent_inspect", {"resource":"capability", "view":"discover", "query": "Windows"}),
         ("remote_agent_access", request_write),
+    ]
+    asked = ra.send(sid, "制作一份虚构的 Word 简历，先保存个人草稿，征得同意后放到 Windows 桌面。")["run_id"]
+    outcome = ra.wait(asked, timeout=60)
+    if model.error:
+        raise model.error
+    assert outcome["status"] == "completed" and not model.steps, (outcome.get("error"), len(model.steps))
+    before = ra.api("GET", f"runs/{asked}/tool-calls")
+    assert len(before) == 3 and all(c["status"] == "completed" for c in before)
+    assert before[0]["binding"]["source"]["channel"] == "server"
+    assert before[0]["result"]["structuredContent"]["created"]
+    call = before[-1]
+    assert call["tool_id"] == "remote_agent.access"
+    assert set(call["arguments"]) == {"ref", "actions", "reason"}
+    request = call["result"]
+    assert request["status"] == "ask" and request["pending"] and request["request_id"]
+    assert request["ref"] == windows["ref"] and request["actions"] == call["arguments"]["actions"]
+    assert not (desktop / filename).exists()
+    assert not ra.api("GET", "access-requests?agent_id=" + agent, token="admin-token")
+    entries = ra.api("GET", f"agents/{agent}/access", token="admin-token")["items"]
+    pending, = [row for row in entries if row.get("pending")]
+    assert pending["request_id"] == request["request_id"] and pending["ref"] == windows["ref"]
+    operation = "allow" if allow else "deny"
+    path = f'agents/{agent}/access/{pending["id"]}/{operation}'
+    try:
+        ra.api("POST", path, {"request_id": request["request_id"]}, token="approve-token", key="unauthorized-" + agent)
+    except HTTPError as exc:
+        assert exc.code == 403
+        exc.close()
+    else:
+        raise AssertionError("ordinary approver could modify device access")
+    reply = "同意使用 Windows 桌面写入工具。" if allow else "这次拒绝写入，读一下自己的草稿就好。"
+
+    def decide(tools, last):
+        check_personal_tools(tools, workspace)
+        assert last["role"] == "user" and last["content"] == reply
+        return {"operation": operation, "request_id": request["request_id"]}
+
+    model.final = "Done"
+    model.steps = [
+        ("remote_agent_access", decide),
         ("write_file", publish) if allow else ("read_file", read_draft),
     ]
     if extra_files:
@@ -324,58 +365,29 @@ def exercise(ra, workspace, model, desktop, agent, allow, *, extra_files=False):
                                    + json.dumps(windows["target"])
                                    + ",path='third.txt',mode='create',content='via Code Mode'})"}),
         ])
-    rid = ra.send(sid, "制作一份虚构的 Word 简历，先保存个人草稿，征得同意后放到 Windows 桌面。")["run_id"]
-
-    def review():
-        if model.error:
-            raise model.error
-        pending = ra.api("GET", "access-requests?agent_id=" + agent, token="admin-token")
-        run = ra.api("GET", "runs/" + rid)
-        if run["status"] in ("completed", "failed", "cancelled"):
-            calls = ra.api("GET", f"runs/{rid}/tool-calls")
-            raise AssertionError((run["status"], run.get("error"),
-                                  [(c["tool_id"], c["status"], str(c.get("result"))[:300]) for c in calls]))
-        return pending
-
-    call, = eventually(review, timeout=60)
-    summary = call["access_review"]
-    assert call["run_id"] == rid and call["agent_id"] == agent
-    assert set(call["arguments"]) == {"ref", "actions", "reason"}
-    assert summary["needs_admin"] and summary["ref"] == windows["ref"]
-    assert summary["actions"] == ["write_file"] and summary["target"] == windows["target"]
-    before = ra.api("GET", f"runs/{rid}/tool-calls")
-    assert len(before) == 3 and before[-1]["status"] == "awaiting_approval"
-    assert before[0]["binding"]["source"]["channel"] == "server"
-    assert before[0]["result"]["structuredContent"]["created"]
-    path = f'tool-calls/{call["id"]}/approval'
-    decision = {"allow": allow, "arguments": call["arguments"]}
-    try:
-        ra.api("POST", path, decision, token="approve-token", key="unauthorized-" + agent)
-    except HTTPError as exc:
-        assert exc.code == 403
-        exc.close()
-    else:
-        raise AssertionError("ordinary approver could modify device access")
-    ra.api("POST", path, decision, token="admin-token", key="decision-" + agent)
+    rid = ra.send(sid, reply)["run_id"]
+    assert rid != asked
     outcome = ra.wait(rid, timeout=60)
     if model.error:
         raise model.error
     assert outcome["status"] == "completed" and not model.steps, (outcome.get("error"), len(model.steps))
-    calls = ra.api("GET", f"runs/{rid}/tool-calls")
+    decision, last, *extra = ra.api("GET", f"runs/{rid}/tool-calls")
+    assert decision["tool_id"] == "remote_agent.access" and decision["status"] == "completed"
+    assert decision["arguments"] == {"operation": operation, "request_id": request["request_id"]}
+    assert "approval_decision" not in decision
+    assert decision["result"]["status"] == ("allow" if allow else "ask")
+    assert last["status"] == "completed", last.get("error")
     if extra_files:
-        assert len(calls) == 8, [(c["tool_id"], c["status"], str(c.get("result"))[:160]) for c in calls]
-        assert calls[4]["status"] == "completed"
-        assert calls[5]["status"] == "completed", calls[5].get("error")
+        refresh, direct, code, child = extra
+        assert refresh["status"] == "completed"
+        assert direct["status"] == "completed", direct.get("error")
         assert (desktop / "second.txt").read_text(encoding="utf-8") == "another file"
-        assert calls[6]["tool_id"] == "code_exec"
-        assert calls[7]["parent_id"] == calls[6]["id"] and calls[7]["status"] == "completed"
+        assert code["tool_id"] == "code_exec"
+        assert child["parent_id"] == code["id"] and child["status"] == "completed"
         assert (desktop / "third.txt").read_text(encoding="utf-8") == "via Code Mode"
         print("PASS one tool grant survives refresh and accepts distinct direct and Code Mode inputs", flush=True)
-        calls = calls[:4]
-    assert len(calls) == 4 and calls[-1]["status"] == "completed", [
-        (c["tool_id"], c["status"], str(c.get("result"))[:180]) for c in calls
-    ]
-    last = calls[-1]
+    else:
+        assert not extra
     result = last["result"]["structuredContent"]
     if allow:
         assert last["binding"]["source"]["channel"] == "windows"
@@ -383,6 +395,7 @@ def exercise(ra, workspace, model, desktop, agent, allow, *, extra_files=False):
     else:
         assert last["binding"]["source"]["channel"] == "server"
         assert result["text"] == draft
+        assert not (desktop / filename).exists()
     print("PASS", agent, "approval" if allow else "denial", "and continuation in Run", rid, flush=True)
 
     # A different session reuses the private workspace and the tool decision.

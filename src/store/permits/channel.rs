@@ -1,4 +1,4 @@
-//! An external conversation uses the adapter's existing authenticated event.
+//! Conversations use the stored user event or authenticated adapter event.
 //! The model interprets the user's words. Only the original conversation can
 //! supply the next decision, and an event can settle at most one request.
 use super::*;
@@ -6,13 +6,6 @@ use super::*;
 // Always load the persisted event. Current input can only point to a message,
 // never supply its source stamp, conversation or original words.
 pub(super) fn origin(c: &Connection, run: &Value) -> Result<Option<Value>> {
-    conversation(c, run, false)
-}
-pub(super) fn conversation(
-    c: &Connection,
-    run: &Value,
-    include_native: bool,
-) -> Result<Option<Value>> {
     let Some(eid) = run["inputs"]
         .as_array()
         .and_then(|a| a.last())
@@ -26,8 +19,7 @@ pub(super) fn conversation(
         Err(StoreError::NotFound) => return Ok(None),
         Err(e) => return Err(e),
     };
-    if include_native
-        && event["_behavior_input"] == true
+    if event["_behavior_input"] == true
         && event["content"]
             .as_str()
             .is_some_and(|v| !v.trim().is_empty())
@@ -95,12 +87,18 @@ pub(super) fn claim_evidence(
             "reply must follow this request in its original conversation",
         ));
     }
-    let proof = digest(&json!([
-        owner,
-        o["source"],
-        o["conversation"],
-        o["message"]
-    ]));
+    // A native event can be forwarded to another Matter without becoming
+    // a second user decision. Adapter message IDs are local to their chat.
+    let proof = if o["native"] == true {
+        digest(&json!([owner, o["source"], o["event"]]))
+    } else {
+        digest(&json!([
+            owner,
+            o["source"],
+            o["conversation"],
+            o["message"]
+        ]))
+    };
     if replay(c, owner, "access.proof", Some(&proof), &json!({}))?.is_some() {
         return Err(conflict("decision message already used"));
     }
@@ -142,6 +140,24 @@ mod tests {
             mixed["metadata"]["messages"] = 2.into();
             let entry = origin(c, &input(c, mixed)?)?.unwrap();
             assert!(claim_evidence(c, "u", &entry, None, "r").is_err());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn forwarding_a_native_reply_cannot_authorize_a_second_decision() -> Result<()> {
+        let db = Store::open(":memory:")?;
+        db.tx(|c| {
+            let mut run = input(
+                c,
+                json!({"source":"user","_behavior_input":true,"content":"yes"}),
+            )?;
+            run["session_id"] = "first".into();
+            let first = origin(c, &run)?.unwrap();
+            claim_evidence(c, "u", &first, None, "one")?;
+            run["session_id"] = "second".into();
+            let second = origin(c, &run)?.unwrap();
+            assert!(claim_evidence(c, "u", &second, None, "two").is_err());
             Ok(())
         })
     }

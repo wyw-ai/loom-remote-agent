@@ -108,6 +108,38 @@ fn setup(mode: &str) -> Result<(Store, Work)> {
 }
 
 #[test]
+fn quick_reply_stays_with_the_reception_that_asked() -> Result<()> {
+    let (db, other) = setup("matter")?;
+    db.finish(&other, "completed", json!({}))?;
+    let send = |msg: &str| db.post_work("u", "reader", &json!({"content":msg}), msg, None);
+    let first = send("check progress")?;
+    let work = db.claim("test", 120)?.unwrap();
+    let row = db.request_tool(
+        &work.run,
+        &json!({"ref":"admin","members":["remote_agent.track"],"reason":"progress"}),
+    )?;
+    assert_eq!(row["pending"], true);
+    db.send_direct_message(
+        &work,
+        &json!({"to":"owner","content":"Allow progress checks?"}),
+        "ask",
+    )?;
+    let second = send("yes")?;
+    assert_eq!(first["session_id"], second["session_id"]);
+    assert_eq!(first["matter_id"], second["matter_id"]);
+    assert!(db.claim("test2", 120)?.is_none());
+    db.finish(&work, "completed", json!({}))?;
+    assert_eq!(db.deliver_waiting_matters(None)?, 1);
+    let reply = db.claim("test", 120)?.unwrap();
+    assert_eq!(reply.run["session_id"], first["session_id"]);
+    assert_eq!(
+        db.reply_context(&reply.run)?.pending[0]["request_id"],
+        row["request_id"]
+    );
+    Ok(())
+}
+
+#[test]
 fn direct_messages_are_explicit_scoped_and_independently_acknowledged() -> Result<()> {
     let (db, external) = setup("session")?;
     let ask = json!({"content":"private question"});

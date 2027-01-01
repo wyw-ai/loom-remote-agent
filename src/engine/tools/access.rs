@@ -209,11 +209,11 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
     if call["access_review"].is_object() && call["access_review"] != review {
         bail!("Access request expired because the target or permission changed")
     }
-    if receipt["unchanged"] == true {
+    if receipt["unchanged"] == true || receipt["status"] == "choose_one" {
         return Ok(receipt);
     }
     if review["needs_admin"] == true {
-        if app.db.external_channel(run)? {
+        if call["status"] != "approved" && app.db.has_conversation(run)? {
             let mut row = app.db.request_tool(run, &review)?;
             row.as_object_mut().unwrap().remove("id");
             row["next"] = json!(if row["pending"] != true {
@@ -221,7 +221,7 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
             } else if row["request_id"].is_null() {
                 "Already requested elsewhere. Do not ask again here."
             } else {
-                "Ask once for this tool. Say permission persists until revoked, in a short plain-text reply. End this turn. Do not show IDs. On an actual response call remote_agent_access with request_id and operation allow, deny (this time), or ban (explicit prohibition). Never act until allowed."
+                "Ask the user in this conversation now. Briefly name the tool, its purpose and that access persists until revoked. Use the chat send tool when present, then end this turn. No dashboard, IDs or approval form. Wait for a later explicit reply before calling remote_agent_access with request_id and operation allow, deny or ban."
             });
             return Ok(row);
         }

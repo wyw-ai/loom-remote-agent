@@ -6,8 +6,10 @@ use std::collections::BTreeMap;
 mod behavior;
 mod channel;
 mod delegated;
+mod migration;
 use behavior::BEHAVIOR;
 use channel::*;
+pub(super) use migration::migrate_native_questions;
 const KIND: &str = "tool_permission";
 
 #[derive(Default)]
@@ -204,6 +206,19 @@ fn change(
     }
     persist(c, owner, agent, row)
 }
+// Reception can direct an answer back to its owning Matter. Only that
+// Matter gets the actual proposal, and only on the original conversation.
+pub(super) fn pending_sessions(
+    c: &Connection,
+    owner: &str,
+    agent: &str,
+) -> Result<std::collections::HashSet<String>> {
+    Ok(rows(c, owner, agent)?
+        .into_iter()
+        .filter(|r| r["pending"] == true && r["proposal"]["event"].is_string())
+        .filter_map(|r| r["proposal"]["session_id"].as_str().map(str::to_owned))
+        .collect())
+}
 fn same_context(row: &Value, run: &Value, o: &Value) -> bool {
     let p = &row["proposal"];
     row["pending"] == true
@@ -290,18 +305,18 @@ impl Store {
             Ok(v)
         })
     }
-    pub(crate) fn external_channel(&self, run: &Value) -> Result<bool> {
+    pub(crate) fn has_conversation(&self, run: &Value) -> Result<bool> {
         self.read(|c| Ok(origin(c, run)?.is_some()))
     }
     pub(crate) fn reply_context(&self, run: &Value) -> Result<ReplyContext> {
         self.read(|c| {
-            let Some(o) = conversation(c, run, true)? else {
+            let Some(o) = origin(c, run)? else {
                 return Ok(ReplyContext::default());
             };
             let external = o["native"] != true;
             let pending = rows(c, field(run, "owner")?, field(run, "agent_id")?)?
                 .iter()
-                .filter(|r| same_context(r, run, &o) && (external || r["ref"] == BEHAVIOR))
+                .filter(|r| same_context(r, run, &o))
                 .map(visible)
                 .collect();
             Ok(ReplyContext { external, pending })
@@ -344,8 +359,7 @@ impl Store {
             if let Some(v) = replay(c, owner, "channel.decision", Some(cid), &spec)? {
                 return Ok(serde_json::from_str(&v)?);
             }
-            let o = conversation(c, run, rid.is_some())?
-                .ok_or_else(|| conflict("no trusted original message"))?;
+            let o = origin(c, run)?.ok_or_else(|| conflict("no trusted original message"))?;
             // Check the actual pending tool before consuming the reply, including
             // requests made before the external selection became fixed.
             let session = load(c, owner, "session", field(run, "session_id")?)?;
@@ -365,9 +379,6 @@ impl Store {
                     return Err(conflict(
                         "ambiguous reply; review the pending tools in settings",
                     ));
-                }
-                if v["ref"] != BEHAVIOR && o["native"] == true {
-                    return Err(conflict("tool approval requires the original channel"));
                 }
                 if v["ref"] != BEHAVIOR && fixed && !crate::catalog::Catalog::local_access(v) {
                     return Err(conflict("fixed external selection"));

@@ -1517,9 +1517,15 @@ async function matterWorkflow(p) {
   await p.locator('#messages button.run-usage').filter({hasText:'本次用量'}).waitFor();
   await p.locator('.matter-link').filter({hasText:'本周发布验收'}).first().click();
   await p.locator('#work-summary').getByText('和发布人核对验收时间').waitFor();
-  const next=await sendWork({content:'周五下午验收',matter_id:first.matter_id});
+  assert.equal(await p.locator('#prompt').isVisible(),false);
+  await p.locator('#work-feed').click();
+  const question=p.locator('#messages .message-assistant').filter({hasText:'周五可以验收吗？'});
+  await question.getByText('引用',{exact:true}).click();
+  const next=await sendWork({content:'周五下午验收',reply_to:await question.getAttribute('data-message-id')});
   assert.equal(next.session_id,first.session_id);
   await p.locator('#messages').getByText('验收时间是周五下午。').waitFor();
+  await p.locator('.matter-link').filter({hasText:'本周发布验收'}).first().click();
+  await p.locator('#work-summary').getByText('和发布人核对验收时间').waitFor();
   const info=p.locator('#work-info');
   await p.locator('#messages button.run-usage').filter({hasText:'640 token'}).click();
   await info.locator('.work-cost strong').filter({hasText:'640'}).waitFor();
@@ -1550,7 +1556,9 @@ async function matterWorkflow(p) {
   await p.locator('#session-list').getByText('工作历史').click();
   await p.locator('#messages').getByText('验收时间是周五下午。').waitFor();
   assert.equal(await p.locator('#prompt').isVisible(),false);
-  await p.locator('#work-mode').selectOption('matter');
+  await p.locator('#thread-avatar-button').click();
+  await field(p,'work_mode').selectOption('matter');
+  await submit(p);
   await p.locator('#work-nav.native-root').waitFor();
   await p.locator('#work-matters').click();
   await p.locator('.matter-row').filter({hasText:'本周发布验收'}).click();

@@ -66,7 +66,7 @@ def run(bundle, folder, stack, browser=False):
         "LOOM_OI_LOCAL_WORKSPACE_TOKEN": env["TEST_CONSUMER"], "LOOM_OI_LOCAL_OWNER": "qa",
         "LOOM_MODEL_ROUTES": json.dumps(routes), "LOOM_DEFAULT_MODEL": "test",
     }))
-    ra.api("POST", "agents", {"id": "primary"})
+    ra.api("POST", "agents", {"id": "primary", "work_mode": "session"})
     admin = "admin-token"
     managers = lambda: ra.api("GET", "workspace-managers", token=admin)
     assert not managers()

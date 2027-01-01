@@ -38,7 +38,7 @@ window.createLoomShell = function createLoomShell(client) {
       add('操作','新建群聊','',client.inbox.newGroup);
       for (const entry of client.inbox.items()) add(entry.kind,entry.name,entry.detail,entry.open);
     }
-    add('操作','新建会话','',client.newChat);
+    if (client.hasSessionList()) add('操作','新建会话','',client.newChat);
     if(isAdmin) add('操作','添加设备','Windows · 设备与工作区',()=>client.openDesk('workspaces'));
     if(isAdmin) add('操作','接入 OI','连接主机 · 查看已发布的应用和工作区',()=>client.openDesk('oi'));
     for(const b of nav.querySelectorAll('[data-section]:not([data-section="oi"])'))

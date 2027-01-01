@@ -4,7 +4,7 @@ fn access_schema() -> Value {
     let text = json!({"type":"string","minLength":1,"maxLength":512});
     json!({"type":"object","additionalProperties":false,
         "description":"Call alone. Set a continuing behavior rule immediately with description (action only, no condition or permission words) and operation: ask for ‘always ask before X’, ban for ‘never X’, allow for ‘you may always X’. Do not inspect or acquire to set a rule. To actually DO an existing ask behavior use its supplied acquire object. For a specific tool instead, discover ref/actions via remote_agent_inspect(resource=capability,view=discover or access), then acquire with ref, actions and reason to load allowed tools or request one ask tool. For a pending request use request_id with allow (persistent), deny (this time), or ban (prohibit). Never request a ban. An explicit unban restores ask. Use remove only to forget a behavior.",
-        "properties":{"ref":text,"actions":{"type":"array","items":text,"minItems":1,"maxItems":64,"uniqueItems":true},
+        "properties":{"ref":text,"actions":{"type":"array","description":"Pick one necessary action ID for a permission request. Only batch actions that are all already allowed.","items":text,"minItems":1,"maxItems":64,"uniqueItems":true},
         "operation":{"type":"string","enum":["acquire","allow","deny","ask","ban","unban","remove"]},
         "description":{"type":"string","minLength":1,"maxLength":200,"description":"Behavior only. Name X in the user's language, omit words like always, never or ask first. For existing rules copy the exact label."},
         "reason":text,"request_id":text},

@@ -220,8 +220,19 @@ async function check(page) {
   await page.locator('#work-quote').filter({hasText:/周五发布可以吗/}).waitFor();
   await page.locator('#work-quote').click();
   assert.doesNotMatch(await timeline.innerText(),/群里说的秘密|内部回看/);
-  assert.deepEqual(await page.locator('#session-list .session-button').allTextContents(),['我的独立会话']);
-  assert.equal(await page.locator('#work-mode').inputValue(),'matter');
+  const row=page.locator('.agent-row[data-agent-id=desk]');
+  const assertDirectOnly=async()=>{
+    assert.equal(await row.getAttribute('aria-expanded'),null);
+    assert.equal(await row.getAttribute('aria-controls'),null);
+    assert.equal(await page.locator('.agent-entry.active .agent-access').count(),1);
+    assert.equal(await page.locator('.agent-entry.active :is(.agent-new-session,#session-list,select)').count(),0);
+  };
+  await assertDirectOnly();
+  await row.click();
+  await assertDirectOnly();
+  await page.locator('#quick-open').click();
+  assert.doesNotMatch(await page.locator('#quick-results').innerText(),/新建会话|我的独立会话/);
+  await page.keyboard.press('Escape');
   const panel=page.locator('#work-info');
   const total=panel.locator('.work-cost strong');
   const plan=page.locator('#work-initiative');
@@ -352,26 +363,32 @@ async function check(page) {
   assert.deepEqual(operations,['pause','resume','stop']);
   await panel.locator('#work-info-close').click();
   await page.setViewportSize({width:1280,height:820});
-  assert.equal(await prompt.inputValue(),'');
+  assert.equal(await prompt.isVisible(),false);
+  assert.equal(await prompt.isDisabled(),true);
   assert.doesNotMatch(await timeline.innerText(),/文档|秘密/);
+  await page.locator('#work-feed').click();
+  await page.locator('#prompt:enabled').waitFor();
+  assert.equal(await prompt.inputValue(),'单聊的草稿');
+  await timeline.locator('[data-message-id=m3]').getByText('引用',{exact:true}).click();
   await prompt.fill('可以，周五发布。');
   await page.locator('#send').click();
   await page.locator('#status').filter({hasText:'发送失败'}).waitFor();
   assert.equal(await prompt.inputValue(),'可以，周五发布。');
   await page.locator('#send').click();
   await timeline.getByText('已记入发布计划。').waitFor();
-  assert.deepEqual(posts[0].body,{content:'可以，周五发布。',matter_id:'release'});
+  assert.deepEqual(posts[0].body,{content:'可以，周五发布。',reply_to:'m3'});
   assert.ok(posts[0].key);
   assert.deepEqual(posts[1],posts[0]);
+  await page.locator('.matter-link[data-matter-id=release]').first().click();
+  await page.locator('#work-summary').getByText('等你回复').waitFor();
   await page.setViewportSize({width:375,height:720});
   await page.locator('#conversation-scroll').evaluate(node=>{node.scrollTop=0;});
   await snap('work-detail-mobile');
-  await assertFitsHorizontally(page,'#work-nav','#work-summary','#messages','#composer');
-  await prompt.fill('这件事的草稿');
+  await assertFitsHorizontally(page,'#work-nav','#work-summary','#messages');
   for (const [button,status] of [['暂停','已暂停'],['重新开启','进行中'],['标为完成','已完成'],['重新开启','进行中']]) {
     await page.locator('#work-summary').getByRole('button',{name:button}).click();
     await page.locator('#work-summary .matter-status').filter({hasText:status}).waitFor();
-    assert.equal(await prompt.isVisible(),status==='进行中');
+    assert.equal(await prompt.isVisible(),false);
     if (status==='已完成') {
       assert.match(await page.locator('.matter-facts').innerText(),/完成依据/);
       assert.doesNotMatch(await page.locator('.matter-facts').innerText(),/下一步/);
@@ -392,10 +409,11 @@ async function check(page) {
   assert.doesNotMatch(await page.locator('#work-summary').innerText(),/外部私有/);
   await page.goBack();
   await page.locator('.matter-row[data-matter-id=release]').click();
-  await page.locator('#prompt:enabled').waitFor();
-  assert.equal(await prompt.inputValue(),'这件事的草稿');
+  await page.locator('#work-summary').getByText('发布计划',{exact:true}).waitFor();
+  assert.equal(await prompt.isVisible(),false);
   await page.reload();
   await page.locator('#work-summary').getByText('发布计划',{exact:true}).waitFor();
+  assert.equal(await prompt.isVisible(),false);
   await page.setViewportSize({width:1280,height:820});
   await page.locator('#work-feed').click();
   await page.locator('#prompt:enabled').waitFor();
@@ -409,14 +427,18 @@ async function check(page) {
   await timeline.locator('.message-user .message-content').filter({hasText:'周五没问题'}).waitFor();
   assert.deepEqual(posts.at(-1).body,{content:'周五没问题',reply_to:'m3'});
   await prompt.fill('切换时保留的工作草稿');
-  await page.locator('.agent-row[data-agent-id=desk]').click();
-  await page.locator('.session-button').click();
+  await row.click();
+  await assertDirectOnly();
+  await selectMode('session');
   await timeline.getByText('独立记录').waitFor();
+  await page.locator('.agent-new-session[data-agent-id=desk]').waitFor();
+  await page.locator('#session-list').getByText('我的独立会话').waitFor();
+  assert.equal(await page.locator('#session-list select').count(),0);
   await prompt.fill('会话草稿');
-  await page.locator('#work-return').click();
+  await page.locator('#session-list .native-entry').click();
   await page.locator('#prompt:enabled').waitFor();
   assert.equal(await prompt.inputValue(),'切换时保留的工作草稿');
-  await selectMode('session');
+  await page.locator('#work-return').click();
   await timeline.getByText('独立记录').waitFor();
   assert.equal(await prompt.inputValue(),'会话草稿');
   await page.locator('#session-list').getByText('工作历史').click();
@@ -431,8 +453,9 @@ async function check(page) {
   await page.locator('#work-return').click();
   await timeline.getByText('独立记录').waitFor();
   assert.equal(await prompt.inputValue(),'会话草稿');
-  await page.locator('#work-mode').selectOption('matter');
+  await selectMode('matter');
   await page.locator('#work-nav.native-root').waitFor();
+  await assertDirectOnly();
   assert.equal(await prompt.inputValue(),'切换时保留的工作草稿');
   assert.deepEqual(changes,[{work_mode:'session',expected_revision:1},{work_mode:'matter',expected_revision:2}]);
   items.push({role:'user',content:'请准备发布。',source:'ra',session_id:'hidden',run_id:'waiting',status:'waiting'});
@@ -456,6 +479,6 @@ async function check(page) {
   const browser=await chromium.launch({executablePath:process.env.LOOM_BROWSER_EXECUTABLE || undefined});
   try {
     await check(await browser.newPage({viewport:{width:1280,height:820}}));
-    console.log('PASS native DM, read tracking, quote and pagination, explicit follow-up, retry, sources, statuses, mobile, Session, draft isolation, watch controls, review cadence, One, metering and cache coverage');
+    console.log('PASS native DM, flat Matter navigation, read-only records, quoted follow-up, retry, pagination, sources, statuses, mobile, Session, draft isolation, watch controls, review cadence, One, metering and cache coverage');
   } finally { await browser.close(); }
 })().catch(e=>{console.error(e,errors); process.exitCode=1;});

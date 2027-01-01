@@ -547,6 +547,25 @@ fn fixed_session_discovers_only_active_pins_even_when_selection_matches_defaults
 }
 
 #[test]
+fn asking_for_several_tools_returns_a_choice_without_granting_any() {
+    let (_home, mut c) = oi_fixture();
+    c.create_agent("qa", true, json!({"id":"first"})).unwrap();
+    let rows = c.capabilities_for("qa", true, "first", true).unwrap();
+    let docs = array(&rows).find(|r| r["app"] == "docs").unwrap()["ref"].clone();
+    c.first_use =
+        Arc::new(serde_json::from_value(json!({"qa":{"discover":[{"ref":docs}]}})).unwrap());
+    let session = json!({"id":"s","agent_id":"first","selection":[]});
+    let run = json!({"id":"r","session_id":"s","agent_id":"first","owner":"qa","selection":[],"oi_bindings":[]});
+    let call = json!({"id":"c","entry":"direct","directory":[],"tool_id":"remote_agent.access",
+        "arguments":{"ref":docs,"actions":["read","write"],"reason":"edit document"}});
+    let (review, selection, receipt) = c.access_plan(&run, &session, &call).unwrap();
+    assert!(review.is_null() && selection.is_null());
+    assert_eq!(receipt["status"], "choose_one");
+    assert_eq!(receipt["changed"], false);
+    assert_eq!(receipt["actions"], json!(["read", "write"]));
+}
+
+#[test]
 fn access_discovery_and_temporary_routes_follow_the_run_only() {
     let (_home, mut c) = oi_fixture();
     let actor = c.create_agent("qa", true, json!({"id":"first"})).unwrap();
@@ -886,7 +905,8 @@ fn peer_discovers_only_the_connected_action_and_ban_invalidates_a_live_directory
             json!({"allowed_selection":selected,"default_selection":selected}),
         )
         .unwrap();
-    c.create_agent("qa", true, json!({"id":"peer","tools":[]})).unwrap();
+    c.create_agent("qa", true, json!({"id":"peer","tools":[]}))
+        .unwrap();
     let all = c.permission_inventory("qa", "peer").unwrap();
     let peers = all.iter().filter(|v| v["ref"] == docs).collect::<Vec<_>>();
     assert_eq!(peers.len(), 1);

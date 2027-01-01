@@ -852,7 +852,16 @@ impl Catalog {
             return Ok((Value::Null, Value::Null, receipt));
         }
         if needs_approval && names.len() != 1 {
-            return Err("request one tool at a time".into());
+            // This is a choice for the caller, never a partial grant or implicit
+            // selection of whichever operation happened to come first.
+            return Ok((
+                Value::Null,
+                Value::Null,
+                json!({
+                    "status":"choose_one", "actions":members, "changed":false,
+                    "next":"No request made. Pick only the one action needed now. Call remote_agent_access again with that single action, the same ref and a reason."
+                }),
+            ));
         }
         if call["batch_size"].as_u64().unwrap_or(1) > 1 {
             return Err("change one capability selection per turn, without other calls".into());

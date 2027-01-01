@@ -128,11 +128,12 @@
       return w?.hints.map(hint=>({label:hint[1],action:()=>useHint(w,hint)})) || [];
     },
     inbox: desk.inbox,
+    hasSessionList: () => !opensWork(workspace?.agent),
     openAgent: id => showChat({ agentId: id }),
     openSession: (agentId, sessionId) => showChat({agentId, sessionId}),
     async listSessions() {
       const who = account, agent = currentAgent();
-      if (!who || !agent) return [];
+      if (!who || !agent || opensWork(workspace?.agent)) return [];
       const rows = workspace?.agent.id === agent && workspace.listed ? workspace.sessions :
         (await request(who,'sessions?agent_id=' + pathId(agent) + '&include=preview')).reverse();
       if (account !== who || currentAgent() !== agent) return [];
@@ -308,12 +309,11 @@
       work.controller.abort();
       work = null;
       desk.inbox.nativePeers(null);
-      el('work-nav').hidden = el('work-target').hidden = true;
+      el('work-nav').hidden = true;
       for (const id of ['work-summary', 'matter-list']) {
         el(id).replaceChildren();
         el(id).hidden = true;
       }
-      el('work-target').textContent = '';
       el('work-quote').hidden=true;
       el('work-quote').textContent='';
       el('composer').classList.remove('native-composer');
@@ -471,14 +471,16 @@
       identity.append(name,element('time','agent-time'),element('i','lc-unread'));
       copy.append(identity, preview);
       button.append(agentAvatar(agent), copy);
+      const direct = opensWork(agent);
+      if (!direct) button.setAttribute('aria-expanded','false');
       button.addEventListener('click', () => {
-        if (workspace?.agent.id === agent.id && workspace.listed && el('desk-panel').hidden
-            && ((!work && !opensWork(agent)) || (work && !work.readOnly && !work.matterId && !work.list))) {
+        if (!direct && workspace?.agent.id === agent.id && workspace.listed && el('desk-panel').hidden
+            && (!work || (!work.readOnly && !work.matterId && !work.list))) {
           if (work && mobile.matches && !workspace.sessions.length) {drawer(false);return;}
           button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') !== 'true'));
           return;
         }
-        showChat({agentId: agent.id, keepDrawer: !opensWork(agent)});
+        showChat({agentId: agent.id, keepDrawer: !direct});
       });
       const access = element('button', 'icon-button agent-access');
       access.type = 'button';
@@ -494,20 +496,23 @@
         try { await configureAgent(agent.id); }
         finally { access.disabled = false; }
       });
-      const add = element('button', 'icon-button agent-new-session');
-      add.type = 'button';
-      add.dataset.agentId = agent.id;
-      add.title = '为 ' + (agent.name || agent.id) + ' 新建会话';
-      add.setAttribute('aria-label', add.title);
-      const plus = element('span', 'icon icon-plus');
-      plus.setAttribute('aria-hidden', 'true');
-      add.append(plus);
-      add.addEventListener('click', async () => {
-        add.disabled = true;
-        try { await newChat(agent.id); }
-        finally { add.disabled = false; }
-      });
-      heading.append(button, access, add);
+      heading.append(button, access);
+      if (!direct) {
+        const add = element('button', 'icon-button agent-new-session');
+        add.type = 'button';
+        add.dataset.agentId = agent.id;
+        add.title = '为 ' + (agent.name || agent.id) + ' 新建会话';
+        add.setAttribute('aria-label', add.title);
+        const plus = element('span', 'icon icon-plus');
+        plus.setAttribute('aria-hidden', 'true');
+        add.append(plus);
+        add.addEventListener('click', async () => {
+          add.disabled = true;
+          try { await newChat(agent.id); }
+          finally { add.disabled = false; }
+        });
+        heading.append(add);
+      }
       entry.append(heading);
       return entry;
     }));
@@ -603,15 +608,16 @@
     let listParent = el('session-list-parking');
     for (const button of agentList.querySelectorAll('.agent-row')) {
       const selected = button.dataset.agentId === agent?.id;
-      button.setAttribute('aria-expanded', String(selected && (!opensWork(agent) || !!thread)));
+      const expandable = button.hasAttribute('aria-expanded');
+      if (expandable) button.setAttribute('aria-expanded', String(selected));
       const entry = button.closest('.agent-entry');
       entry.classList.toggle('active', selected);
-      if (selected) {
-        button.setAttribute('aria-current', 'true');
+      if (selected) button.setAttribute('aria-current', 'true');
+      else button.removeAttribute('aria-current');
+      if (selected && expandable) {
         button.setAttribute('aria-controls', 'session-list');
         listParent = entry;
       } else {
-        button.removeAttribute('aria-current');
         button.removeAttribute('aria-controls');
       }
     }
@@ -785,6 +791,10 @@
   }
 
   function renderSessions() {
+    if (opensWork(workspace.agent)) {
+      sessionList.replaceChildren();
+      return;
+    }
     const agentId = workspace.agent.id;
     sessionList.replaceChildren(...workspace.sessions.map(s => {
       const item = document.createElement('li');
@@ -800,16 +810,12 @@
       if (workspace.listed && !workspace.sessions.length) sessionList.append(element('li','session-placeholder','暂无会话'));
       return;
     }
-    if (workspace.agent.work_mode === 'matter') {
-      sessionList.prepend(element('li', 'session-placeholder', workspace.sessions.length ? '独立会话' : '暂无独立会话'));
-    } else {
-      const direct=element('button','session-button native-entry','单聊');
-      direct.type='button';
-      if (work && !work.readOnly) direct.setAttribute('aria-current','true');
-      direct.addEventListener('click',()=>showChat({agentId,direct:true}));
-      const item=element('li');item.append(direct);sessionList.prepend(item);
-    }
-    if (workspace.agent.work_mode !== 'matter' && workspace.hasWork) {
+    const direct=element('button','session-button native-entry','单聊');
+    direct.type='button';
+    if (work && !work.readOnly) direct.setAttribute('aria-current','true');
+    direct.addEventListener('click',()=>showChat({agentId,direct:true}));
+    const item=element('li');item.append(direct);sessionList.prepend(item);
+    if (workspace.hasWork) {
       const row = element('li');
       const history = element('button', 'session-button', '工作历史');
       history.type = 'button';
@@ -817,52 +823,13 @@
       history.addEventListener('click', () => showChat({agentId, historyOnly:true}));
       row.append(history);
       sessionList.prepend(row);
-    } else if (workspace.agent.work_mode!=='matter' && workspace.listed && !workspace.sessions.length) {
+    } else if (workspace.listed && !workspace.sessions.length) {
       sessionList.append(element('li','session-placeholder','暂无会话'));
     }
-    const row=element('li','agent-mode-choice');
-    const mode=element('select');
-    mode.id='work-mode';
-    mode.title='切换保留历史、草稿和正在办理的工作';
-    mode.setAttribute('aria-label','切换当前 Agent 的工作模式');
-    mode.add(new Option('事项 · Matter','matter'));
-    mode.add(new Option('会话 · Session','session'));
-    mode.value=workspace.agent.work_mode || 'session';
-    mode.disabled=!!workspace.switching || !workspace.listed;
-    mode.addEventListener('change',()=>changeWorkMode(mode.value));
-    row.append(mode);
-    sessionList.prepend(row);
   }
 
-  async function changeWorkMode(value) {
-    const owner=account, w=workspace, agent=w.agent;
-    if (w.switching || !w.listed || value===(agent.work_mode || 'session')) return;
-    w.switching=true;
-    el('work-mode').disabled=true;
-    try {
-      const updated=await request(owner,workPath(agent.id),{
-        method:'PATCH',body:{work_mode:value,expected_revision:agent.revision},
-      });
-      if (account!==owner) return;
-      owner.agents=owner.agents.map(a=>a.id===updated.id ? updated : a);
-      renderAgents();
-      if (workspace?.agent.id===agent.id) {
-        drawer(false);
-        await openAgent(agent.id,null,false,true);
-      }
-    } catch(e) {
-      if (workspace!==w) return;
-      w.switching=false;
-      renderSessions();
-      const info=e.status===409?'设置已在别处更改，请重新打开 Agent 设置。':'切换失败。'+e.message;
-      const error=element('li','mode-switch-error',info);
-      error.setAttribute('role','alert');
-      sessionList.firstElementChild.after(error);
-    }
-  }
-
-  // A Matter is an explicit destination. An unbound message always goes through
-  // reception, regardless of which Matter was displayed last.
+  // The private conversation owns the composer. Matter views only project
+  // its messages; opening a detail never selects a destination for the next turn.
   const workStatuses = {
     active:'进行中', waiting_user:'等你回复', waiting_event:'等待事件', completed:'已完成', paused:'已暂停',
   };
@@ -883,7 +850,6 @@
     updateControls();
     prompt.focus();
   });
-  el('work-target').addEventListener('click',()=>showChat({agentId:currentAgent(),direct:true}));
   el('work-refresh').addEventListener('click', () => refreshWork(work,true));
   el('work-initiative').addEventListener('click', () => openWorkInfo(work,'initiative'));
   el('work-usage').addEventListener('click', () => openWorkInfo(work,work.current?'matter':'day',work.current?.matter_id));
@@ -1231,26 +1197,19 @@
   }
 
   function updateWorkControls(view) {
-    const current = view.current;
     const draft = account.workDrafts.get(view.key);
-    const writable = !view.readOnly && !view.list && (!view.matterId || (current?.source === 'ra' && !inactive(current)));
+    const writable = !view.readOnly && !view.list && !view.matterId;
     el('composer').hidden = !writable;
     prompt.disabled = !writable || !view.data || !!draft?.busy || !!view.saving || !!workspace.creating;
-    prompt.placeholder = current?.status === 'waiting_user' ? '回答这个事项中的问题…' :
-      current ? '补充这件事的要求或进展…' : '告诉 ' + (workspace.agent.name || view.agentId) + ' 你想做什么…';
-    const target = el('work-target');
-    target.hidden = !current;
-    target.textContent = current ? '跟进 · ' + current.title + '  ×' : '';
+    prompt.placeholder = '告诉 ' + (workspace.agent.name || view.agentId) + ' 你想做什么…';
     const quote=el('work-quote');
     quote.hidden=!draft?.quote;
     quote.disabled=!!draft?.busy;
     quote.textContent=draft?.quote ? '↳ '+draft.quote.content+'   ×' : '';
     quote.title='取消引用';
-    target.title = current ? '取消跟进，回到单聊' : '';
-    const label = current ? '跟进事项' : '发送消息';
     el('send-label').textContent = '';
-    el('send').title = label;
-    el('send').setAttribute('aria-label', label);
+    el('send').title = '发送消息';
+    el('send').setAttribute('aria-label', '发送消息');
     el('send').querySelector('.icon-run').hidden = true;
     el('send').disabled = prompt.disabled || !prompt.value.trim();
     el('send-keys').hidden = el('send').disabled;
@@ -1659,7 +1618,7 @@
   async function sendWork(view) {
     const who = account;
     const draft = who.workDrafts.get(view.key);
-    if (!draft?.text.trim() || draft.busy || view !== work) return;
+    if (!draft?.text.trim() || draft.busy || view !== work || view.readOnly || view.list || view.matterId) return;
     draft.busy = true;
     draft.error = view.error = '';
     draft.key ||= 'work-' + uid();
@@ -1667,7 +1626,7 @@
     setStatus('正在发送…');
     try {
       await request(who, workPath(view.agentId) + '/work', {
-        key:draft.key, body:{content:draft.text.trim(), matter_id:view.matterId, reply_to:draft.quote?.message_id},
+        key:draft.key, body:{content:draft.text.trim(), reply_to:draft.quote?.message_id},
       });
       who.workDrafts.delete(view.key);
       refreshInbox(who);
@@ -1775,6 +1734,13 @@
     delete sessionList.dataset.state;
     updateAgentSelection();
     const useWork = !preferredSession && !blank && opensWork(agent,view);
+    if (useWork && opensWork(agent)) {
+      // Neither the sidebar nor the conversation needs a Session directory.
+      w.listed = true;
+      sessionList.removeAttribute('aria-busy');
+      await openWork(view, replaceLocation);
+      return workspace === w ? w : undefined;
+    }
     const loadingWork = useWork && openWork(view, replaceLocation);
     if (!useWork) {
       renderProjectPicker(w);
@@ -1951,7 +1917,7 @@
       runAnchors: new Map(), runBadges: new Map(),
       following: reading?.following ?? true, restoreTop: reading?.top, work: null};
     thread = t;
-    agentList.querySelector('.agent-row[aria-current]')?.setAttribute('aria-expanded', 'true');
+    agentList.querySelector('.agent-row[aria-current][aria-expanded]')?.setAttribute('aria-expanded', 'true');
     renderProjectPicker(workspace);
     loadHints(workspace);
     if (fromWork) loadProjects(workspace);

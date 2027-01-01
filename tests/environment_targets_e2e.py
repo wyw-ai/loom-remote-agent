@@ -217,7 +217,7 @@ def start_ra(stack, root, oi, model, live):
     ra.env.update(oi, LOOM_MODEL_ROUTES=json.dumps(routes), LOOM_DEFAULT_MODEL="probe")
     stack.enter_context(ra.start())
     for agent in routes:
-        ra.api("POST", "agents", {"id": agent, "model": {"default": agent}})
+        ra.api("POST", "agents", {"id": agent, "model": {"default": agent}, "work_mode": "session"})
     return ra
 
 
@@ -477,7 +477,7 @@ def main():
         sid = None
         if args.ui:
             if not args.live:
-                ra.api("POST", "agents", {"id": "picker"})
+                ra.api("POST", "agents", {"id": "picker", "work_mode": "session"})
             sid = ui_session(ra, "live" if args.live else "picker", rows)
         elif args.live:
             ra.api("PATCH", "agents/live", {"allowed_selection": selection,

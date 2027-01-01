@@ -986,7 +986,7 @@ async fn step(app: &App, w: &Work) -> Result<()> {
         app.catalog
             .describe_hosts(run, &session, &mut directory, baseline.is_none());
         let reply = app.db.reply_context(run)?;
-        if reply.external {
+        if reply.external || !reply.pending.is_empty() {
             directory.retain(|t| t["id"] != "ask_user");
         }
         if let [row] = reply.pending.as_slice()
@@ -995,7 +995,7 @@ async fn step(app: &App, w: &Work) -> Result<()> {
                 || crate::catalog::Catalog::local_access(row))
         {
             pending_hint = Some(format!(
-                "Pending {} {} in this conversation. If just requested, ask one short question explaining that approval persists, then end the turn. If the current user reply clearly accepts, declines or prohibits, first call remote_agent_access with only request_id={} and operation=allow, deny or ban respectively. Never resolve an unrelated reply. Do not act before allow.",
+                "Pending {} {} in this conversation. When first requested, ask one brief question here explaining the purpose and ongoing permission, then end this turn. Use the appropriate messaging tool in chat. Never send the user to settings or use ask_user to obtain this decision. If the current user reply clearly accepts, declines or prohibits, first call remote_agent_access with only request_id={} and operation=allow, deny or ban respectively. Never resolve an unrelated reply. Do not act before allow.",
                 row["kind"], row["actions"], row["request_id"]
             ));
         }

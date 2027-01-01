@@ -217,7 +217,7 @@ class EventAccess(unittest.TestCase):
         rows = self.api("GET", "agents/helper/access", token="admin-token")["items"]
         self.assertFalse(any(row["pending"] for row in rows))
 
-    def test_existing_named_source_and_regular_admin_approval(self):
+    def test_existing_named_source(self):
         # The publisher can use an existing named source. Delivery still goes
         # through the account that owns the session.
         options = {"source": "build-ci", "token": "ci-source"}
@@ -225,14 +225,112 @@ class EventAccess(unittest.TestCase):
         self.turn("Proceed", access("allow", self.state()["request_id"]), **options)
         self.assertEqual(self.state()["status"], "allow")
 
-        # An ordinary native request retains the management console review.
-        self.provider.respond = scripted(access("acquire", member="remote_agent.control"),
-                                         answer("done"))
-        rid = self.app.send(self.sid, "Manage this run")["run_id"]
+    def test_native_session_request_and_reply(self):
+        self.provider.respond = scripted(access("acquire"), answer("May I track tasks?"))
+        rid = self.app.send(self.sid, "Check the task")["run_id"]
+        self.wait_completed(rid)
+        request = self.state()
+        self.assertTrue(request["pending"])
+        allow = access("allow", request["request_id"])
+        other = self.api("POST", "sessions", {"agent_id": "helper"})["id"]
+        self.assertEqual(self.turn("Yes", allow, session=other, source="user"), ["failed"])
+        self.assertTrue(self.state()["pending"])
+        self.provider.respond = scripted(allow, answer("Granted"))
+        rid = self.app.send(self.sid, "Go ahead")["run_id"]
+        self.wait_completed(rid)
+        self.assertEqual(self.state()["status"], "allow")
+        self.assertFalse(self.state()["pending"])
+
+    def test_background_request_still_requires_review(self):
+        self.provider.respond = scripted(access("acquire"), answer("done"))
+        event = self.api("POST", "events", {
+            "source": "scheduler", "type": "timer.fired", "content": "Check the task",
+        }, token="admin-token")
+        rid = self.api("POST", f"events/{event['id']}/deliveries", {
+            "target": {"session_id": self.sid}, "action": "start_run"
+        })["run_id"]
         run = self.app.wait(rid, ("completed", "failed", "waiting"), timeout=30)
         self.assertEqual(run["status"], "waiting")
         calls = self.api("GET", f"runs/{rid}/tool-calls")
         self.assertEqual([c["status"] for c in calls], ["awaiting_approval"])
+
+    def request_in_matter(self):
+        self.assertEqual(self.api("GET", "agents/helper")["work_mode"], "matter")
+        self.work = "agents/helper/work"
+        question = "可以放行任务查询吗？以后也能用，直到你撤销。"
+        self.provider.respond = scripted(
+            tool("remote_agent_dispatch", {
+                "operation": "start_matter", "placement": "current",
+                "title": "查进度", "goal": "跟进任务", "evidence_refs": [],
+            }),
+            access("acquire"),
+            tool("send_direct_message", {"to": "owner", "content": question, "end_turn": True}),
+        )
+        first = self.api("POST", self.work, {"content": "查一下任务进度"}, key="start")
+        self.wait_completed(first["run_id"])
+        self.assertFalse(self.api("GET", "access-requests?agent_id=helper", token="admin-token"))
+        offered = {t["function"]["name"] for t in self.provider.calls[-1]["tools"]}
+        self.assertIn("send_direct_message", offered)
+        self.assertNotIn("ask_user", offered)
+        request = self.state()
+        self.assertEqual(request["status"], "ask")
+        self.assertTrue(request["pending"])
+        _, reply = self.api("GET", self.work)["items"]
+        self.assertEqual((reply["role"], reply["content"]), ("assistant", question))
+        self.assertEqual(reply["matter_id"], first["matter_id"])
+        return reply, request["request_id"]
+
+    def wait_completed(self, rid):
+        run = self.app.wait(rid, ("completed", "failed", "waiting"), timeout=20)
+        self.assertEqual(run["status"], "completed", (run.get("error"), self.provider.errors))
+        self.assertFalse(self.provider.errors)
+        return run
+
+    def test_matter_quoted_refusal_keeps_tool_askable(self):
+        question, request_id = self.request_in_matter()
+        self.provider.respond = scripted(access("deny", request_id), answer("Understood"))
+        reply = self.api("POST", self.work, {
+            "content": "这次先不用", "reply_to": question["message_id"],
+        }, key="decline")
+        self.wait_completed(reply["run_id"])
+        self.assertEqual(reply["matter_id"], question["matter_id"])
+        decision = self.state()
+        self.assertEqual(decision["status"], "ask")
+        self.assertFalse(decision["pending"])
+
+    def test_matter_plain_reply_can_be_forwarded_to_the_requesting_matter(self):
+        question, request_id = self.request_in_matter()
+        mid = question["matter_id"]
+
+        def forward(payload):
+            messages = payload["messages"]
+            system = " ".join(m["content"] for m in messages if m["role"] == "system")
+            self.assertIn(mid, system)
+            self.assertRegex(system, r'"awaiting_decision":\s*true')
+            self.assertNotIn(request_id, str(messages))
+            return tool("remote_agent_dispatch", {
+                "operation": "forward_to_matter", "matter_id": mid, "instruction": "处理用户的答复",
+            })
+
+        def decide(payload):
+            system = " ".join(m["content"] for m in payload["messages"] if m["role"] == "system")
+            self.assertIn(request_id, system)
+            return access("allow", request_id)
+
+        self.provider.respond = scripted(forward, answer("Forwarded"), decide, answer("Granted"))
+        # The UI sends only a plain message. Neither an approval API nor a
+        # Matter ID, request ID or quote accompanies the user's decision.
+        reception = self.api("POST", self.work, {"content": "可以，继续吧"}, key="agree")
+        source = self.wait_completed(reception["run_id"])
+        self.assertNotEqual(reception["matter_id"], mid)
+        self.assertEqual(source["transferred_to"], mid)
+        dispatch, = self.api("GET", f"runs/{source['id']}/tool-calls")
+        recipient = self.wait_completed(dispatch["result"]["run_id"])
+        self.assertEqual(recipient["transferred_from_run_id"], source["id"])
+        self.assertEqual(recipient["matter_id"], mid)
+        decision = self.state()
+        self.assertEqual(decision["status"], "allow")
+        self.assertFalse(decision["pending"])
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@ def main():
     threading.Thread(target=model.serve_forever, daemon=True).start()
     try:
         pods = test.launch(f"http://127.0.0.1:{model.server_port}")
-        pods[0].api("POST", "agents", {"id": "reader", "name": "Reader"})
+        pods[0].api("POST", "agents", {"id": "reader", "name": "Reader", "work_mode": "session"})
         sid = pods[1].api("POST", "sessions", {"agent_id": "reader"})["id"]
         with subprocess.Popen(
             ["node", ROOT / "tests/cluster_browser.cjs", sid, *(p.base for p in pods)],

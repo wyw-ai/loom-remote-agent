@@ -520,40 +520,55 @@ class InternalTools(unittest.TestCase):
             sid = app.api("POST", "sessions", {"agent_id":"newcomer"})["id"]
             peer.steps = [
                 ("remote_agent_access", {**choices["docs"],"actions":["lookup"],"reason":"check one item"}),
-                ("docs_lookup", {"n":7}),
-                ("refresh_context", {"scopes":["tools"]}),
-                ("remote_agent_inspect", {"resource":"capability", "view":"discover", "connection":key,"host":"mac","query":"viewer"}),
             ]
             rid = app.send(sid, 'use ["remote_agent_inspect",{"resource":"capability","view":"discover","query":"missing"}]')["run_id"]
-            def pending():
-                self.assertEqual(app.wait(rid, ("waiting","completed","failed"))["status"], "waiting")
-                calls = app.api("GET", "runs/" + rid + "/tool-calls")
-                call, = [c for c in calls if c["status"] == "awaiting_approval"]
-                return calls, call
-            calls, grant = pending()
-            visible, = calls[0]["result"]["visible"]["items"]
+            self.assertEqual(app.wait(rid, ("waiting","completed","failed"))["status"], "completed")
+            discover, grant = app.api("GET", f"runs/{rid}/tool-calls")
+            visible, = discover["result"]["visible"]["items"]
             self.assertEqual(visible["connection"], key)
             self.assertEqual(visible["ref"], choices["docs"]["ref"])
             self.assertEqual({a["id"] for a in visible["actions"]}, {"lookup","publish"})
             self.assertTrue(all(a["status"]=="ask" and not a["active"] and not a["requires_approval"]
                                 for a in visible["actions"]))
             self.assertEqual(grant["tool_id"], "remote_agent.access")
+            self.assertEqual(grant["status"], "completed")
+            request = grant["result"]
+            self.assertTrue(request["pending"] and request["request_id"])
+            self.assertEqual(request["status"], "ask")
+            self.assertEqual(request["ref"], choices["docs"]["ref"])
+            self.assertEqual(request["actions"], ["lookup"])
+            self.assertFalse(admin("GET", "access-requests?agent_id=newcomer"))
+            row, = [item for item in admin("GET", "agents/newcomer/access")["items"] if item.get("pending")]
+            self.assertEqual(row["request_id"], request["request_id"])
             self.assertFalse(peer.calls)
-            path = "tool-calls/" + grant["id"] + "/approval"
-            body = {"allow":True,"arguments":grant["arguments"]}
             with self.assertRaises(HTTPError) as denied:
-                app.api("POST",path,body,token="approve-token",key="ordinary")
+                app.api("POST", f"agents/newcomer/access/{row['id']}/allow",
+                        {"request_id":request["request_id"]}, token="approve-token", key="ordinary")
             self.assertEqual(denied.exception.code,403)
             denied.exception.close()
             # A new publication must still need its own consent.
             peer.instances["viewer"] = ["show"]
             peer.search_only = True
-            app.api("POST",path,body,token="admin-token",key="tool-grant")
+            peer.steps = [
+                ("remote_agent_access", {"operation":"allow", "request_id":request["request_id"]}),
+                ("docs_lookup", {"n":7}),
+                ("refresh_context", {"scopes":["tools"]}),
+                ("remote_agent_inspect", {"resource":"capability", "view":"discover", "connection":key,"host":"mac","query":"viewer"}),
+            ]
+            reply_index = len(peer.models)
+            rid = app.send(sid, "同意使用查询工具")["run_id"]
             self.assertEqual(app.wait(rid)["status"],"completed")
+            reply = peer.models[reply_index]
+            self.assertEqual(reply["messages"][-1]["content"], "同意使用查询工具")
+            self.assertIn(request["request_id"], json.dumps(reply["messages"]))
+            self.assertNotIn("ask_user", {tool["function"]["name"] for tool in reply["tools"]})
             self.assertEqual(len(peer.calls),1)
             self.assertEqual(peer.calls[0][1]["arguments"], {"n":7})
             calls = app.api("GET", "runs/" + rid + "/tool-calls")
-            self.assertEqual([x["status"] for x in calls], ["completed"]*5)
+            self.assertEqual([x["status"] for x in calls], ["completed"]*4)
+            self.assertEqual(calls[0]["arguments"]["request_id"], row["request_id"])
+            self.assertTrue(calls[0]["result"]["active"])
+            self.assertNotIn("approval_decision", calls[0])
             published, = calls[-1]["result"]["items"]
             self.assertEqual(published["app"], "viewer")
             self.assertEqual(published["actions"][0]["status"], "ask")
@@ -605,7 +620,15 @@ class InternalTools(unittest.TestCase):
                 arguments = {"ref": "draft", "changes": {"title": "published"}}
                 peer.steps = [("remote_agent_access", request), ("docs_update", arguments)]
                 start = json.dumps(["remote_agent_access", {**choice, "actions": first}])
-                rid = app.send(sid, "use " + start)["run_id"]
+                if review:
+                    # A background event has no user conversation for consent.
+                    event = app.api("POST", "events", {"source":"build-ci", "content":"use " + start},
+                                    token="ci-source")
+                    rid = app.api("POST", f"events/{event['id']}/deliveries", {
+                        "target":{"session_id":sid}, "action":"start_run",
+                    })["run_id"]
+                else:
+                    rid = app.send(sid, "use " + start)["run_id"]
 
                 def pending():
                     self.assertEqual(app.wait(rid, ("waiting", "completed", "failed"))["status"], "waiting")
@@ -616,8 +639,13 @@ class InternalTools(unittest.TestCase):
                 if review:
                     grant = pending()
                     self.assertEqual(grant["tool_id"], "remote_agent.access")
-                    app.api("POST", f"tool-calls/{grant['id']}/approval",
-                            {"allow":True, "arguments":grant["arguments"]}, token="admin-token", key="grant")
+                    path = f"tool-calls/{grant['id']}/approval"
+                    body = {"allow":True, "arguments":grant["arguments"]}
+                    with self.assertRaises(HTTPError) as denied:
+                        app.api("POST", path, body, token="approve-token", key="ordinary")
+                    self.assertEqual(denied.exception.code, 403)
+                    denied.exception.close()
+                    app.api("POST", path, body, token="admin-token", key="grant")
                 self.assertEqual(app.wait(rid)["status"], "completed")
                 action = app.api("GET", f"runs/{rid}/tool-calls")[-1]
                 self.assertEqual(action["arguments"], arguments)

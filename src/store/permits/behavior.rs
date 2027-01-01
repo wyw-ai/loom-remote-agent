@@ -121,7 +121,7 @@ impl Store {
             if let Some(v) = replay(c,owner,"behavior.message",Some(cid),&spec)? {
                 return Ok(serde_json::from_str(&v)?);
             }
-            let mut o = conversation(c, run, true)?
+            let mut o = origin(c, run)?
                 .ok_or_else(|| conflict("behavior changes require a current user message"))?;
             if o["single"] != true {
                 return Err(conflict("wait for an unambiguous message"));

@@ -284,11 +284,6 @@ body:not(:has(#empty-state:not([hidden]))) #capability-prompts { display: none; 
 #work-usage-total { color: var(--accent-ink); font-variant-numeric: tabular-nums; }
 #work-usage-total:empty { display: none; }
 #work-nav button:hover:enabled, #work-nav #work-refresh:hover:enabled { color: var(--accent-ink); }
-#work-target {
-  border:0; background:var(--soft); border-radius:var(--pill); padding:6px 12px;
-  margin-inline: 6px auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-  color: var(--muted); font-size: var(--text-sm);
-}
 .matter-link, #work-summary, .matter-actions {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
 }

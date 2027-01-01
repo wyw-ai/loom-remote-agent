@@ -480,6 +480,7 @@ impl Store {
         ")?;
         native::migrate_dispatch_routes(&migration)?;
         matter::workflow::migrate_direct_messages(&migration)?;
+        permits::migrate_native_questions(&migration)?;
         migration.commit()?;
         Ok(Self {
             journal,
