@@ -15,6 +15,8 @@ const KIND: &str = "tool_permission";
 #[derive(Default)]
 pub(crate) struct ReplyContext {
     pub external: bool,
+    pub has_input: bool,
+    pub waiting_for_reply: bool,
     pub pending: Vec<Value>,
 }
 fn conflict(s: &str) -> StoreError {
@@ -213,12 +215,49 @@ pub(super) fn pending_sessions(
     owner: &str,
     agent: &str,
 ) -> Result<std::collections::HashSet<String>> {
-    Ok(rows(c, owner, agent)?
-        .into_iter()
-        .filter(|r| r["pending"] == true && r["proposal"]["event"].is_string())
-        .filter_map(|r| r["proposal"]["session_id"].as_str().map(str::to_owned))
-        .collect())
+    let stmt = c.prepare(
+        "SELECT DISTINCT json_extract(doc,'$.proposal.session_id') FROM objects
+         WHERE kind='tool_permission' AND owner=? AND parent=?
+           AND CAST(json_extract(doc,'$.pending') AS TEXT) IN ('1','true')
+           AND json_extract(doc,'$.proposal.event') IS NOT NULL
+           AND json_extract(doc,'$.proposal.session_id') IS NOT NULL",
+    )?;
+    Ok(stmt
+        .query_map([owner, agent], |r| r.get::<_, String>(0))?
+        .collect::<std::result::Result<_, _>>()?)
 }
+
+pub(super) fn awaiting_reply(c: &Connection, owner: &str, agent: &str, sid: &str) -> Result<bool> {
+    Ok(pending_sessions(c, owner, agent)?.contains(sid))
+}
+
+// Only unanswered questions follow the same Matter to its next Session.
+// Keep the adapter's conversation and the original evidence unchanged.
+pub(super) fn handoff(
+    c: &Connection,
+    owner: &str,
+    agent: &str,
+    old: &str,
+    next: &str,
+) -> Result<()> {
+    for mut row in rows(c, owner, agent)? {
+        if row["pending"] != true {
+            continue;
+        }
+        let proposal = &mut row["proposal"];
+        if proposal["session_id"] != old || !proposal["event"].is_string() {
+            continue;
+        }
+        let event = load(c, owner, "event", field(proposal, "event")?)?;
+        if event["_behavior_input"] == true && proposal["conversation"] == old {
+            proposal["conversation"] = next.into();
+        }
+        proposal["session_id"] = next.into();
+        save(c, KIND, &row)?;
+    }
+    Ok(())
+}
+
 fn same_context(row: &Value, run: &Value, o: &Value) -> bool {
     let p = &row["proposal"];
     row["pending"] == true
@@ -305,13 +344,18 @@ impl Store {
             Ok(v)
         })
     }
-    pub(crate) fn has_conversation(&self, run: &Value) -> Result<bool> {
-        self.read(|c| Ok(origin(c, run)?.is_some()))
-    }
     pub(crate) fn reply_context(&self, run: &Value) -> Result<ReplyContext> {
         self.read(|c| {
             let Some(o) = origin(c, run)? else {
-                return Ok(ReplyContext::default());
+                return Ok(ReplyContext {
+                    waiting_for_reply: awaiting_reply(
+                        c,
+                        field(run, "owner")?,
+                        field(run, "agent_id")?,
+                        field(run, "session_id")?,
+                    )?,
+                    ..Default::default()
+                });
             };
             let external = o["native"] != true;
             let pending = rows(c, field(run, "owner")?, field(run, "agent_id")?)?
@@ -319,7 +363,12 @@ impl Store {
                 .filter(|r| same_context(r, run, &o))
                 .map(visible)
                 .collect();
-            Ok(ReplyContext { external, pending })
+            Ok(ReplyContext {
+                external,
+                has_input: true,
+                waiting_for_reply: false,
+                pending,
+            })
         })
     }
     pub(crate) fn request_tool(&self, run: &Value, review: &Value) -> Result<Value> {

@@ -40,13 +40,20 @@ fn gap(m: &Value) -> Value {
     json!({"matter_id":m["matter_id"],"title":m["title"],"revision":m["revision"]})
 }
 fn overview(c: &Connection, owner: &str, agent: &str) -> Result<Value> {
-    overview_from(c, owner, agent, &workflow::rows(c, owner, agent)?)
+    overview_from(
+        c,
+        owner,
+        agent,
+        &workflow::rows(c, owner, agent)?,
+        &permits::pending_sessions(c, owner, agent)?,
+    )
 }
 pub(super) fn overview_from(
     c: &Connection,
     owner: &str,
     agent: &str,
     rows: &[Value],
+    pending: &std::collections::HashSet<String>,
 ) -> Result<Value> {
     let a = prompt::agent_for_run(c, owner, agent, None)?.0;
     let m = main_for(&a, rows).unwrap_or_default();
@@ -64,7 +71,9 @@ pub(super) fn overview_from(
     view["session_id"] = m["session_id"].clone();
     view["gaps"] = json!(
         rows.iter()
-            .filter(|v| eligible(v) && v["needs_review"] == true)
+            .filter(|v| eligible(v)
+                && v["needs_review"] == true
+                && !pending.contains(v["session_id"].as_str().unwrap_or_default()))
             .map(gap)
             .collect::<Vec<_>>()
     );
@@ -268,7 +277,15 @@ pub(in crate::store) fn admitted(
     Ok(())
 }
 
+// A conversational request belongs to this Session. Leave admission open for
+// replies and real events, but do not invent an input while the user decides.
+fn awaiting_reply(c: &Connection, owner: &str, m: &Value) -> Result<bool> {
+    permits::awaiting_reply(c, owner, field(m, "agent_id")?, field(m, "session_id")?)
+}
 fn blocked(c: &Connection, owner: &str, m: &Value) -> Result<bool> {
+    Ok(awaiting_reply(c, owner, m)? || pending_input(c, owner, m)?)
+}
+fn pending_input(c: &Connection, owner: &str, m: &Value) -> Result<bool> {
     let sid = field(m, "session_id")?;
     Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM operation_watches WHERE owner=? AND due IS NOT NULL AND json_extract(doc,'$.session_id')=?) OR EXISTS(SELECT 1 FROM wakeups WHERE owner=? AND due IS NOT NULL AND json_extract(doc,'$.session_id')=? AND json_extract(doc,'$.matter_kind') IS NULL) OR EXISTS(SELECT 1 FROM matter_inbox WHERE owner=? AND agent=? AND mid=? AND consumed=0)",
         params![owner,sid,owner,sid,owner,field(m,"agent_id")?,field(m,"matter_id")?],|r|r.get(0))?)
@@ -284,7 +301,7 @@ fn arrange(c: &Connection, owner: &str, run: &mut Value, m: &Value, args: &Value
         || blocked(c, owner, m)?
     {
         return Err(conflict(
-            "Arrange only active work without another pending input, timer or callback.",
+            "Arrange only active work without a pending decision, input, timer or callback.",
         ));
     }
     let next = text(args, "next", 2048)?;
@@ -412,13 +429,13 @@ pub(in crate::store) fn finished(c: &Connection, run: &Value) -> Result<()> {
     {
         return Ok(());
     }
-    if run["status"] != "completed" {
+    if run["status"] != "completed" || awaiting_reply(c, owner, &m)? {
         return Ok(());
     }
     if run["goal_completed"] == true
         && (eligible(&m) || m["status"] == "completed")
         && run["goal_evidence"].is_string()
-        && !blocked(c, owner, &m)?
+        && !pending_input(c, owner, &m)?
     {
         clear(c, owner, &mut m)?;
         m["status"] = "completed".into();
@@ -433,7 +450,7 @@ pub(in crate::store) fn finished(c: &Connection, run: &Value) -> Result<()> {
         bump(c, owner, &mut m)?;
     }
     let mut gap = false;
-    if eligible(&m) && !blocked(c, owner, &m)? {
+    if eligible(&m) && !pending_input(c, owner, &m)? {
         let proposal = &run["arrangement"];
         if proposal["next"].is_string()
             && proposal["revision"] == m["revision"]
@@ -496,8 +513,12 @@ pub(in crate::store) fn finished(c: &Connection, run: &Value) -> Result<()> {
 // Only the personal Session sees this bounded, non-message projection.
 fn brief(c: &Connection, owner: &str, agent: &str) -> Result<Value> {
     let mut items = vec![];
+    let pending = permits::pending_sessions(c, owner, agent)?;
     for m in workflow::rows(c, owner, agent)? {
-        if m["initiative_work"] != true || workflow::closed(&m) {
+        if m["initiative_work"] != true
+            || workflow::closed(&m)
+            || pending.contains(field(&m, "session_id")?)
+        {
             continue;
         }
         let mut v = gap(&m);
@@ -506,7 +527,7 @@ fn brief(c: &Connection, owner: &str, agent: &str) -> Result<Value> {
         v["due_at"] = m["due_at"].clone();
         let missing = eligible(&m)
             && m["needs_review"] == true
-            && !blocked(c, owner, &m)?
+            && !pending_input(c, owner, &m)?
             && !active(c, owner, field(&m, "session_id")?)?;
         v["needs_review"] = missing.into();
         if missing && m["work_source"] == "ra" {
@@ -569,9 +590,11 @@ impl Store {
             let Some(m)=current(c,field(&run,"owner")?,field(&run,"session_id")?)? else{return Ok(Value::Null)};
             if m["agent_id"]!=run["agent_id"] || m["matter_id"]!=run["matter_id"]{return Ok(Value::Null)}
             let p=&run["arrangement"];
-            let waiting=eligible(&m)&&blocked(c,field(&run,"owner")?,&m)?;
+            let owner=field(&run,"owner")?;
+            let decision=eligible(&m)&&awaiting_reply(c,owner,&m)?;
+            let waiting=decision || (eligible(&m)&&pending_input(c,owner,&m)?);
             let arranged=!waiting && eligible(&m) && p["revision"]==m["revision"] && p["next"].is_string();
-            Ok(json!({"status":if waiting{json!("waiting_event")}else{m["status"].clone()},
+            Ok(json!({"status":if decision{json!("waiting_user")}else if waiting{json!("waiting_event")}else{m["status"].clone()},
                 "private_review":private_review(&m,&run),
                 "managed":m["initiative_work"]==true && m["completion_condition"].is_string(),
                 "waiting":waiting,"transferred":run["transferred_to"].is_string(),"arranged":arranged,
@@ -630,11 +653,17 @@ impl Store {
             }
         } else if !eligible(&m) || !m["next"].is_string() {
             return drop_timer();
+        } else if awaiting_reply(c, owner, &m)? {
+            // A decision supersedes even an already scheduled continuation.
+            // Its real reply can make a fresh plan. Do not poll the timer.
+            clear(c, owner, &mut m)?;
+            bump(c, owner, &mut m)?;
+            return Ok(false);
         }
         if active(c, owner, &sid)? {
             return defer(5);
         }
-        if blocked(c, owner, &m)? {
+        if pending_input(c, owner, &m)? {
             return defer(15);
         }
         let t = now(c)?;

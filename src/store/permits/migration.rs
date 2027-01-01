@@ -1,14 +1,13 @@
-//! Convert only unanswered, single-tool native reviews. The resumed Run
-//! receives a pending proposal, never an approval or an executed tool.
+//! Repair unanswered single-tool reviews without authorizing or invoking the tool.
 use super::*;
 
 pub(in crate::store) fn migrate_native_questions(c: &Connection) -> Result<()> {
-    if c.execute(
+    let migrate_native = c.execute(
         "INSERT INTO instance_settings(name,value) VALUES('native_tool_questions_v1','1') ON CONFLICT(name) DO NOTHING",
         [],
-    )? == 0 {
-        return Ok(());
-    }
+    )? != 0;
+    // Recheck the small set of open reviews at startup: another replica may
+    // still have produced one while a rolling upgrade was in progress.
     let calls = fetch_many(c, "SELECT a.doc FROM objects a JOIN objects r ON r.owner=a.owner AND r.kind='run' AND r.id=a.parent
         WHERE a.kind='tool_call' AND json_extract(a.doc,'$.tool_id')='remote_agent.access'
         AND json_extract(a.doc,'$.status')='awaiting_approval' AND json_extract(r.doc,'$.status')='waiting'", [])?;
@@ -28,9 +27,10 @@ pub(in crate::store) fn migrate_native_questions(c: &Connection) -> Result<()> {
             continue;
         }
         let Some(mut proposal) = origin(c, &run)? else {
+            release_duplicate_continuation(c, &mut run, &mut call)?;
             continue;
         };
-        if proposal["native"] != true || proposal["source"] != "user" {
+        if !migrate_native || proposal["native"] != true || proposal["source"] != "user" {
             continue;
         }
         let agent = field(&run, "agent_id")?;
@@ -55,6 +55,55 @@ pub(in crate::store) fn migrate_native_questions(c: &Connection) -> Result<()> {
         work::queue_awakened(c, &mut run)?;
     }
     Ok(())
+}
+
+// A legacy timer could issue a second request *ahead* of the user's
+// reply. Retire only that redundant turn. The inbox will consume the
+// original event normally, retaining the reply delegation and provenance.
+fn release_duplicate_continuation(c: &Connection, run: &mut Value, call: &mut Value) -> Result<()> {
+    let input = &run["input"];
+    if input["source"] != "loom"
+        || input["type"] != "matter.continue"
+        || !input["wakeup_id"].is_string()
+        || !run["matter_id"].is_string()
+        || input["matter_id"] != run["matter_id"]
+        || input["agent_id"] != run["agent_id"]
+        || run["inputs"]
+            .as_array()
+            .is_none_or(|v| v.len() != 1 || v[0]["id"] != input["id"])
+        || !run["reply_id"].is_null()
+        || run["context_wait"].is_object()
+        || run["context_branch"].is_object()
+        || call["arguments"]["operation"].as_str().unwrap_or("acquire") != "acquire"
+    {
+        return Ok(());
+    }
+    let review = &call["access_review"];
+    let (Some(key), Some(member)) = (review["ref"].as_str(), review["members"][0].as_str()) else {
+        return Ok(());
+    };
+    let Some(row) = current(
+        c,
+        field(run, "owner")?,
+        field(run, "agent_id")?,
+        key,
+        member,
+    )?
+    else {
+        return Ok(());
+    };
+    if row["pending"] != true
+        || row["status"] != "ask"
+        || !row["proposal"]["event"].is_string()
+        || row["proposal"]["session_id"] != run["session_id"]
+    {
+        return Ok(());
+    }
+    let reason = "Superseded by an existing conversation permission request";
+    call["status"] = "cancelled".into();
+    call["stop_reason"] = reason.into();
+    save(c, "tool_call", call)?;
+    work::cancel_internal(c, run, reason)
 }
 
 #[cfg(test)]

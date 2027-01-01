@@ -124,6 +124,25 @@ pub(super) fn clear_progress_request(run: &mut Value) {
     }
 }
 
+// For an internal turn that no longer has work to do. Callers must
+// establish that no external operation or reply needs cancellation.
+pub(super) fn cancel_internal(c: &Connection, run: &mut Value, reason: &str) -> Result<()> {
+    clear_progress_request(run);
+    run["status"] = "cancelled".into();
+    run["stop_reason"] = reason.into();
+    run["finished_us"] = chrono::Utc::now().timestamp_micros().into();
+    run["version"] = (run["version"].as_u64().unwrap_or_default() + 1).into();
+    delivery::clear_lease(c, field(run, "id")?, false)?;
+    save(c, "run", run)?;
+    emit(
+        c,
+        field(run, "owner")?,
+        "run.cancelled",
+        json!({"run_id":run["id"],"session_id":run["session_id"]}),
+    )?;
+    Ok(())
+}
+
 pub(super) fn queue_awakened(c: &Connection, run: &mut Value) -> Result<()> {
     let rid = field(run, "id")?.to_owned();
     run["status"] = json!("queued");

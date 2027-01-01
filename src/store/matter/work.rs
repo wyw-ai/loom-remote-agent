@@ -538,7 +538,8 @@ fn feed_in(
     let mut sessions = HashMap::new();
     let private = scope("private", &json!(agent));
     let all = rows(c, owner, agent)?;
-    let initiative = initiative::overview_from(c, owner, agent, &all)?;
+    let awaiting = crate::store::permits::pending_sessions(c, owner, agent)?;
+    let initiative = initiative::overview_from(c, owner, agent, &all, &awaiting)?;
     for m in all {
         let id = field(&m, "matter_id")?.to_owned();
         let channel = if m["work_scope"] == private {
@@ -551,7 +552,13 @@ fn feed_in(
         } else {
             continue;
         };
-        let item = summary(&m, channel);
+        let mut item = summary(&m, channel);
+        if item["status"] == "active" && awaiting.contains(field(&m, "session_id")?) {
+            item["status"] = "waiting_user".into();
+            item["needs_review"] = false.into();
+            item["due_at"] = Value::Null;
+            item["next"] = Value::Null;
+        }
         if m["reception"] != true {
             list.push(item.clone())
         }

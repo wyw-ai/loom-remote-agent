@@ -1,6 +1,7 @@
 """Tool permissions through existing event and delivery APIs on an isolated RA."""
 import json
 import unittest
+from threading import Event
 from urllib.error import HTTPError
 
 from acceptance_context import Provider, answer, tool
@@ -298,9 +299,29 @@ class EventAccess(unittest.TestCase):
         self.assertEqual(decision["status"], "ask")
         self.assertFalse(decision["pending"])
 
-    def test_matter_plain_reply_can_be_forwarded_to_the_requesting_matter(self):
+    def plain_reply_during_review(self, text, operation):
         question, request_id = self.request_in_matter()
         mid = question["matter_id"]
+        pending = self.api("GET", self.work)
+        original, = pending["matters"]
+        self.assertEqual(original["status"], "waiting_user")
+        self.assertFalse(original["needs_review"])
+        self.assertFalse(pending["initiative"]["gaps"])
+
+        # A different, unfinished commitment causes a real main Matter review.
+        # Let its model try to resume the waiting task with a current revision.
+        self.provider.respond = scripted(
+            tool("remote_agent_dispatch", {
+                "operation": "start_matter", "placement": "current",
+                "title": "核对报告", "goal": "整理报告", "evidence_refs": [],
+            }),
+            answer("unfinished"),
+        )
+        other = self.api("POST", self.work, {"content": "另外整理报告"}, key="another")
+        self.wait_completed(other["run_id"])
+        gap, = self.api("GET", self.work)["initiative"]["gaps"]
+        self.assertEqual(gap["matter_id"], other["matter_id"])
+        reviewing, replied = Event(), Event()
 
         def forward(payload):
             messages = payload["messages"]
@@ -315,22 +336,63 @@ class EventAccess(unittest.TestCase):
         def decide(payload):
             system = " ".join(m["content"] for m in payload["messages"] if m["role"] == "system")
             self.assertIn(request_id, system)
-            return access("allow", request_id)
+            return access(operation, request_id)
 
-        self.provider.respond = scripted(forward, answer("Forwarded"), decide, answer("Granted"))
+        response = "已获授权" if operation == "allow" else "本次不查"
+        conversation = scripted(
+            forward, answer("Forwarded"), decide,
+            tool("send_direct_message", {"to": "owner", "content": response, "end_turn": True}),
+        )
+
+        def respond(payload):
+            if "Private main Matter" not in payload["messages"][0]["content"]:
+                return conversation(payload)
+            if reviewing.is_set():
+                return answer("leave it with the user")
+            self.assertNotIn(request_id, str(payload["messages"]))
+            reviewing.set()
+            self.assertTrue(replied.wait(10))
+            return tool("remote_agent_dispatch", {
+                "operation": "resume_matter", "matter_id": mid,
+                "expected_revision": original["revision"], "instruction": "继续查进度",
+            })
+
+        self.provider.respond = respond
         # The UI sends only a plain message. Neither an approval API nor a
         # Matter ID, request ID or quote accompanies the user's decision.
-        reception = self.api("POST", self.work, {"content": "可以，继续吧"}, key="agree")
+        try:
+            self.assertTrue(reviewing.wait(15), self.provider.errors)
+            reception = self.api("POST", self.work, {"content": text}, key="reply")
+        finally:
+            replied.set()
         source = self.wait_completed(reception["run_id"])
         self.assertNotEqual(reception["matter_id"], mid)
         self.assertEqual(source["transferred_to"], mid)
         dispatch, = self.api("GET", f"runs/{source['id']}/tool-calls")
         recipient = self.wait_completed(dispatch["result"]["run_id"])
         self.assertEqual(recipient["transferred_from_run_id"], source["id"])
+        self.assertEqual(recipient["input"]["id"], source["input"]["id"])
         self.assertEqual(recipient["matter_id"], mid)
+        reply = self.api("GET", self.work)["items"][-1]
+        self.assertEqual((reply["role"], reply["content"], reply["matter_id"]),
+                         ("assistant", response, mid))
+        self.assertFalse(self.api("GET", "access-requests?agent_id=helper", token="admin-token"))
+        runs = self.api("GET", "runs?agent_id=helper")
+        self.assertCountEqual([r["input"]["type"] for r in runs if r.get("matter_id") == mid],
+                              ["user.message", "matter.transfer"])
+        review, = [r for r in runs if r["input"]["type"] == "matter.review"]
+        resume, = self.api("GET", f"runs/{review['id']}/tool-calls")
+        self.assertEqual(resume["arguments"]["operation"], "resume_matter")
+        self.assertFalse((resume.get("result") or {}).get("scheduled"))
         decision = self.state()
-        self.assertEqual(decision["status"], "allow")
+        self.assertEqual(decision["status"], "allow" if operation == "allow" else "ask")
         self.assertFalse(decision["pending"])
+
+    def test_matter_plain_reply_can_be_forwarded_to_the_requesting_matter(self):
+        self.plain_reply_during_review("可以", "allow")
+
+    def test_matter_plain_refusal_during_review_does_not_reopen_approval(self):
+        self.plain_reply_during_review("这次不用了", "deny")
 
 
 if __name__ == "__main__":

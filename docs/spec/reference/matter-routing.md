@@ -35,7 +35,7 @@
 - 登记定时唤醒、等待外部结果或转交时，暂停自动推进 Goal，保留当前轮的已授权工具以便沟通。不因此重试推理。显式安排下一轮、暂停、完成或耗尽轮次时仍按原有生命周期收尾。
 - 外部适配器通过已有授权提交带 `metadata.conversation_id` 的事件，再向 `POST /api/events/{id}/deliveries` 提交 `action=route` 与 `target.agent_id`。可附宿主确认的 `reply_to_event_id` 和允许的 `delivery_contract`。只接受服务端核实的来源。重复提交相同事件返回原始投递，冲突重投不改变原投递。
 - `POST /api/agents/{id}/matters/{matter_id}/status` 带 `expected_revision` 和 `status`。可设为 `active`、`waiting_user`、`waiting_event`、`paused`、`completed`。运行结束不等于事项完成。暂停和完成阻止新的自动办理，仍须保留已收的回执。重新开启后才处理积压。状态只记录进度，选择等待不会凭空建立订阅。
-- `POST /api/agents/{id}/matters/{matter_id}/handoff` 在原会话空闲时按版本交接。保留目标、标题、事件和收件历史，未读来信、定时提醒和[外部操作跟进](event-catalog.md#operation-follow-up)改由新会话接收。可附有原事件依据的 `opening` 办理说明。新会话不复制整份旧历史或旧授权。新投递时按当前可用工具重新核验。旧会话不可再次接单。
+- `POST /api/agents/{id}/matters/{matter_id}/handoff` 在原会话空闲时按版本交接。保留目标、标题、事件和收件历史，未读来信、定时提醒和[外部操作跟进](event-catalog.md#operation-follow-up)改由新会话接收。可附有原事件依据的 `opening` 办理说明。同一事项交接时，待答的权限问题随未读来信转移，保留原申请、原事件和外部对话标识。新会话不复制整份旧历史或旧授权。新投递时按当前可用工具重新核验。旧会话不可再次接单。
 
 回归覆盖见 `tests/acceptance_work.py`、`tests/acceptance_matter.py` 和 `tests/acceptance_operation_follow_up.py`。切换模式、交接后引用、外部事件重放、相同会话标识跨来源或账号等情况都须独立验证。
 

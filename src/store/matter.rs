@@ -257,6 +257,7 @@ impl Store {
                 VALUES(?,?,?,?,?,?)",params![owner,agent,mid,rev+1,old,sid])?;
             move_wakeups(c,owner,agent,old,&sid)?;
             operation::handoff(c,owner,agent,old,&sid)?;
+            permits::handoff(c,owner,agent,old,&sid)?;
             matter["previous_session_id"]=json!(old);
             matter["session_id"]=json!(sid);
             matter["revision"]=json!(rev+1);

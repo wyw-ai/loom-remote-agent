@@ -213,7 +213,14 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
         return Ok(receipt);
     }
     if review["needs_admin"] == true {
-        if call["status"] != "approved" && app.db.has_conversation(run)? {
+        // A timer or a review cannot answer a conversation's question. Do
+        // not park the Session in admin approval in front of the real reply.
+        let reply = app.db.reply_context(run)?;
+        if call["status"] != "approved" && reply.waiting_for_reply {
+            return Ok(json!({"status":"ask", "pending":true, "changed":false,
+                "next":"A decision is already pending in the original conversation. End this turn. Do not ask again, decide, or schedule a retry."}));
+        }
+        if call["status"] != "approved" && reply.has_input {
             let mut row = app.db.request_tool(run, &review)?;
             row.as_object_mut().unwrap().remove("id");
             row["next"] = json!(if row["pending"] != true {

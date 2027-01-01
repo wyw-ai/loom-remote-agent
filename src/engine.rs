@@ -986,7 +986,10 @@ async fn step(app: &App, w: &Work) -> Result<()> {
         app.catalog
             .describe_hosts(run, &session, &mut directory, baseline.is_none());
         let reply = app.db.reply_context(run)?;
-        if reply.external || !reply.pending.is_empty() {
+        if reply.waiting_for_reply {
+            pending_hint = Some("A permission question is pending. This input is not a user reply. Do not resolve or repeat the request, or schedule another attempt. Leave the decision to the original conversation.".into());
+        }
+        if reply.external || !reply.pending.is_empty() || reply.waiting_for_reply {
             directory.retain(|t| t["id"] != "ask_user");
         }
         if let [row] = reply.pending.as_slice()

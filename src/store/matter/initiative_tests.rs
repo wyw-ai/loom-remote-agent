@@ -67,6 +67,215 @@ fn propose(db: &Store, w: &Work) {
     assert_eq!(db.goal_matter_state(w).unwrap()["arranged"], true);
     assert_eq!(db.deliver_due_wakeups(None).unwrap(), 0);
 }
+fn ask(db: &Store, w: &Work) -> Result<Value> {
+    let row = db.request_tool(
+        &w.run,
+        &json!({"ref":"admin","members":["remote_agent.track"],"reason":"check progress"}),
+    )?;
+    assert_eq!(row["pending"], true);
+    Ok(row)
+}
+
+#[test]
+fn conversational_decision_holds_goal_and_plans_until_real_reply() -> Result<()> {
+    let (db, w, m) = setup();
+    propose(&db, &w);
+    let row = ask(&db, &w)?;
+    let state = db.goal_matter_state(&w)?;
+    assert_eq!(state["status"], "waiting_user");
+    assert_eq!(state["arranged"], false);
+    assert!(
+        call(
+            &db,
+            &w,
+            "control",
+            json!({"operation":"arrange","next":"continue"})
+        )
+        .is_err()
+    );
+    db.finish(&w, "completed", json!({}))?;
+    let view = db.initiative("u", "reader", None)?;
+    assert_eq!(view["gaps"], json!([]));
+    assert!(view["gap_at"].is_null());
+    assert_eq!(db.deliver_due_wakeups(None)?, 0);
+
+    let mid = field(&m, "matter_id")?;
+    let matter = db.matters("u", "reader", Some(mid))?;
+    let next = db.handoff_matter(
+        "u",
+        "reader",
+        mid,
+        &json!({"expected_revision":matter["revision"]}),
+    )?;
+    assert_ne!(next["session_id"], w.run["session_id"]);
+    db.post_work(
+        "u",
+        "reader",
+        &json!({"content":"yes","matter_id":m["matter_id"]}),
+        "approve",
+        None,
+    )?;
+    let reply = db.claim("test", 120)?.unwrap();
+    assert_eq!(reply.run["session_id"], next["session_id"]);
+    db.channel_decision(
+        &reply.run,
+        &json!({"operation":"allow","request_id":row["request_id"]}),
+        "decision",
+    )?;
+    assert_eq!(db.goal_matter_state(&reply)?["waiting"], false);
+    propose(&db, &reply);
+    db.finish(&reply, "completed", json!({}))?;
+    assert_eq!(db.deliver_due_wakeups(None)?, 1);
+    assert_eq!(
+        db.claim("test", 120)?.unwrap().run["input"]["type"],
+        CONTINUE
+    );
+    Ok(())
+}
+
+#[test]
+fn upgrade_releases_only_the_duplicate_timer_review_ahead_of_a_real_reply() -> Result<()> {
+    for member in ["remote_agent.track", "remote_agent.apply"] {
+        let (db, user, m) = setup();
+        propose(&db, &user);
+        db.finish(&user, "completed", json!({}))?;
+        assert_eq!(db.deliver_due_wakeups(None)?, 1);
+        let w = db.claim("timer", 120)?.unwrap();
+        assert_eq!(w.run["input"]["type"], CONTINUE);
+        // Reconstruct the old ordering: a timer was admitted despite the question.
+        let row = ask(&db, &user)?;
+        let call = db.record_call(&w,"tool_call",json!({"tool_id":"remote_agent.access","entry":"direct","status":"awaiting_approval",
+            "arguments":{"operation":"acquire"},"access_review":{"ref":"admin","members":[member],"needs_admin":true}}))?;
+        let id = field(&call, "id")?;
+        db.finish(
+            &w,
+            "waiting",
+            json!({"waiting_for":[id],"pending_batch":[{"id":id}]}),
+        )?;
+        let input = db.post_work(
+            "u",
+            "reader",
+            &json!({"content":"yes","matter_id":m["matter_id"]}),
+            "approve",
+            None,
+        )?;
+        assert_eq!(input["state"], "queued");
+        db.tx(|c| {
+            permits::migrate_native_questions(c)?;
+            permits::migrate_native_questions(c)
+        })?;
+        let duplicate = member == "remote_agent.track";
+        assert_eq!(
+            db.get("u", "tool_call", id)?["status"],
+            if duplicate {
+                "cancelled"
+            } else {
+                "awaiting_approval"
+            }
+        );
+        assert_eq!(
+            db.get("u", "run", field(&w.run, "id")?)?["status"],
+            if duplicate { "cancelled" } else { "waiting" }
+        );
+        assert_eq!(
+            db.deliver_waiting_matters(None)?,
+            if duplicate { 1 } else { 0 }
+        );
+        if duplicate {
+            let reply = db.claim("reply", 120)?.unwrap();
+            assert_eq!(reply.run["input"]["id"], input["event_id"]);
+            assert_eq!(
+                db.reply_context(&reply.run)?.pending[0]["request_id"],
+                row["request_id"]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn stale_gap_cannot_reopen_a_decision_or_spin_an_empty_review() -> Result<()> {
+    let (db, w, m) = setup();
+    db.finish(&w, "completed", json!({}))?;
+    let init = db.initiative("u", "reader", None)?;
+    let resume = json!({"operation":"resume_matter","matter_id":m["matter_id"],"expected_revision":init["gaps"][0]["revision"],"instruction":"continue"});
+    assert!(resume["expected_revision"].is_number());
+    ask(&db, &w)?;
+    assert_eq!(db.initiative("u", "reader", None)?["gaps"], json!([]));
+    force(&db, REVIEW);
+    assert_eq!(db.deliver_due_wakeups(None)?, 0);
+    assert!(db.initiative("u", "reader", None)?["gap_at"].is_null());
+    assert!(db.claim("test", 120)?.is_none());
+
+    // A regular private review can still run, but cannot see or resume the stale gap.
+    db.tx(|c| {
+        let mut main = lookup(c, "u", "reader", field(&init, "main_id")?)?;
+        main["initiative"]["earliest_at"] = json!(0);
+        workflow::persist(c, "u", &main)
+    })?;
+    force(&db, REVIEW);
+    assert_eq!(db.deliver_due_wakeups(None)?, 1);
+    let main = db.claim("test", 120)?.unwrap();
+    assert_eq!(
+        db.inspect_initiative(&main.run)?["overview"]["work"],
+        json!([])
+    );
+    assert!(call(&db, &main, "dispatch", resume).is_err());
+    assert_eq!(db.deliver_due_wakeups(None)?, 0);
+    Ok(())
+}
+
+#[test]
+fn preexisting_continuation_is_retired_instead_of_polling_a_decision() -> Result<()> {
+    let (db, w, m) = setup();
+    propose(&db, &w);
+    db.finish(&w, "completed", json!({}))?;
+    ask(&db, &w)?;
+    assert_eq!(db.deliver_due_wakeups(None)?, 0);
+    let matter = db.matters("u", "reader", Some(field(&m, "matter_id")?))?;
+    assert!(matter["next"].is_null() && matter["due_at"].is_null());
+    assert!(db.claim("test", 120)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn behavior_request_still_accepts_real_events_without_starting_a_review() -> Result<()> {
+    let (db, w, m) = setup();
+    db.edit_behavior(
+        "u",
+        "reader",
+        None,
+        &json!({"description":"publish ledger","status":"ask"}),
+        "edit",
+    )?;
+    let row = db.behavior_action(
+        &w.run,
+        &json!({"operation":"acquire","description":"publish ledger","reason":"ledger ready"}),
+        "publish",
+    )?;
+    assert_eq!(row["pending"], true);
+    db.finish(&w, "completed", json!({}))?;
+    let event = db.post_event(
+        "u",
+        json!({"type":"ledger.changed","source":"user","content":"revision 2"}),
+        None,
+    )?;
+    db.post_matter_input(
+        "u",
+        "reader",
+        field(&m, "matter_id")?,
+        &json!({"event_id":event["id"]}),
+        None,
+    )?;
+    let work = db.claim("test", 120)?.unwrap();
+    assert_eq!(work.run["session_id"], w.run["session_id"]);
+    assert_eq!(work.run["input"]["id"], event["id"]);
+    assert_eq!(db.goal_matter_state(&work)?["status"], "waiting_user");
+    db.finish(&work, "completed", json!({}))?;
+    assert_eq!(db.initiative("u", "reader", None)?["gaps"], json!([]));
+    Ok(())
+}
+
 #[test]
 fn only_success_commits_arrangement_and_handoff_keeps_one_wake_and_goal() {
     let (db, w, m) = setup();

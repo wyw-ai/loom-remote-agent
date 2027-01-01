@@ -32,19 +32,7 @@ fn stop(c: &Connection, run: &mut Value, reason: &str) -> Result<()> {
     if !run["context_branch"].is_object() {
         return Err(conflict("invalid branch"));
     }
-    run["status"] = "cancelled".into();
-    run["stop_reason"] = reason.into();
-    run["finished_us"] = chrono::Utc::now().timestamp_micros().into();
-    run["version"] = (run["version"].as_u64().unwrap_or_default() + 1).into();
-    delivery::clear_lease(c, field(run, "id")?, false)?;
-    save(c, "run", run)?;
-    emit(
-        c,
-        field(run, "owner")?,
-        "run.cancelled",
-        json!({"run_id":run["id"],"session_id":run["session_id"]}),
-    )?;
-    Ok(())
+    work::cancel_internal(c, run, reason)
 }
 fn cancel(c: &Connection, wait: &mut Value) -> Result<()> {
     if wait["status"] == "cancelled" {
