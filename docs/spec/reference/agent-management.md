@@ -10,13 +10,61 @@
 
 | Action | 参数与用途 |
 | --- | --- |
-| `inspect` | `resource` 取 `agent`、`session`、`run`、`capability` 或 `runtime`。省略目标查列表，给 `target` 读对象。用 `view` 选择所需信息，`query`、`cursor`、`limit` 按需查询和翻页。 |
+| `inspect` | `resource` 取 `agent`、`session`、`run`、`capability` 或 `runtime`。本机按事项工作的 Agent 还可查 `matter`。省略目标查列表，给 `target` 读对象。用 `view` 选择所需信息，`query`、`cursor`、`limit` 按需查询和翻页。 |
 | `access` | 单独调用。用 `operation=acquire`、`ref` 和 `actions` 接入工具，若待询问则给出 `reason` 并保留 `request_id`。本机可提交可信用户的决定。对外委托只可申请。 |
 | `preview` | `resource`、`operation`，按操作传 `target`、`desired` 或 `revision`。仅试算，解析真实模型、应用与可委托范围，返回缺项、候选或可提交的 `plan_ref`。 |
 | `apply` | 只交 `plan_ref`。重新检查权限、计划与修订，返回保存结果。过期或冲突须重新预览。 |
 | `dispatch` | 给 `target` 和 `content` 交办，可附 `occasion_key` 区分场合。或给 `session_id` 和 `content` 续办。同一请求只能选其中一种。受理后保留 `operation_id`。 |
 | `control` | 对 `run_id` 执行 `stop` 或 `continue`，继续可给 `input`。用 `refresh_catalog` 和连接实例 ID `target` 刷新候选目录。 |
 | `track` | 用 `operation_id` 或 `run_id` 核对结果。用 `view=runs` 或 `events` 查可见范围内的记录。本机直接调用可传 `wait=true`，等待时释放 worker，最多等 90 秒后返回当前状态。处理中继续查询原操作，避免重复交办。 |
+
+<a id="work-mode"></a>
+
+### 按事项工作
+
+新建 Agent 默认 `work_mode=matter`，也可选 `session` 逐会话工作。原有定义缺少该字段时沿用 `session`。工作方式与 `capability_mode` 独立。管理其他 Agent 时，可在创建或更新的 `desired` 中传 `work_mode`。例如先预览 `{"resource":"agent","operation":"update","target":"<Agent ID>","desired":{"work_mode":"matter"}}`，核对后提交 `plan_ref`。切换从后续新工作生效，已有运行按接收时的工作方式继续，原会话、事项和回程仍保留。对外委托修改时，发布方须用 `fields` 明确允许 `work_mode`。
+
+本机普通 Agent 在事项模式下通过以下四个现有动作处理自己的工作，无需申请管理权限。宿主的基础工具禁用项和内置工具上限仍有效。以下参数只用于当前 Agent 和当前场合，不传 `target` 或 `session_id`。外部 OIS 调用方不能代替接收方认领、改状态或取件。
+
+| 调用 | 用法与回执 |
+| --- | --- |
+| `remote_agent_inspect({"resource":"matter","view":"list"})` | 查当前场合的事项摘要，用 `query`、`cursor`、`limit` 筛选和翻页。`view=get` 查当前事项，可给 `matter_id` 查同场合事项的状态和修订。只有当前事项附带自己的完整目标。主 Matter 回看时，查询概览内的其他事项只返回同一份可见摘要，标为 `summary_only=true`，保留原事项的会话与消息边界。 |
+| `remote_agent_dispatch({"operation":"start_matter","title":"发布核对","goal":"核对上线结果","evidence_refs":[]})` | 在接待中认领可延续的新任务。闲聊直接回复。需要分开办理时加 `placement=separate`，只写该事项应收到的目标。可在 `initial_model` 中指定获准的 `model` 和 `fallbacks`。 |
+| `remote_agent_dispatch({"operation":"forward_to_matter","matter_id":"<事项 ID>","instruction":"补查新版的上线结果"})` | 把本次要求交给同场合已有事项，只投递给它的指令。多条输入时认领或转交须给本轮真实 `event_id`。拆分时 `retain_reply=true` 表示计划自己汇总。核对 `coordinating_matter_id` 和 `coordinating_here`，分清双方的工作，避免重复联系。 |
+| `remote_agent_track({"matter_id":"<事项 ID>","event_id":"<事件 ID>"})` | 查该输入是否仍在排队或已由事项接收。此处不传 `wait`。查办理进展另用 `inspect`，收件和 Run 结束均不代表事项完成。 |
+| `remote_agent_inspect({"resource":"matter","view":"inbox","filter":"marked"})` | 只查本会话可领取的待办摘要。按需用 `filter=all`、`seqs`、`limit` 选择。要领取时调 `remote_agent_control({"operation":"pull_messages","snapshot":"<快照>","seqs":[1]})`，输入在本批工具结果之后送达。须独立处理的来信保留给各自的 Run。 |
+| `remote_agent_control({"operation":"set_matter_status","status":"waiting_user"})` | 设置当前已认领事项的状态。可选 `active`、`waiting_user`、`waiting_event`、`completed` 或 `paused`。指定 `matter_id` 时同时传 `expected_revision`。实际交付后再标完成，恢复办理时设为 `active`。 |
+| `remote_agent_control({"operation":"set_matter_model","matter_id":"<事项 ID>","expected_revision":2,"model":null})` | 设置该事项获准的模型和可选 `fallbacks`，传 `null` 恢复继承，从下一 Run 生效。修订冲突先重读。 |
+
+按[接待与接续规则](matter-routing.md)确定归属。普通 Agent 在事项中查询会话、运行和事件时只能访问当前场合，其他场合的私有记录不会随列表或转交带入。独立会话不能借这些操作打开其他私有接待会话。明确授予的管理权限按各动作分别核验。
+
+**接待、分工与发言。** 认领、转交、安排下一步和更新事项状态不发送消息。Agent 可选择现有授权的渠道和对象。[本人单聊](messages.md#reply)使用内置工具 `send_direct_message`，群聊与其他 Chat 成员使用 `chat_send_message`。原始场合与分工信息帮助决定是否及如何联系，不改变工具授权。发言以对应渠道回执为准。无需给 remote-agent 增加第八个动作。
+
+<a id="ingress"></a>
+
+### 查清自己能收到什么
+
+**事件订阅与自动唤醒。** 先查 `inspect(resource=agent, target=self, view=ingress)`，从当前事项用 `preview(resource=matter, operation=watch_event)` 预演，再 `apply(plan_ref)`。用 `inspect(resource=matter, view=watches)` 核实是否已监听。要查条件、样例与停止方式，可分别检索 `watch_event`、`expected_decisions` 和 `stop_watch`。
+
+沿用七个 Action。本地 `remote_agent_inspect(resource=agent, target=self, view=ingress)` 列出当前 OI 连接可读的就绪事件、实例、结构、修订、样例和查询异常。支持 `query`、`cursor` 和 `limit`。结果不含凭据。即使一个应用没有可调用的 Action，它仍可能发布事件。连接 OIS 不代表已经开放对外交办。
+
+| 想要的结果 | 最短路径 |
+| --- | --- |
+| 自己开发的 OIApp 将来叫醒当前事项 | 应用声明并发布通用 Event。RA 向已选实例订阅并绑定当前事项，不需要外部应用调用 RA 的权限。 |
+| 另一个应用独立给我交办新任务 | 发现已获准调用的固定 `dispatch` 入口，按已发布签名传 `content` 和可选 `occasion_key`。后者帮助分组，无法指定原事项。未开放时说明缺项，不擅自发布入口。 |
+| 等已有操作结果或到点继续 | 沿用[操作号](event-catalog.md#operation-follow-up)和[定时唤醒](contracts.md#wakeups)的可信关联，已有等待时不重复登记。 |
+
+开发发布方时用 `oi.docs` 的 `app=oi, doc=publish-events` 读取[发布示例](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/documentation.md#event-discovery)。应用加载后重查目录。若 `can_bind_here=false`，在接待中先用 `dispatch(operation=start_matter, placement=current, title, goal, evidence_refs=[])` 认领。独立会话仍可跟进自己的操作。
+
+在当前事项调用 `preview(resource=matter, operation=watch_event, desired={connection, instance_ref, event, purpose, once, code, samples, expected_decisions})`。前三项从同一条目录记录取得。`purpose` 只供续办时理解意图，全部条件都要写入 Lua，省略程序会对每条事件返回 `wake`。`once` 默认开启。用 1 至 16 条载荷预演，缺省取契约样例。每个条件单独给一个反例，尤其是满足其他条件的另一对象。预览按顺序返回 `decisions`，并提示取值没有变化的字段。可选的 `expected_decisions` 不符合时不会生成计划。
+
+核对后 `apply(plan_ref)`。只有 `listening` 表示已接通，`connecting` 仍待确认，`fulfilled` 表示本次关注已触发收件。用 `control(operation=set_matter_status, status=waiting_event)` 记录等待并结束本轮。无需轮询。触发后继续原委托，按需要选择通知对象和工具。
+
+`inspect(resource=matter, view=watches)` 查程序、状态、修订、最近判断和累计计数。更新条件沿用前述流程，在 desired 里增加 `watch_id` 与 `expected_revision`。更换来源或事件修订须先核对缺口，停止旧关注再新建。`control` 的 `pause_watch`、`resume_watch`、`stop_watch` 都带关注标识和修订。用 `track(matter_id, event_id=last_event_id)` 查收件结果。外部发送结果以原入口的回执为准。
+
+`inspect(resource=matter, view=usage)` 汇总当前事项历次会话，`inspect(resource=agent, target=self, view=usage)` 只汇总当前 Session。见[计量口径](contracts.md#model-usage)。
+
+[Lua 与收件规则](matter-routing.md#event-attention) · [工作台的同一份配置](../goals/webui.md#event-attention)
 
 ### 为自己的任务获取能力
 
@@ -118,7 +166,7 @@ WebUI 修改任一段指令时默认勾选「同步到进行中的运行」。�
 
 ## WebUI、HTTP 与会话选择
 
-`POST /api/agents` 与 `PATCH /api/agents/{id}` 接受顶层 `capability_mode`。切换全量保留原手动配置，切回自定义后恢复。全量详情附加只读的 `effective_default_selection` 和 `effective_self_management`，与原配置分开展示。重置为标准会重建工具、自改策略与初始装配，清除手动配置，不能同时提交自定义选择。
+`POST /api/agents` 与 `PATCH /api/agents/{id}` 接受顶层 `capability_mode` 和 [`work_mode`](#work-mode)。切换全量保留原手动配置，切回自定义后恢复。全量详情附加只读的 `effective_default_selection` 和 `effective_self_management`，与原配置分开展示。重置为标准会重建工具、自改策略与初始装配，清除手动配置，不能同时提交自定义选择。
 
 `allowed_selection` 提供已配置的可选范围，实际使用还要核对[此 Agent 的工具权限](agent-access.md)。`default_selection` 供新会话和自动管理的聊天使用。已有工作会话以及显式选过的聊天保留其 `selection`，包括空数组。读取会话修订后以完整选择及 `expected_revision` 更新。冲突先重读，不能用筛选后的部分候选覆盖全集。撤权立即限制新派发，刷新目录不会扩大已有会话的选择。
 
@@ -154,3 +202,17 @@ WebUI 修改任一段指令时默认勾选「同步到进行中的运行」。�
 - 首次升级按数据库标记迁移活跃定义和单机 HOME 的 Agent 声明。原 Agent 设为自定义，旧版未校验的同名元数据不产生授权，移除退役的自身工具绑定。保留 ID、来源、已授权字段、指令、模型、会话和显式选择。未开启自改的原 Agent 保持只读。新增加的基础工具在组装时按当前策略计算，不覆盖原有工具绑定、管理员禁用项或业务数据。
 - 历史修订用于审计，恢复时剔除失效绑定。对于单机 HOME，待应用文件和已生效定义分别转换。无效文件留给操作者修复。项目工作区的同名文件不会改变 RA 配置。
 - 联合部署的旧发布策略需在切换前离线运行 [迁移脚本](../../../scripts/migrate_management.py)，先检查计划，备份并验证后应用。外部 OIS 由管理方同步修改发布范围。旧工具名、旧远程成员与逻辑文件维护服务没有运行时转发。
+
+<a id="initiative"></a>
+### 安排自己的工作
+
+沿用本地 Matter 模式的七个 Action。一次性进度、长期规则和访问授权仍分别使用当前的操作，不用把私人安排发给业务应用。
+
+| 需要 | 调用 |
+| --- | --- |
+| 认领可验收的交办 | `remote_agent_dispatch` 的 `start_matter` 可在 `goal` 之外携带 `completion_condition`。原事项的 `inspect` 结果包含验收条件、已定安排和完成证据。 |
+| 自己接着办 | `remote_agent_control({"operation":"arrange","next":"核对生成结果并执行验收","after_seconds":0})`。可补充 `completion_condition` 或内部进度 `report`。如需告知用户，用选定的渠道另行发送。缺省立即继续，不填进度也能交接。等事件、等用户、等异步工具时使用原有的等待机制。 |
+| 了解和调整个人时间 | `remote_agent_inspect({"resource":"matter","view":"initiative"})`。读取节奏修订。本人私下工作或有效主事项用 `remote_agent_control({"operation":"review","expected_revision":0,"earliest_minutes":20,"latest_minutes":90})` 调整。已暂停时由用户恢复。 |
+| 交回原工作 | 有效主事项用 `remote_agent_dispatch` 的 `resume_matter` 提交 `matter_id, expected_revision, instruction`。仅当前仍需判断且未被其他输入承接的原事项可接收。普通对话转交继续使用 `forward_to_matter`。 |
+
+回看可以安静结束，也可以通过 `start_matter` 的 `placement=separate` 发起独立工作。办理细节仍留在原事项。见[主事项与续办](matter-routing.md#initiative)。

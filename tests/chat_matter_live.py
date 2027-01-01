@@ -17,6 +17,7 @@ import re
 import secrets
 import shutil
 import tempfile
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 import psycopg
@@ -27,9 +28,8 @@ from chat_stack import bootstrap, eventually
 from harness import Instance, ROOT
 
 NAMES = ("产品", "开发", "测试")
-MIDS = ("start_matter", "forward_to_matter")
 SYSTEM = """用简体中文参与团队讨论。只处理当前触发的消息。每个明确要独立跟进的新排期，
-先用 start_matter 在当前接待中认领，标题要有事项名，placement=current，evidence_refs=[]。
+先用 remote_agent_dispatch 的 start_matter 在当前接待中认领，标题要有事项名，placement=current，evidence_refs=[]。
 排期提问用 chat_send_message 发到当前群，mentions 提及提问者，expected_answers 登记精确选项。
 收到选项时，若有两件事都能对上，先询问对方指哪一件。否则说明自己确认的是哪件事和什么时间。
 私聊任务优先用 to_name 指定群成员名，或使用成员 actor 作为 to，本轮模拟中各项复核均已完成且通过。每一项独立的复核询问都在原私聊答一次，严格只发三个字「已通过」，不加事项名。收到结果就停止该项交流。
@@ -60,12 +60,16 @@ def fake(payload):
     messages = payload["messages"]
     user = next(m for m in reversed(messages) if m["role"] == "user")
     text = user["content"]
+    if "Private main Matter" in messages[0]["content"]:
+        return answer("等对方确认后继续。")
     if messages[-1]["role"] == "tool":
         previous = next(call for m in reversed(messages) for call in m.get("tool_calls") or []
                         if call["id"] == messages[-1]["tool_call_id"])
-        if previous["function"]["name"] in ("chat_send_message", "forward_to_matter"):
+        if previous["function"]["name"] == "chat_send_message":
             return answer("已处理。")
-        assert previous["function"]["name"] == "start_matter"
+        assert previous["function"]["name"] == "remote_agent_dispatch"
+        if json.loads(previous["function"]["arguments"])["operation"] == "forward_to_matter":
+            return answer("已转交。")
     if "[Internal transfer]" in text:
         address = next(row for row in objects(text) if {"author","scope_id","message_id"} <= row.keys())
         # Read the original human's choice from the receiving Matter's context.
@@ -79,11 +83,14 @@ def fake(payload):
     msg = next(m for m in ctx["messages"] if m["message_id"] == ctx["trigger"])
     raw = msg["content"]
     members = {m.get("name"): m["actor"] for m in ctx["members"]}
+    owners = [m["actor"] for m in ctx["members"] if m.get("relation") == "owner"]
+    assert owners == ([members["用户"]] if "用户" in members else [])
     if raw == FOLLOWUP:
-        target = next(o["matter_id"] for o in objects(text)
+        target = next(o["matter_id"] for part in messages if part["role"] == "system"
+                      for o in objects(part["content"])
                       if "matter_id" in o and "登录" in o.get("title",""))
         eid = re.search(r"evt_[0-9a-f]+", text).group()
-        return tool("forward_to_matter", dict(matter_id=target, event_id=eid,
+        return tool("remote_agent_dispatch", dict(operation="forward_to_matter", matter_id=target, event_id=eid,
                     instruction=raw + " 请你直接回到原群确认旧安排和新安排。"))
     send = {"scope_id": ctx["scope_id"]}
     if raw == "已通过":
@@ -96,7 +103,8 @@ def fake(payload):
     elif raw.startswith("请独立跟进"):
         topic = next(t for t in CHOICES if t in raw)
         if messages[-1]["role"] != "tool":
-            return tool("start_matter", dict(placement="current", title=topic, goal=raw, evidence_refs=[]))
+            return tool("remote_agent_dispatch", dict(operation="start_matter", placement="current",
+                                                      title=topic, goal=raw, evidence_refs=[]))
         options = CHOICES[topic]
         send.update(mentions=[msg["author"]], content=f"{topic}你选{'还是'.join(options)}？",
                     expected_answers=options)
@@ -125,7 +133,6 @@ def start(stack, root, cfg, live):
                LOOM_REDIS_URL=cfg["redis_url"], LOOM_REDIS_STREAM=cfg["redis_stream"],
                LOOM_CHAT_JSON=json.dumps({k: cfg[k] for k in ("url", "instance_ref", "issuer", "channel",
                                                               "app", "owners", "token_env")}),
-               LOOM_ALLOWED_BUILTINS_JSON=json.dumps({"tester": MIDS}),
                LOOM_MAX_ROUNDS="5", LOOM_WORKERS="4", LOOM_MODEL_ROUTES=json.dumps({"eval": route}))
     env[cfg["token_env"]] = cfg["credential"]
     ra = Instance(env=env, home=root/"ra", start=False)
@@ -152,11 +159,23 @@ def exercise(api, db, chat, live, unaddressed=False, free_text=False):
     timeout = 95 if live else 24
     state = api("GET", "chat")
     assert state["enabled"] and not state["scopes"]
-    agents = {a["name"]: a["actor"] for a in state["agents"]}
+    agents = {a["name"]: a["actor"] for a in state["agents"] if a["name"] in NAMES}
     assert set(agents) == set(NAMES)
 
     def action(name, **params):
         return api("POST", "chat", {"action": name, "arguments": params})
+
+    assert all(a["native_direct"] for a in state["agents"])
+    peer = agents[NAMES[0]]
+    for name, params in [("open_dm", dict(peer=peer)),
+                         ("send_message", dict(to=peer, content="this belongs in RA"))]:
+        try:
+            action(name, **params)
+        except HTTPError as exc:
+            assert exc.code == 409 and b"RA" in exc.read(), exc.code
+        else:
+            raise AssertionError(f"{name} created a duplicate owner DM")
+    assert not api("GET", "chat")["scopes"]
 
     def group(title):
         return action("create_group", title=title, members=list(agents.values()))["scope_id"]
@@ -251,6 +270,13 @@ def exercise(api, db, chat, live, unaddressed=False, free_text=False):
         return_routes.add(return_to)
         print("私聊", sender, recipient, topic, "→", reply["content"], flush=True)
     assert {r["scope_id"] for r in api("GET","chat")["scopes"]} == {product, tech}
+    # The owner can inspect authorized peer history from a native direct
+    # conversation, without manufacturing an intermediate Chat DM.
+    peers = action("contact_peers", agent_id="pm")["peers"]
+    assert {p["to"]["subject"] for p in peers} == {agents[n]["subject"] for n in NAMES[1:]}
+    history_view = action("inspect_contact", agent_id="pm", peer_scope=peers[0]["id"], path=[])
+    assert history_view["messages"]
+    assert {r["scope_id"] for r in api("GET","chat")["scopes"]} == {product, tech}
 
     def done():
         runs = api("GET", "runs")
@@ -270,7 +296,8 @@ def exercise(api, db, chat, live, unaddressed=False, free_text=False):
                                   (eid,)).fetchall())
         assert set(targets) == {start, roots[0]}, ("missing or wrong handoff", targets)
         forwarded, = [t for t in api("GET", f"runs/{targets[start]}/tool-calls")
-                      if t["tool_id"] == "forward_to_matter" and t["status"] == "completed"]
+                      if t["tool_id"] == "remote_agent.dispatch" and t["status"] == "completed"
+                      and t["arguments"]["operation"] == "forward_to_matter"]
         assert forwarded["arguments"]["matter_id"] == roots[0] and forwarded["arguments"]["event_id"] == eid
         sends = api("GET", f"runs/{targets[roots[0]]}/tool-calls")
         assert [t["result"]["message_id"] for t in sends if t["tool_id"] == "chat_send_message"

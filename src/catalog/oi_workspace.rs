@@ -755,7 +755,7 @@ impl Catalog {
         if record["agent_snapshot"]["id"] == agent_id && !record["refresh_base_call_id"].is_string()
         {
             let snapshot = super::management::normalized(record["agent_snapshot"].clone())?;
-            for k in ["tools", "extensions", "self_management"] {
+            for k in ["tools", "extensions", "self_management", "work_mode"] {
                 agent[k] = snapshot[k].clone();
             }
         }

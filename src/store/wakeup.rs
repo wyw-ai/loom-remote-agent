@@ -28,7 +28,11 @@ fn schedule(c: &Connection, owner: &str, sid: &str, request: &Value) -> Result<V
     let session = load(c, owner, "session", sid)?;
     let agent = field(&session, "agent_id")?;
     let key = field(request, "key")?;
-    if key.trim() != key || key.contains(char::is_control) || key.chars().count() > MAX_KEY {
+    if key.starts_with("_matter/")
+        || key.trim() != key
+        || key.contains(char::is_control)
+        || key.chars().count() > MAX_KEY
+    {
         return Err(invalid("invalid wakeup key"));
     }
     if request
@@ -251,20 +255,25 @@ impl Store {
                 return Ok(false);
             };
             let mut doc: Value = serde_json::from_str(&raw)?;
+            if doc["matter_kind"].is_string() {
+                return self.due_matter(c, &owner, &doc, max_rounds);
+            }
             let separate = doc["separate_run"] == true;
             let sid = field(&doc, "session_id")?;
             // Check and admit in the same transaction. The indexed retry
             // time can move without changing the promised time or revision.
             // A normal timer must also wait while a single-input Run is live.
-            let blocked = c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM objects WHERE owner=? AND kind='run' AND parent=?
+            let blocked = matter::current(c, &owner, sid)?
+                .is_some_and(|m| matter::workflow::closed(&m))
+                || c.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM objects WHERE owner=? AND kind='run' AND parent=?
                  AND json_extract(doc,'$.status') NOT IN ('completed','failed','cancelled')
                  AND (?=1 OR json_extract(doc,'$.input.host_turn_scope') IS NOT NULL
                     OR (json_extract(doc,'$.input.type')='wakeup.due'
                     AND CAST(json_extract(doc,'$.input.separate_run') AS TEXT) IN ('1','true'))))",
-                params![owner, sid, i64::from(separate)],
-                |row| row.get::<_, bool>(0),
-            )?;
+                    params![owner, sid, i64::from(separate)],
+                    |row| row.get::<_, bool>(0),
+                )?;
             if blocked {
                 c.execute(
                     "UPDATE wakeups SET due=unixepoch()+1 WHERE id=? AND revision=?",

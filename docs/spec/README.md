@@ -18,9 +18,13 @@ RA 的主干构建、DevOps 签收与滚动更新见[更新目标](goals/project
 
 | 读者要解决的问题 | 从哪里开始 |
 | --- | --- |
+| 只装 RA 怎么和 Friday 单聊，接入 Chat 后群聊、旧记录和回复归谁？ | [界面终态](goals/webui.md#message-list) · [消息归属与接口](reference/messages.md) · [迁移与退出](reference/messages.md#migration) · [跨入口验收](goals/project.md#message-acceptance)。 |
 | 如何匿名接入 GitHub 公开仓库，按个人权限访问私有仓库？ | [网页登录和验收](goals/webui.md#github-account) · [个人映射与接口](reference/contracts.md#github-account) |
 | 在 RA 网页拉两个 Agent 进群，谁收件、谁决定是否参与？ | [目标和验收](goals/project.md#agent-chat) · [官方 Chat 插件](reference/chat.md) |
-| 多群和私聊交叉时，如何接待、续办和修订判断规则？ | [Matter 路由与自我管理](reference/matter-routing.md) · [无引用验收](reference/chat.md#交流延续与归属) |
+| Agent 能订阅哪些事件，自己开发的 OIApp 怎样唤醒原事项？ | [目标与反例](goals/project.md#event-attention) · [关注、Lua 与路由](reference/matter-routing.md#event-attention) · [Agent 操作](reference/agent-management.md#ingress) · [工作台](goals/webui.md#event-attention) |
+| 切换工作方式、交接 Session 后，怎样查看 Token 和缓存？ | [接待方式](reference/matter-routing.md) · [用量入口](goals/webui.md#work-usage) · [用量归属与命中率](reference/contracts.md#model-usage) |
+| 一次 Run 结束后谁负责继续，何时需要主事项？ | [自主续办、回看与 One](reference/matter-routing.md#initiative) · [验收目标](goals/project.md#一次交办可以跨越多次运行) |
+| 怎样设置默认工作方式、跨会话接续，并在工作页、Chat 和外部入口接待？ | [Matter 路由与自我管理](reference/matter-routing.md) · [无引用验收](reference/chat.md#交流延续与归属) |
 | 新建 Agent 如何在自己的目录工作，交付到另一台电脑？ | [默认能力和 Word 验收](goals/oi-http-workspaces.md#first-use) · [感知、授权、装配](reference/oi-http-workspaces.md#first-use) |
 | 去掉 Service 后，Agent 和 Session 怎样按应用或设备选择能力？ | [实例选择与验收](goals/oi-http-workspaces.md#app-selection) · [选择器](goals/webui.md#capability-picker) · [领域概念](concepts/domain.md#external-capabilities) · [插件与数据流](architecture/oi-integration.md#instance-catalog) · [选择、Env 和迁移契约](reference/oi-http-workspaces.md#app-selection)。已确认的目标，待实现。 |
 | 两台电脑都有同名项目和 Browser，怎样确认操作落在哪一台？ | [环境目录](reference/oi-http-workspaces.md#environment) · [工具名与目标参数](reference/oi-http-workspaces.md#tool-exposure) · [双 Host 交叉验收](goals/oi-http-workspaces.md#environment-targets) |

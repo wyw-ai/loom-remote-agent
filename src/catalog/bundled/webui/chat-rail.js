@@ -1,10 +1,11 @@
-// Chat lists the user's conversations and contacts. Work sessions live in the Agent tab.
+// Chat contributes visible rooms. Native messages and Sessions remain RA-owned.
 // Message bodies and drafts stay in memory. Only local read positions and room IDs persist.
 window.createChatRail = function createChatRail(client, node, {show, drafts, dialog}) {
   const el = id => document.getElementById(id);
-  const list = el('chat-recents'), nav = el('chat-nav'), state = el('chat-state');
+  const list = el('agent-list'), nav = el('chat-nav'), state = el('chat-state');
   const same = (a,b) => a?.issuer === b?.issuer && a?.subject === b?.subject;
   const actorKey = a => JSON.stringify([a.issuer,a.subject]);
+  const sourceKey = d => JSON.stringify([d.site_id,d.me.issuer,d.me.subject]);
   const positions = new Map(), rows = new Map();
   let scope, data, controller, timer, pending, queued, lastAgents, generation = 0;
   let saved, observe;
@@ -13,7 +14,7 @@ window.createChatRail = function createChatRail(client, node, {show, drafts, dia
   const store = (name,value) => {
     if (!data) return;
     try {
-      const k = 'loom.chat:' + actorKey(data.me) + ':' + name;
+      const k = 'loom.chat:' + sourceKey(data) + ':' + name;
       if (value === undefined) return sessionStorage.getItem(k);
       sessionStorage.setItem(k,String(value));
     } catch { /* Private storage may be disabled. */ }
@@ -23,16 +24,36 @@ window.createChatRail = function createChatRail(client, node, {show, drafts, dia
     positions.set(id,n);
     store(id,n);
   };
-  function tab(agents) {
-    document.body.classList.toggle('lc-agents',agents);
-    el('chat-inbox').setAttribute('aria-pressed',String(!agents));
-    el('chat-work').setAttribute('aria-pressed',String(agents));
+  function hideAdd() {
+    nav.hidden=true;
+    el('new-agent').setAttribute('aria-expanded','false');
   }
-  el('chat-work').onclick = () => tab(true);
-  el('chat-inbox').onclick = () => tab(false);
-  const newGroup = () => dialog('group');
+  const newGroup = () => {hideAdd();dialog('group');};
   el('chat-new-group').onclick = newGroup;
-  el('chat-rules').onclick = () => dialog('rules');
+  el('chat-contacts').onclick = ()=>{hideAdd();show();};
+  el('chat-rules').onclick = () => {hideAdd();dialog('rules');};
+  el('create-person').onclick=()=>{hideAdd();client.createPerson();};
+  document.addEventListener('click',e=>{
+    if (!nav.hidden && !nav.contains(e.target) && !el('new-agent').contains(e.target)) hideAdd();
+  });
+  nav.addEventListener('keydown',e=>{
+    if(e.key==='Escape'){hideAdd();el('new-agent').focus();}
+  });
+  function add() {
+    if(!active()) return client.createPerson();
+    if(!nav.hidden) return hideAdd();
+    nav.hidden=false;
+    el('new-agent').setAttribute('aria-expanded','true');
+    el('create-person').focus({preventScroll:true});
+    nav.scrollIntoView({block:'nearest'});
+  }
+  function nativeAgent(actor) {
+    const a=data?.agents.find(a=>a.native_direct && same(a.actor,actor));
+    return a && client.canDirect(a.agent_id) ? a.agent_id : undefined;
+  }
+  function archive(agentId) {
+    return data?.scopes.find(s=>s.kind==='dm' && s.native_agent_id===agentId);
+  }
 
   function personDirectory(d) {
     const people = new Map(d.agents.map(a=>[actorKey(a.actor),a]));
@@ -80,13 +101,13 @@ window.createChatRail = function createChatRail(client, node, {show, drafts, dia
     return (time.getMonth()+1)+'/'+time.getDate();
   }
   function describe(d) {
-    const {title,others,faces,label,avatar} = personDirectory(d);
-    const contacts = new Map(d.agents.map(a=>[actorKey(a.actor),a]));
+    const {title,others,faces,label} = personDirectory(d);
+
     const result = [];
     for (const s of d.scopes) {
       const group = s.kind === 'group';
       const peer = !group && others(s)[0];
-      if (peer) contacts.delete(actorKey(peer));
+      if (!group && (s.native_agent_id || (peer && nativeAgent(peer)))) continue;
       const id = s.scope_id, last = s.last_message, pos = last?.position || s.last_position || 0;
       const draft = drafts.get(id);
       if (!positions.has(id)) {
@@ -106,20 +127,26 @@ window.createChatRail = function createChatRail(client, node, {show, drafts, dia
         time:Date.parse(last?.created_at) || 0, selected:scope===id, open:()=>show(id)
       });
     }
-    for (const a of contacts.values()) {
-      result.push({id:'peer:'+actorKey(a.actor),name:label(a.actor),kind:'私聊',
-        image:()=>avatar(a.actor), detail:'发起私聊',open:()=>direct(a.actor)});
+    return result;
+  }
+
+  // One DOM order for mouse, keyboard and assistive technology. Keep unchanged
+  // rows and the active Agent's session subtree mounted across polls.
+  function merge() {
+    const all = Array.from(list.children).map(row=>({
+      row,when:Number(row.dataset.time)||0,key:row.dataset.address
+    }));
+    all.sort((a,b)=>b.when-a.when || (a.when ? a.key.localeCompare(b.key) : 0));
+    let cursor=list.firstElementChild;
+    for (const {row} of all) {
+      if (row!==cursor) list.insertBefore(row,cursor);
+      cursor=row.nextElementSibling;
     }
-    const focus = store('last');
-    return result.sort((a,b) => {
-      // Keep just-created empty rooms close to hand until their first message.
-      const score = e => e.time || (e.id===focus && !e.id.startsWith('peer:')?Number.MAX_SAFE_INTEGER:0);
-      return score(b)-score(a);
-    });
   }
 
   function paint() {
-    if (!data || !active()) return;
+    if (!data || !active()) return merge();
+    el('chat-contacts').hidden=!data.agents.some(a=>!a.native_direct);
     entries = describe(data);
     const alive = new Set(entries.map(e=>e.id));
     for (const [id,row] of rows) if (!alive.has(id)) {row.remove();rows.delete(id);}
@@ -128,7 +155,6 @@ window.createChatRail = function createChatRail(client, node, {show, drafts, dia
     if (motion && list.offsetWidth && rows.size < 100) {
       for (const [id,row] of rows) before.set(id,row.getBoundingClientRect().top);
     }
-    let cursor = list.firstElementChild;
     for (const entry of entries) {
       const {id,name,kind,detail,draft,unread,selected} = entry;
       let row = rows.get(id);
@@ -150,7 +176,9 @@ window.createChatRail = function createChatRail(client, node, {show, drafts, dia
         row.rendered = version;
         const face = node('span','lc-face'), copy = node('span','lc-copy'), head = node('span','lc-row-title');
         face.append(entry.image());
-        head.append(node('strong','',name),node('time','',time));
+        head.append(node('strong','',name));
+        if(kind==='私聊') head.append(node('small','lc-origin','Chat'));
+        head.append(node('time','',time));
         const preview = node('span','lc-summary');
         if (showDraft) preview.append(node('em','','草稿 '));
         preview.append(node('span','',(showDraft || detail).replace(/\s+/g,' ')));
@@ -159,17 +187,20 @@ window.createChatRail = function createChatRail(client, node, {show, drafts, dia
         b.replaceChildren(face,copy);
         b.title = name+' · '+(showDraft || detail);
       }
-      if (row !== cursor) list.insertBefore(row,cursor);
-      cursor = row.nextElementSibling;
+      row.dataset.address='chat:'+id;
+      row.dataset.time=entry.time||0;
+      if (!row.isConnected) list.append(row);
     }
+    merge();
+    client.syncArchive();
     if (before.size) for (const [id,y] of before) {
       const row = rows.get(id);
       const delta = y - row.getBoundingClientRect().top;
       if (delta && Math.abs(delta)<list.clientHeight)
         row.animate([{transform:'translateY('+delta+'px)'},{transform:'none'}],{duration:220,easing:'cubic-bezier(.16,1,.3,1)'});
     }
-    previous = actorKey(data.me);
-    state.textContent = entries.length ? '' : '点击上方 + 创建你的第一位 Agent';
+    previous = sourceKey(data);
+
   }
   function refresh(force=false) {
     if (!active()) return Promise.resolve();
@@ -189,28 +220,41 @@ window.createChatRail = function createChatRail(client, node, {show, drafts, dia
           if (wasOpen) client.showChat();
           return;
         }
+        state.textContent='';
+        const changed=data && sourceKey(data)!==sourceKey(d);
+        if(changed){drafts.clear();positions.clear();previous='';}
         data = d;
-        if (saved?.actor===actorKey(d.me)) for (const [id,draft] of saved.items) drafts.set(id,draft);
+        if (saved?.actor===sourceKey(d)) for (const [id,draft] of saved.items) drafts.set(id,draft);
         saved=null;
         const visible=new Map(d.scopes.map(s=>[s.scope_id,s]));
         for (const [id,draft] of drafts) {
           const s=visible.get(id);
-          if (!s) drafts.delete(id);
+          if (!s || s.native_agent_id) drafts.delete(id);
           else draft.mentions=draft.mentions.filter(a=>s.members.some(m=>same(a,m.actor)));
         }
         paint();
-        observe?.(visible.get(scope));
+        observe?.(changed ? null : visible.get(scope));
       } while (queued && !signal.aborted);
       return data;
     };
     pending = request().catch(err=>{
-      if (!signal.aborted) state.textContent = '聊天列表暂时无法更新，正在重试';
+      if (!signal.aborted) {
+        state.textContent = '聊天列表暂时无法更新，正在重试';
+        if(err.status===403 || err.status===404){
+          data=null;
+          entries=[];positions.clear();drafts.clear();
+          for(const row of rows.values()) row.remove();
+          rows.clear();
+          client.syncArchive();
+          if(scope) client.showChat();
+        }
+      }
       return null;
     }).finally(()=>{if(!signal.aborted)pending=null;});
     return pending;
   }
   function saveDrafts() {
-    if (data) return {actor:actorKey(data.me),items:new Map(drafts)};
+    if (data) return {actor:sourceKey(data),items:new Map(drafts)};
     return saved;
   }
   function connect(user,restore) {
@@ -222,11 +266,20 @@ window.createChatRail = function createChatRail(client, node, {show, drafts, dia
     clearInterval(timer);
     pending = data = scope = null;
     previous = lastAgents = '';
-    positions.clear(); rows.clear(); list.replaceChildren();
+    positions.clear();
+    for(const row of rows.values()) row.remove();
+    rows.clear();
     entries=[]; drafts.clear(); state.textContent='';
+    el('chat-contacts').hidden=true;
     document.body.classList.toggle('lc-enabled',!!user);
-    nav.hidden = !user;
-    tab(false);
+    hideAdd();
+    const add=el('new-agent');
+    add.title=user?'新建':'新建 Agent';
+    add.setAttribute('aria-label',add.title);
+    add.setAttribute('aria-controls',user?'chat-nav':'new-agent-dialog');
+    add.setAttribute('aria-haspopup',user?'false':'dialog');
+    if(!user) add.removeAttribute('aria-expanded');
+    client.syncArchive();
     if (!user) return;
     controller=new AbortController();
     const {signal}=controller;
@@ -238,6 +291,12 @@ window.createChatRail = function createChatRail(client, node, {show, drafts, dia
   async function direct(peer) {
     if (!active() || !data) return;
     const seq = ++generation;
+    const ownerAgent=nativeAgent(peer);
+    if (ownerAgent) return client.showChat({agentId:ownerAgent,direct:true});
+    if (data.agents.some(a=>a.native_direct && same(a.actor,peer))) {
+      state.textContent='此 Agent 的绑定已变化，请刷新后重试。';
+      return;
+    }
     const dm = data.scopes.find(s=>s.kind==='dm' && s.members.some(m=>same(m.actor,peer)));
     if (dm) return show(dm.scope_id);
     const {signal} = controller;
@@ -254,25 +313,22 @@ window.createChatRail = function createChatRail(client, node, {show, drafts, dia
     const d = await refresh();
     if (seq!==generation || !active()) return;
     if (!d) {
-      tab(true);
       return client.showChat();
     }
     const last = store('last');
-    const id = d?.scopes.find(s=>s.scope_id===last)?.scope_id;
-    const latest = entries.find(e=>e.time);
-    return show(id || latest?.id,true);
+    const id = d?.scopes.find(s=>s.scope_id===last && !s.native_agent_id)?.scope_id;
+    return id ? show(id,true) : client.showChat();
   }
   function select(inbox,id) {
     observe=null;
     generation++;
     scope = inbox ? id : undefined;
-    if (inbox) tab(false);
-    else if (active() && !document.body.classList.contains('in-desk')) tab(true);
+    hideAdd();
     el('chat-heading').replaceChildren();
     paint();
   }
   function agentsChanged() {
-    if (!active()) return;
+    if (!active()) return merge();
     const agents = JSON.stringify(client.listAgents().map(a=>[a.id,a.name,a.webui?.avatar?.preset]));
     const changed = lastAgents && agents!==lastAgents;
     lastAgents = agents;
@@ -293,7 +349,7 @@ window.createChatRail = function createChatRail(client, node, {show, drafts, dia
     s.last_message = {position:m.position,author:m.author,preview:text.slice(0,120),created_at:m.created_at};
     paint();
   }
-  return {connect,saveDrafts,watch:fn=>{observe=fn;},select,newGroup,agentsChanged,personDirectory,direct,
+  return {connect,add,merge,timeLabel,nativeAgent,archive,show,saveDrafts,watch:fn=>{observe=fn;},select,newGroup,agentsChanged,personDirectory,direct,
     enabled:active,items:()=>entries,refresh,paint,resume,seen,received,
     opened:id=>store('last',id),snapshot:()=>data,signal:()=>controller?.signal};
 };

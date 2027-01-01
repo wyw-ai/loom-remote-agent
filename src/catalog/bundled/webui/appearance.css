@@ -94,6 +94,8 @@
   gap: 8px;
   text-align: center;
 }
+.new-agent-work { display: grid; gap: 6px; font-weight: 500; }
+.new-agent-work select { min-width: 0; font-weight: 400; }
 .appearance-picker > span {
   font-size: var(--text-sm);
   line-height: 1.5;

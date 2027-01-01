@@ -95,10 +95,10 @@ async function run() {
       assert.equal(await toggle.isVisible(),false);
       assert.equal(await msg.inputValue(),'稍后补充发布说明。');
       await msg.clear();
-      const recents=page.locator('#chat-recents');
-      assert.equal(await recents.locator('.lc-recent').count(),3);
+      const recents=page.locator('#agent-list');
+      assert.equal(await recents.locator('.lc-recent').count(),2);
       assert.equal(await recents.locator('[data-kind=群聊]').count(),1);
-      assert.equal(await recents.locator('[data-kind=私聊]').count(),2);
+      assert.equal(await recents.locator('[data-kind=私聊]').count(),1);
       assert.equal(await recents.locator('.lc-new-work,.lc-work-mark').count(),0);
       assert.deepEqual(errors,[]);
       if (process.env.CHAT_LAB_SCREENSHOT) {
@@ -110,10 +110,12 @@ async function run() {
     }
     for (const name of agents) {
       await click('new-agent');
+      await click('create-person');
       await page.locator('#new-agent-name').fill(name);
       await click('new-agent-submit');
       await page.locator('#new-agent-dialog').waitFor({state:'hidden'});
     }
+    await click('new-agent');
     await click('chat-new-group');
     await page.locator('#chat-group-title').fill(title);
     for (const name of agents) await page.getByRole('checkbox',{name,exact:true}).check();

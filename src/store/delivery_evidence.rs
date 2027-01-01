@@ -23,20 +23,47 @@ impl Store {
         };
         let receipts = self.read(|c| {
             let run = load(c, owner, "run", rid)?;
-            let input = &run["input"];
-            if run["status"] != "completed"
-                || input["source"] != "remote-agent"
+            if run["status"] != "completed" || run["transferred_to"].is_string() {
+                return Ok(vec![]);
+            }
+            // A transfer only projects the instruction. Authenticate the
+            // dispatcher against the initiating Run and follow its recorded
+            // reply delivery before looking at the actual respondent's calls.
+            let original;
+            let source = if let Some(from) = run["transferred_from_run_id"].as_str() {
+                original = load(c, owner, "run", from)?;
+                if run["input"]["type"] != "matter.transfer"
+                    || run["input"]["source"] != "loom"
+                    || !run["matter_id"].is_string()
+                    || original["transferred_to"] != run["matter_id"]
+                    || original["agent_id"] != run["agent_id"]
+                {
+                    return Ok(vec![]);
+                }
+                &original
+            } else {
+                &run
+            };
+            let input = &source["input"];
+            if input["source"] != "remote-agent"
                 || input["type"] != "agent.dispatch"
                 || input["caller_agent_id"] != actor
                 || input["agent_id"] != run["agent_id"]
-                || run["delivery_id"].is_null()
+                || source["delivery_id"].is_null()
                 || (result["operation_id"].is_string()
-                    && result["operation_id"] != run["delivery_id"])
+                    && result["operation_id"] != source["delivery_id"])
             {
                 return Ok(vec![]);
             }
-            let delivery = load(c, owner, "delivery", field(&run, "delivery_id")?)?;
-            if delivery["run_id"] != rid || delivery["event_id"] != input["id"] {
+            let dispatch = load(c, owner, "delivery", field(source, "delivery_id")?)?;
+            if dispatch["run_id"] != source["id"] || dispatch["event_id"] != input["id"] {
+                return Ok(vec![]);
+            }
+            let delivery = matter::workflow::reply_delivery(c, owner, dispatch)?;
+            if delivery["id"] != run["delivery_id"]
+                || delivery["run_id"] != rid
+                || delivery["event_id"] != run["input"]["id"]
+            {
                 return Ok(vec![]);
             }
 
@@ -211,6 +238,99 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn delegated_evidence_follows_only_the_host_recorded_reply() {
+        let db = Store::open(":memory:").unwrap();
+        db.tx(|c| {
+            let input = create(
+                c,
+                "o",
+                "event",
+                "e",
+                None,
+                json!({"source":"remote-agent",
+                "type":"agent.dispatch","caller_agent_id":"manager","agent_id":"author"}),
+            )?;
+            create(
+                c,
+                "o",
+                "delivery",
+                "dispatch",
+                Some("e"),
+                json!({"event_id":"e","run_id":"first","reply_delivery_id":"reply"}),
+            )?;
+            create(
+                c,
+                "o",
+                "run",
+                "first",
+                None,
+                json!({"input":input,"agent_id":"author",
+                "status":"completed","delivery_id":"dispatch","transferred_to":"report"}),
+            )?;
+            for (did, rid) in [("reply", "final"), ("internal", "sibling")] {
+                create(
+                    c,
+                    "o",
+                    "delivery",
+                    did,
+                    Some("e"),
+                    json!({
+                    "event_id":"e","run_id":rid,"transferred_from_run_id":"first"}),
+                )?;
+                create(
+                    c,
+                    "o",
+                    "run",
+                    rid,
+                    None,
+                    json!({
+                    "input":{"id":"e","type":"matter.transfer","source":"loom"},
+                    "agent_id":"author","status":"completed","delivery_id":did,
+                    "matter_id":"report","transferred_from_run_id":"first"}),
+                )?;
+            }
+            for rid in ["first", "final", "sibling"] {
+                create(
+                    c,
+                    "o",
+                    "tool_call",
+                    rid,
+                    Some(rid),
+                    json!({"status":"completed","oi_call_id":"c1",
+                    "binding":{"source":{"app":rid,"action":"save"}},"result":fixture()}),
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let tracked = |actor: &str, rid: &str, operation: Option<&str>| {
+            let mut result = json!({"run_id":rid,"operation_id":operation,"result":"exports/file.csv and job-127"});
+            db.attach_delivery_evidence("o", actor, &mut result)
+                .unwrap();
+            result
+        };
+        for operation in [Some("dispatch"), None] {
+            let out = tracked("manager", "final", operation);
+            let items = out["delivery_evidence"]["receipts"].as_array().unwrap();
+            assert_eq!(items.len(), 2);
+            assert!(items.iter().all(|r| r["app"] == "final"));
+            assert!(!out.to_string().contains("private"));
+        }
+        for (actor, rid, operation) in [
+            ("manager", "first", "dispatch"),
+            ("manager", "sibling", "dispatch"),
+            ("manager", "final", "reply"),
+            ("other", "final", "dispatch"),
+        ] {
+            assert!(
+                tracked(actor, rid, Some(operation))
+                    .get("delivery_evidence")
+                    .is_none()
+            );
+        }
     }
 
     #[test]

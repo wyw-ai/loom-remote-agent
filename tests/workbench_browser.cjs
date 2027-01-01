@@ -1103,6 +1103,8 @@ async function managementAppearance(p) {
   const dialog = p.locator('#desk-dialog');
   await field(p,'id').fill('thread-preview');
   await field(p,'name').fill('线条系列');
+  assert.equal(await field(p,'work_mode').inputValue(), 'matter');
+  await field(p,'work_mode').selectOption('session');
   assert.equal(await field(p,'max_rounds').inputValue(), '-1');
   await field(p,'max_rounds').fill('71');
   await dialog.getByRole('radio', {name:/线条狮子 · 豆豆眼/}).check();
@@ -1110,6 +1112,7 @@ async function managementAppearance(p) {
   await dialog.locator('.appearance-card img[src="thread-lion-full.webp"]').evaluate(img => img.decode());
   await submit(p);
   const created = await read('agents/thread-preview');
+  assert.equal(created.work_mode, 'session');
   assert.deepEqual(created.webui.avatar, {preset:'thread-lion-bean'});
   assert.equal(created.max_rounds, 71);
 }
@@ -1209,6 +1212,9 @@ async function sidebarCreation(p) {
   await name.fill('发布记录助手');
   assert.equal(await rounds.inputValue(), '-1');
   const dialog = p.locator('#new-agent-dialog');
+  assert.equal(await dialog.locator('[name=work_mode]').inputValue(), 'matter');
+  // This fixture exercises the independent Session composer and its resource picker.
+  await dialog.locator('[name=work_mode]').selectOption('session');
   const portrait = preset => dialog.locator('input[type=radio][name=portrait][value="' + preset + '"]');
   assert.equal(await dialog.locator('input[type=radio][name=portrait]').count(), 8);
   // The monitor already has the cat portrait. Offer the next unused face.
@@ -1230,6 +1236,7 @@ async function sidebarCreation(p) {
   assert.equal(response.request().postDataJSON().max_rounds, -1);
   const agent = await response.json();
   await name.waitFor({state:'hidden'});
+  assert.equal(agent.work_mode, 'session');
   await p.waitForURL(url => new URLSearchParams(url.hash.slice(1)).get('agent') === agent.id);
   assert.equal(agent.name, '发布记录助手');
   assert.deepEqual(agent.webui.avatar, {preset:'thread-dog-anime'});
@@ -1486,6 +1493,70 @@ async function sidebarCreation(p) {
   await firstMessageWorkspace(p, agent.id);
 }
 
+async function matterWorkflow(p) {
+  await p.setViewportSize({width:1280,height:820});
+  await p.locator('#new-agent').click();
+  await p.locator('#new-agent-name').fill('事项助手');
+  const create=p.waitForResponse(r=>r.request().method()==='POST' && r.url()===base+'/api/agents');
+  await p.locator('#new-agent-submit').click();
+  const agent=await (await create).json();
+  assert.equal(agent.work_mode,'matter');
+  await p.locator('#work-nav.native-root').waitFor();
+  const sendWork=async body=>{
+    await p.locator('#prompt:enabled').fill(body.content);
+    const sent=p.waitForResponse(r=>r.request().method()==='POST' && r.url()===base+'/api/agents/'+agent.id+'/work');
+    await p.locator('#send').click();
+    const res=await sent;
+    assert.ok(res.ok(),await res.text());
+    assert.deepEqual(res.request().postDataJSON(), body);
+    assert.ok(res.request().headers()['idempotency-key']);
+    return res.json();
+  };
+  const first=await sendWork({content:'安排本周发布验收'});
+  await p.locator('#messages').getByText('周五可以验收吗？').waitFor();
+  await p.locator('#messages button.run-usage').filter({hasText:'本次用量'}).waitFor();
+  await p.locator('.matter-link').filter({hasText:'本周发布验收'}).first().click();
+  await p.locator('#work-summary').getByText('和发布人核对验收时间').waitFor();
+  const next=await sendWork({content:'周五下午验收',matter_id:first.matter_id});
+  assert.equal(next.session_id,first.session_id);
+  await p.locator('#messages').getByText('验收时间是周五下午。').waitFor();
+  const info=p.locator('#work-info');
+  await p.locator('#messages button.run-usage').filter({hasText:'640 token'}).click();
+  await info.locator('.work-cost strong').filter({hasText:'640'}).waitFor();
+  await info.locator('[data-scope=matter]').click();
+  await info.locator('.work-cost strong').filter({hasText:'1,080'}).waitFor();
+  assert.equal(await info.locator('.work-cache strong').innerText(),'40%');
+  assert.equal(await info.locator('.work-stat-list details').count(),2);
+  await capture(p,'matter-usage');
+  await info.locator('[data-scope=day]').click();
+  await info.locator('.work-stat-list summary').filter({hasText:'本周发布验收'}).waitFor();
+  await p.keyboard.press('Escape');
+  await p.locator('#work-events').click();
+  await info.getByText(/当前事项没有事件关注/).waitFor();
+  await info.locator('[data-scope=sources]').click();
+  await info.getByText(/此 Agent 暂无可用事件/).waitFor();
+  await p.keyboard.press('Escape');
+  await p.locator('#work-summary').getByRole('button',{name:'标为完成'}).click();
+  await p.locator('#work-summary .matter-status').filter({hasText:'已完成'}).waitFor();
+  await p.reload();
+  await p.locator('#work-summary .matter-status').filter({hasText:'已完成'}).waitFor();
+  assert.equal(await p.locator('#session-list .session-button').count(),0);
+  assert.equal(await p.locator('#prompt').isVisible(),false);
+  await p.locator('#work-matters').click();
+  await p.locator('.matter-row').filter({hasText:'本周发布验收'}).waitFor();
+  await p.locator('#thread-avatar-button').click();
+  await field(p,'work_mode').selectOption('session');
+  await submit(p);
+  await p.locator('#session-list').getByText('工作历史').click();
+  await p.locator('#messages').getByText('验收时间是周五下午。').waitFor();
+  assert.equal(await p.locator('#prompt').isVisible(),false);
+  await p.locator('#work-mode').selectOption('matter');
+  await p.locator('#work-nav.native-root').waitFor();
+  await p.locator('#work-matters').click();
+  await p.locator('.matter-row').filter({hasText:'本周发布验收'}).click();
+  await p.locator('#work-usage-total').filter({hasText:'1.1K'}).waitFor();
+}
+
 async function inaccessibleLinks(p) {
   const headers = {Authorization:'Bearer other-token'};
   const agent = await p.request.post(base + '/api/agents', {headers, data:{id:'private-ops'}});
@@ -1582,6 +1653,8 @@ async function inaccessibleLinks(p) {
     console.log('PASS Agent creation from management with a matching full-body portrait');
     await firstMessageDefaults(p, 'thread-preview');
     console.log('PASS first message inherits Agent defaults without prompting for available projects');
+    await matterWorkflow(p);
+    console.log('PASS Agent default work feed, claimed Matter, follow-up, status and read-only history after switching');
     await inaccessibleLinks(p);
     console.log('PASS restricted management, Agent and Session links return to overview');
     assert.deepEqual(errors, []);

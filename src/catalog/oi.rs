@@ -89,7 +89,7 @@ impl Catalog {
         self.device_recipient(owner, key)
     }
 
-    fn oi_instance(&self, key: &str) -> R<Value> {
+    pub(super) fn oi_instance(&self, key: &str) -> R<Value> {
         let inst = self.get("plugin", id(key)?)?;
         if inst["package"] != PACKAGE || inst["version"] != OI_VERSION {
             return Err("not found: internal-tools instance".into());

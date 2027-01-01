@@ -90,6 +90,10 @@ fn attempt_messages(
     Cow::Owned(view)
 }
 
+pub(super) fn closing(call: &Value) -> bool {
+    call["reason"] == "round_limit_summary" || call["goal_closing"] == true
+}
+
 pub(super) async fn complete(
     app: &App,
     work: &Work,
@@ -111,7 +115,7 @@ pub(super) async fn complete(
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let closing = call["reason"] == "round_limit_summary";
+    let closing = closing(call);
     loop {
         // The tool could have been revoked during compaction, lease recovery
         // or backoff. Never resend its snapshot under a stale grant.

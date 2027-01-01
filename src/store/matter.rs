@@ -3,13 +3,17 @@
 use super::*;
 pub(crate) mod forks;
 pub(super) mod inbox;
+pub(super) mod initiative;
 mod models;
 #[cfg(test)]
 mod tests;
 mod tools;
+pub(crate) mod watches;
+#[path = "matter/work.rs"]
+pub(crate) mod workflow;
 
 pub(super) use models::select_model;
-pub(crate) use tools::{NAMES, descriptor};
+pub(crate) use tools::{InboxNotice, NAMES, descriptor};
 
 fn invalid(msg: &str) -> StoreError {
     StoreError::Invalid(msg.into())
@@ -233,6 +237,12 @@ impl Store {
             if active(c,owner,old)? {return Err(conflict("current Session has an unfinished Run"))}
             let sid=target(c,owner,agent,request,field(&matter,"title")?)?;
             if active(c,owner,&sid)?{return Err(conflict("next Session has an unfinished Run"))}
+            if matter["work_scope"].is_string() || matter["initiative"].is_object() || matter["private_work"]==true{
+                if request.get("session_id").is_some() && c.query_row("SELECT EXISTS(SELECT 1 FROM history WHERE owner=? AND session=?)",[owner,&sid],|r|r.get::<_,bool>(0))?{
+                    return Err(conflict("Work handoff requires a fresh Session"))
+                }
+                workflow::mark(c,owner,&sid)?;
+            }
             if load(c,owner,"session",old)?["chat_route"]==true {
                 if c.query_row("SELECT EXISTS(SELECT 1 FROM history WHERE owner=? AND session=?)",[owner,&sid],|r|r.get::<_,bool>(0))? && request.get("session_id").is_some(){
                     return Err(conflict("Chat handoff requires a fresh Session"))
@@ -246,6 +256,7 @@ impl Store {
             c.execute("INSERT INTO matter_handoffs(owner,agent,mid,revision,previous_sid,next_sid)
                 VALUES(?,?,?,?,?,?)",params![owner,agent,mid,rev+1,old,sid])?;
             move_wakeups(c,owner,agent,old,&sid)?;
+            operation::handoff(c,owner,agent,old,&sid)?;
             matter["previous_session_id"]=json!(old);
             matter["session_id"]=json!(sid);
             matter["revision"]=json!(rev+1);

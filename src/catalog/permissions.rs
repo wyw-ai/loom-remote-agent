@@ -47,6 +47,7 @@ impl Catalog {
         {
             add("admin", "Agent 管理", tool, modes::full(a));
         }
+        add("builtin", "RA 单聊", "send_direct_message", true);
         for &tool in AUTHOR.iter().chain(SETTINGS) {
             let base = modes::full(a)
                 || includes(&a["grants"]["operations"], tool)
@@ -79,7 +80,12 @@ impl Catalog {
     pub(crate) fn permission_inventory(&self, owner: &str, aid: &str) -> R<Vec<Value>> {
         self.scoped_permissions(owner, aid, false)
     }
-    pub(crate) fn scoped_permissions(&self, owner: &str, aid: &str, local_only: bool) -> R<Vec<Value>> {
+    pub(crate) fn scoped_permissions(
+        &self,
+        owner: &str,
+        aid: &str,
+        local_only: bool,
+    ) -> R<Vec<Value>> {
         let a = self.get_agent(owner, false, aid)?;
         let mut out = self.local_permissions(&a, &self.tool_overrides(&a)?);
         if !local_only && self.access_enabled(&a) {
@@ -103,12 +109,20 @@ impl Catalog {
         Ok(out)
     }
     pub(crate) fn filter_policy(&self, owner: &str, aid: &str, tools: &mut Vec<Value>) -> R<()> {
-        if !tools.iter().any(|t| t["source"] == "oi") {
+        if !tools
+            .iter()
+            .any(|t| t["source"] == "oi" || t["id"] == "send_direct_message")
+        {
             return Ok(());
         }
         let states = permits::overrides(&self.db()?, owner, aid).map_err(err)?;
         if !states.is_empty() {
             tools.retain(|t| {
+                if t["source"] == "builtin" && t["id"] == "send_direct_message" {
+                    return states
+                        .get(&("builtin".into(), "send_direct_message".into()))
+                        .is_none_or(|s| s == "allow");
+                }
                 t["source"] != "oi"
                     || states
                         .get(&(

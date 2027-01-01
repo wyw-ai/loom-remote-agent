@@ -127,7 +127,8 @@ impl Endpoint {
                 "SDK channel mismatch"
             );
             ensure!(source.app == "remote-agent", "unsupported SDK entry");
-            let schema = management::published_schema(&source.action, entry["agent_id"].is_string())?;
+            let schema =
+                management::published_schema(&source.action, entry["agent_id"].is_string())?;
             let descriptor = json!({"name":source.action,"ready":true,"input_schema":schema});
             if let Some(old) = members
                 .entry(source.app)
@@ -394,6 +395,27 @@ impl Store {
         }
         let doc = create_event(c, owner, event.clone())?;
         let route = json!([scope, occasion]).to_string();
+        if prompt::agent_for_run(c, owner, agent, None)?.0["work_mode"] == "matter" {
+            let result = self.receive_in(
+                c,
+                owner,
+                agent,
+                "oi",
+                &matter::workflow::scope("oi", &json!(route)),
+                &doc,
+                &json!({}),
+                max_rounds,
+            )?;
+            remember(
+                c,
+                owner,
+                "oi.invocation",
+                Some(&key),
+                &event,
+                field(&result, "id")?,
+            )?;
+            return Ok(result);
+        }
         let sid = c
             .query_row(
                 "SELECT sid FROM oi_occasions WHERE owner=? AND scope=?",

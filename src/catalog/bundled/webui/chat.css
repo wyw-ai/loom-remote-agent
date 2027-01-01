@@ -1,15 +1,15 @@
-/* Chat shares the RA shell. With the plugin off, the classic directory is unchanged. */
-#chat-heading, .in-desk:not(.in-inbox) #chat-nav, .lc-agents #chat-recents,
-.lc-enabled:not(.lc-agents) .agent-directory,
+/* Chat contributes rows to the same navigation as native direct messages. */
+#chat-heading, .in-desk:not(.in-inbox) #chat-nav,
 .in-inbox #desk-nav, .in-inbox .desk-crumb, .in-inbox .bar-divider,
 .in-inbox .desk-bar-title, .in-inbox .console-header-actions { display:none; }
 .in-inbox:not(.in-room) .thread-header { min-height:56px; }
 .in-inbox #oi-local-offer { display:none; }
 .in-inbox #new-agent { display:grid; }
 .in-inbox .side-actions { grid-template-columns:minmax(0,1fr) 38px; }
-.in-inbox.lc-agents .agent-directory { display:block; }
+.in-inbox .agent-directory { display:block; }
 .in-inbox #settings-button { color:var(--muted); background:transparent; }
-.in-inbox .agent-entry.active .agent-heading { background:transparent; }
+.in-inbox .agent-entry.active .agent-heading:not(:hover) { background:transparent; }
+.in-inbox #session-list { display:none; }
 .lc-enabled .side-actions { margin-bottom:12px; }
 @media (min-width:960px) {
   .lc-enabled:not(.sidebar-folded) .workspace { --side-width:clamp(298px,24vw,360px); }
@@ -22,23 +22,22 @@
   justify-content:center; color:var(--muted); font-size:var(--text-sm); font-weight:550; height:32px;
   border:0; border-radius:var(--pill); padding-inline:10px; background:transparent;
 }
-.lc-filter [aria-pressed=true] { background:#eaeaf2; color:var(--ink); }
 .lc-filter button:hover { background:var(--line); color:var(--ink); }
 #chat-new-group { margin-left:auto; gap:5px; color:var(--accent-ink); padding-inline:8px; }
 #chat-new-group:hover { background:var(--accent-soft); }
 #chat-rules { width:30px; padding:0; }
-#chat-state:not(:empty) { padding:16px 8px; color:var(--muted); font-size:var(--text-sm); }
-#chat-recents { display:grid; grid-template-columns:minmax(0,1fr); gap:3px; }
+#direct-state:not(:empty), #chat-state:not(:empty) { padding:16px 8px; color:var(--muted); font-size:var(--text-sm); }
 .lc-recent { position:relative; }
 .lc-open {
   width:100%; display:flex; gap:12px; text-align:left; border:0; background:transparent;
-  padding:10px; border-radius:15px; min-height:68px;
+  padding:10px; border-radius:15px; min-height:60px;
 }
-.lc-open:hover, .lc-recent:focus-within .lc-open { background:#f0f0f5; }
-.lc-open[aria-current] { background:#e9e9f1; }
+.lc-open:hover, .lc-recent:focus-within .lc-open { background:var(--soft); }
+.lc-open[aria-current] { background:var(--accent-soft); }
 .lc-row-title, .lc-summary { display:flex; gap:6px; align-items:center; min-width:0; }
 .lc-row-title { justify-content:space-between; line-height:1.6; }
-.lc-row-title time { font-size:11px; flex:none; color:var(--muted); }
+.lc-row-title time { font-size:11px; flex:none; color:var(--muted); margin-left:auto; }
+.lc-origin { flex:none; color:var(--muted); font-size:11px; }
 .lc-summary { font-size:13px; color:var(--muted); margin-top:2px; }
 .lc-summary em { flex:none; font-style:normal; color:var(--danger); }
 .lc-unread { flex:none; width:8px; height:8px; border-radius:50%; margin-left:auto; background:var(--accent); }
@@ -47,7 +46,7 @@
   display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
 }
 .lc-copy strong, .lc-title strong, .lc-item strong { font-weight:600; }
-.lc-face, .lc-faces { position:relative; display:inline-flex; flex:none; width:44px; height:44px; }
+.lc-face, .lc-faces { position:relative; display:inline-flex; flex:none; width:38px; height:38px; }
 .lc-face > *, .lc-group-preview > * { width:100%; height:100%; }
 .lc-person {
   display:inline-grid; place-items:center; flex:none; width:36px; height:36px; border-radius:50%;
@@ -184,6 +183,8 @@
 .lc-stamp::before, .lc-stamp::after { content:""; flex:0 1 36px; height:1px; background:var(--line); }
 .lc-history { display:block; margin:10px auto; border:0; background:none; color:var(--accent-ink); font-size:13px; }
 /* Peer history belongs to the Agent, above the scrolling message timeline. */
+#native-peers { display:flex; justify-content:center; }
+#native-peers:empty,.in-desk #native-peers { display:none; }
 .lc-peers,.lc-peer-current,.lc-peers-toggle,.lc-peer-option,.lc-peer-stack {
   display:flex; align-items:center; min-width:0; gap:5px;
 }

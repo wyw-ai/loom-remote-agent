@@ -18,7 +18,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS chat_reception ON chat_matters(subject,scope,a
 CREATE TABLE IF NOT EXISTS chat_receipts(
     subject TEXT NOT NULL, scope TEXT NOT NULL, message TEXT NOT NULL, audience TEXT NOT NULL,
     peer TEXT NOT NULL, anchor TEXT NOT NULL, mid TEXT NOT NULL, reason TEXT NOT NULL,
-    reply_mid TEXT NOT NULL, sending INTEGER NOT NULL DEFAULT 0,
+    reply_mid TEXT NOT NULL,
     eid TEXT NOT NULL UNIQUE, revision TEXT NOT NULL, PRIMARY KEY(subject,scope,message));
 CREATE INDEX IF NOT EXISTS chat_receipt_target ON chat_receipts(subject,scope,mid);
 CREATE TABLE IF NOT EXISTS chat_links(

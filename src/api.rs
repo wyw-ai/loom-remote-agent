@@ -1,4 +1,9 @@
-use crate::{App, config::{Identity, Provider}, context, store::StoreError};
+use crate::{
+    App,
+    config::{Identity, Provider},
+    context,
+    store::StoreError,
+};
 use axum::{
     Json, Router,
     body::Bytes,
@@ -104,28 +109,45 @@ fn route_json(id: &str, route: &Provider, has_secret: bool) -> Value {
 }
 
 fn route_input(app: &App, id: &str, body: &Value) -> RouteInput {
-    if !id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    if !id
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
         || id.is_empty()
         || id.len() > 64
     {
-        return Err(bad("model route id must use 1-64 lowercase letters, digits, '-' or '_'"));
+        return Err(bad(
+            "model route id must use 1-64 lowercase letters, digits, '-' or '_'",
+        ));
     }
     let existing = app.model(id)?;
-    let base_url = body["base_url"].as_str().map(str::trim).filter(|v| !v.is_empty())
+    let base_url = body["base_url"]
+        .as_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
         .map(str::to_owned)
         .or_else(|| existing.as_ref().map(|r| r.base_url.clone()))
         .ok_or_else(|| bad("base_url is required"))?;
-    let model = body["model"].as_str().map(str::trim).filter(|v| !v.is_empty())
+    let model = body["model"]
+        .as_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
         .map(str::to_owned)
         .or_else(|| existing.as_ref().map(|r| r.model.clone()))
         .ok_or_else(|| bad("model is required"))?;
-    let images = body["images"].as_bool().unwrap_or_else(|| existing.as_ref().is_some_and(|r| r.images));
-    let replay_reasoning = body["replay_reasoning"].as_bool()
+    let images = body["images"]
+        .as_bool()
+        .unwrap_or_else(|| existing.as_ref().is_some_and(|r| r.images));
+    let replay_reasoning = body["replay_reasoning"]
+        .as_bool()
         .unwrap_or_else(|| existing.as_ref().is_some_and(|r| r.replay_reasoning));
     let api_key_env = if body["api_key_env"].is_null() {
         existing.as_ref().and_then(|r| r.api_key_env.clone())
     } else {
-        body["api_key_env"].as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned)
+        body["api_key_env"]
+            .as_str()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
     };
     let api_key = match body.get("api_key") {
         Some(Value::Null) => None,
@@ -300,6 +322,12 @@ async fn route(
         return crate::chat::api(app, who, method, &body)
             .await
             .map_err(|err| {
+                if crate::chat::is_direct_conflict(&err) {
+                    return ApiError(
+                        StatusCode::CONFLICT,
+                        "请在 RA 的单聊中联系这位 Agent".into(),
+                    );
+                }
                 eprintln!("Chat request: {err}");
                 ApiError(
                     StatusCode::BAD_GATEWAY,
@@ -479,21 +507,30 @@ async fn route(
                 .unwrap_or(Value::Null))
         }
         ("GET", ["models"]) => Ok(json!(
-            app.model_ids()?.into_iter().filter_map(|id| {
-                app.model(&id).ok().flatten().map(|route| json!({
-                    "id":id,"model":route.model,"images":route.images,
-                    "replay_reasoning":route.route().requires_reasoning()
-                }))
-            }).collect::<Vec<_>>()
+            app.model_ids()?
+                .into_iter()
+                .filter_map(|id| {
+                    app.model(&id).ok().flatten().map(|route| {
+                        json!({
+                            "id":id,"model":route.model,"images":route.images,
+                            "replay_reasoning":route.route().requires_reasoning()
+                        })
+                    })
+                })
+                .collect::<Vec<_>>()
         )),
         ("GET", ["model-routes"]) => {
             if !who.admin {
                 return Err(deny());
             }
-            Ok(json!(app.db.list_model_routes().map_err(StoreError::from)?
-                .into_iter()
-                .map(|(id, route, secret)| route_json(&id, &route, secret))
-                .collect::<Vec<_>>()))
+            Ok(json!(
+                app.db
+                    .list_model_routes()
+                    .map_err(StoreError::from)?
+                    .into_iter()
+                    .map(|(id, route, secret)| route_json(&id, &route, secret))
+                    .collect::<Vec<_>>()
+            ))
         }
         ("POST", ["model-routes"]) => {
             if !who.admin {
@@ -501,9 +538,13 @@ async fn route(
             }
             let id = body["id"].as_str().unwrap_or_default();
             let (route, api_key) = route_input(app, id, &body)?;
-            app.db.save_model_route(id, &route, api_key.as_deref()).map_err(StoreError::from)?;
+            app.db
+                .save_model_route(id, &route, api_key.as_deref())
+                .map_err(StoreError::from)?;
             app.refresh_model_routes()?;
-            let saved = app.model(id)?.ok_or_else(|| bad("model route was not saved"))?;
+            let saved = app
+                .model(id)?
+                .ok_or_else(|| bad("model route was not saved"))?;
             Ok(route_json(id, &saved, saved.api_key.is_some()))
         }
         ("PATCH", ["model-routes", id]) => {
@@ -511,9 +552,13 @@ async fn route(
                 return Err(deny());
             }
             let (route, api_key) = route_input(app, id, &body)?;
-            app.db.save_model_route(id, &route, api_key.as_deref()).map_err(StoreError::from)?;
+            app.db
+                .save_model_route(id, &route, api_key.as_deref())
+                .map_err(StoreError::from)?;
             app.refresh_model_routes()?;
-            let saved = app.model(id)?.ok_or_else(|| bad("model route was not saved"))?;
+            let saved = app
+                .model(id)?
+                .ok_or_else(|| bad("model route was not saved"))?;
             Ok(route_json(id, &saved, saved.api_key.is_some()))
         }
         ("DELETE", ["model-routes", id]) => {
@@ -542,7 +587,10 @@ async fn route(
         }
         ("GET", ["management-candidates"]) => {
             let action = q.get("action").ok_or_else(|| bad("missing action"))?;
-            if !matches!(action.as_str(), "inspect" | "access" | "preview" | "apply" | "dispatch" | "track" | "control") {
+            if !matches!(
+                action.as_str(),
+                "inspect" | "access" | "preview" | "apply" | "dispatch" | "track" | "control"
+            ) {
                 return Err(bad("unknown remote-agent action"));
             }
             let resource = q.get("resource").map(String::as_str);
@@ -575,9 +623,14 @@ async fn route(
                         .map_err(catalog_err)?
                 };
                 let allowed = if local {
-                    app.catalog.tools(o,false,id).ok().is_some_and(|tools| tools.as_array().is_some_and(|rows| {
-                        rows.iter().any(|tool| tool["source"] == "builtin" && tool["id"] == format!("remote_agent.{action}"))
-                    }))
+                    app.catalog.tools(o, false, id).ok().is_some_and(|tools| {
+                        tools.as_array().is_some_and(|rows| {
+                            rows.iter().any(|tool| {
+                                tool["source"] == "builtin"
+                                    && tool["id"] == format!("remote_agent.{action}")
+                            })
+                        })
+                    })
                 } else {
                     app.catalog
                         .preview_selection(a, None, &json!({}))
@@ -586,7 +639,9 @@ async fn route(
                             tools.as_array().is_some_and(|rows| {
                                 rows.iter().any(|tool| {
                                     tool["source"] == "oi"
-                                        && db.can_manage(o, id, action, resource, operation, target, field, tool)
+                                        && db.can_manage(
+                                            o, id, action, resource, operation, target, field, tool,
+                                        )
                                 })
                             })
                         })
@@ -602,7 +657,10 @@ async fn route(
             .catalog
             .create_agent(o, who.admin, body)
             .map_err(catalog_err),
-        ("GET", ["agents", id]) => app.catalog.agent_details(o, who.admin, id).map_err(catalog_err),
+        ("GET", ["agents", id]) => app
+            .catalog
+            .agent_details(o, who.admin, id)
+            .map_err(catalog_err),
         ("POST", ["agents", id, "interpret"]) => interpret::run(app, who, id, body).await,
         ("POST", ["agents", id, "docs"]) => crate::engine::oi_docs::browse(app, o, id, body)
             .await
@@ -621,7 +679,9 @@ async fn route(
             .map_err(catalog_err),
         ("GET", ["agents", id, "tools"]) => {
             if !q.is_empty() {
-                return Err(bad("use POST tools/preview with selection to preview a Session"));
+                return Err(bad(
+                    "use POST tools/preview with selection to preview a Session",
+                ));
             }
             app.catalog.tools(o, who.admin, id).map_err(catalog_err)
         }
@@ -684,7 +744,10 @@ async fn route(
             Ok(result)
         }
         ("POST", ["sessions"]) => {
-            if ["parent_session_id","cut_seq","prefix_hash","branch_at"].iter().any(|key|body.get(key).is_some()){
+            if ["parent_session_id", "cut_seq", "prefix_hash", "branch_at"]
+                .iter()
+                .any(|key| body.get(key).is_some())
+            {
                 return Err(bad("Session ancestry is assigned by the host"));
             }
             let explicit = body.get("selection").is_some();
@@ -700,12 +763,8 @@ async fn route(
             let session = db.get(o, "session", sid)?;
             if !body.as_object().is_some_and(|b| {
                 !b.is_empty()
-                    && b.keys().all(|k| {
-                        matches!(
-                            k.as_str(),
-                            "selection" | "title" | "expected_revision"
-                        )
-                    })
+                    && b.keys()
+                        .all(|k| matches!(k.as_str(), "selection" | "title" | "expected_revision"))
             }) {
                 return Err(bad("Session PATCH expects title or selection"));
             }
@@ -720,9 +779,124 @@ async fn route(
                 &db.select_resources(o, sid, &session, &body)?,
             ))
         }
-        ("GET", ["context","joins",jid]) if !who.source || who.admin => Ok(db.context_join(o,jid)?),
-        ("POST", ["context","joins",jid,"release"]) if !who.source || who.admin => {
-            let result=db.release_join(o,jid,&body,app.cfg.max_rounds)?;
+        ("GET", ["context", "joins", jid]) if !who.source || who.admin => {
+            Ok(db.context_join(o, jid)?)
+        }
+        ("POST", ["context", "joins", jid, "release"]) if !who.source || who.admin => {
+            let result = db.release_join(o, jid, &body, app.cfg.max_rounds)?;
+            app.ready.notify_one();
+            Ok(result)
+        }
+        ("GET", ["agents", agent, "usage"]) => {
+            if who.source && !who.admin {
+                return Err(deny());
+            }
+            app.catalog
+                .get_agent(o, false, agent)
+                .map_err(catalog_err)?;
+            if let Some(ids) = q.get("run_ids") {
+                if q.len() != 1 {
+                    return Err(bad("run_ids cannot be combined with other usage scopes"));
+                }
+                return Ok(db.feed_usage(o, agent, &ids.split(',').collect::<Vec<_>>())?);
+            }
+            if q.keys()
+                .any(|k| !matches!(k.as_str(), "matter_id" | "from_ms" | "to_ms"))
+            {
+                return Err(bad("unexpected usage parameter"));
+            }
+            let millis = |key: &str| {
+                q.get(key)
+                    .map(|v| v.parse::<i64>().map_err(|_| bad(format!("invalid {key}"))))
+                    .transpose()
+            };
+            Ok(db.agent_usage(
+                o,
+                agent,
+                q.get("matter_id").map(String::as_str),
+                millis("from_ms")?,
+                millis("to_ms")?,
+            )?)
+        }
+        ("GET", ["agents", agent, "event-sources"]) => {
+            if who.source && !who.admin {
+                return Err(deny());
+            }
+            let actor = app
+                .catalog
+                .get_agent(o, false, agent)
+                .map_err(catalog_err)?;
+            let mut opts =
+                json!({"limit":q.get("limit").and_then(|s|s.parse::<u64>().ok()).unwrap_or(100)});
+            for k in ["cursor", "query", "connection"] {
+                if let Some(value) = q.get(k) {
+                    opts[k] = json!(value)
+                }
+            }
+            app.catalog
+                .event_sources(&actor, &opts)
+                .await
+                .map_err(catalog_err)
+        }
+        ("POST" | "GET", ["agents", agent, "initiative"]) => {
+            if who.source && !who.admin {
+                return Err(deny());
+            }
+            app.catalog
+                .get_agent(o, false, agent)
+                .map_err(catalog_err)?;
+            Ok(db.initiative(o, agent, (method == "POST").then_some(&body))?)
+        }
+        ("GET", ["direct-inbox"]) => {
+            if who.source && !who.admin {
+                return Err(deny());
+            }
+            // A delegated user may share a catalog with the principal, but
+            // has their own Chat identity. Never mix in the principal's DMs.
+            if who.subject.as_deref().is_some_and(|subject| subject != o) {
+                return Ok(json!({"items":[]}));
+            }
+            Ok(db.direct_inbox(o)?)
+        }
+        ("POST", ["agents", agent, "work", "read"]) => {
+            if who.source && !who.admin
+                || who.subject.as_deref().is_some_and(|subject| subject != o)
+            {
+                return Err(deny());
+            }
+            app.catalog
+                .get_agent(o, false, agent)
+                .map_err(catalog_err)?;
+            let id = body["message_id"]
+                .as_str()
+                .ok_or_else(|| bad("message_id required"))?;
+            Ok(db.read_direct_messages(o, agent, id)?)
+        }
+        ("POST" | "GET", ["agents", agent, "work"]) => {
+            if who.source && !who.admin
+                || who.subject.as_deref().is_some_and(|subject| subject != o)
+            {
+                return Err(deny());
+            }
+            app.catalog
+                .get_agent(o, false, agent)
+                .map_err(catalog_err)?;
+            if method == "GET" {
+                return Ok(db.work_page(
+                    o,
+                    agent,
+                    q.get("matter_id").map(String::as_str),
+                    q.get("summary").is_some_and(|v| v == "1"),
+                    q.get("before").map(String::as_str),
+                )?);
+            }
+            let result = db.post_work(
+                o,
+                agent,
+                &body,
+                key.ok_or_else(|| bad("work requires Idempotency-Key"))?,
+                app.cfg.max_rounds,
+            )?;
             app.ready.notify_one();
             Ok(result)
         }
@@ -730,21 +904,56 @@ async fn route(
             if who.source && !who.admin {
                 return Err(deny());
             }
-            app.catalog.get_agent(o, false, agent).map_err(catalog_err)?;
-            match (method,rest) {
-                ("POST",[]) => Ok(db.bind_matter(o,agent,&body)?),
-                ("POST",["promote"]) => Ok(db.promote_context(o,agent,&body)?),
-                ("GET",[]) => Ok(db.matters(o,agent,None)?),
-                ("GET",[mid]) => Ok(db.matters(o,agent,Some(mid))?),
-                ("POST",[mid,"handoff"]) => Ok(db.handoff_matter(o,agent,mid,&body)?),
-                ("POST",[mid,"model"]) => Ok(db.set_matter_model(o,agent,mid,&body)?),
-                ("POST",[mid,"inbox"]) => {
-                    let result=db.post_matter_input(o,agent,mid,&body,app.cfg.max_rounds)?;
+            app.catalog
+                .get_agent(o, false, agent)
+                .map_err(catalog_err)?;
+            match (method, rest) {
+                ("POST", []) => Ok(db.bind_matter(o, agent, &body)?),
+                ("POST", ["promote"]) => Ok(db.promote_context(o, agent, &body)?),
+                ("GET", []) => Ok(db.matters(o, agent, None)?),
+                ("GET", [mid]) => Ok(db.matters(o, agent, Some(mid))?),
+                ("GET", [mid, "watches"]) => Ok(db.watches(o, agent, mid)?),
+                ("POST", [mid, "watches", wid]) => Ok(db.control_watch(
+                    o,
+                    agent,
+                    mid,
+                    wid,
+                    body["operation"]
+                        .as_str()
+                        .ok_or_else(|| bad("operation required"))?,
+                    body["expected_revision"]
+                        .as_i64()
+                        .ok_or_else(|| bad("expected_revision required"))?,
+                )?),
+                ("POST", [mid, "handoff"]) => Ok(db.handoff_matter(o, agent, mid, &body)?),
+                ("POST", [mid, "status"]) => {
+                    let result = db.set_matter_status(
+                        o,
+                        agent,
+                        mid,
+                        body["status"]
+                            .as_str()
+                            .ok_or_else(|| bad("status required"))?,
+                        body["expected_revision"]
+                            .as_i64()
+                            .ok_or_else(|| bad("expected_revision required"))?,
+                    )?;
                     app.ready.notify_one();
                     Ok(result)
                 }
-                ("GET",[mid,"inbox"]) => Ok(db.matter_receipt(o,agent,mid,q.get("event_id").ok_or_else(||bad("missing event_id"))?)?),
-                _ => Err(bad("unknown Matter operation"))
+                ("POST", [mid, "model"]) => Ok(db.set_matter_model(o, agent, mid, &body)?),
+                ("POST", [mid, "inbox"]) => {
+                    let result = db.post_matter_input(o, agent, mid, &body, app.cfg.max_rounds)?;
+                    app.ready.notify_one();
+                    Ok(result)
+                }
+                ("GET", [mid, "inbox"]) => Ok(db.matter_receipt(
+                    o,
+                    agent,
+                    mid,
+                    q.get("event_id").ok_or_else(|| bad("missing event_id"))?,
+                )?),
+                _ => Err(bad("unknown Matter operation")),
             }
         }
         ("POST" | "GET", ["sessions", sid, "wakeups"]) => {
@@ -765,21 +974,29 @@ async fn route(
             Ok(result)
         }
         ("POST", ["events"]) => {
-            if body.get("host_observation_gate").is_some() || body.get("host_turn_scope").is_some() {
+            if body.get("host_observation_gate").is_some() || body.get("host_turn_scope").is_some()
+            {
                 if who.source {
                     return Err(deny());
                 }
-                if body.get("host_observation_gate").is_some_and(|gate| gate != true)
+                if body
+                    .get("host_observation_gate")
+                    .is_some_and(|gate| gate != true)
                     || !body["type"].as_str().is_some_and(|t| t.starts_with("one."))
                     || !body["host_context"]["data"].is_object()
-                    || body.get("source").is_some_and(|s| s != "user") {
+                    || body.get("source").is_some_and(|s| s != "user")
+                {
                     return Err(bad("host controls require an owner-provided host snapshot"));
                 }
                 body["source"] = json!("user");
             }
             if body.get("type").and_then(Value::as_str).is_some_and(|t| {
-                matches!(t, "agent.system_prompt_updated" | "agent.revision_applied" | "external.operation_finished")
-                    || matches!(t,"context.task"|"context.joined")
+                matches!(
+                    t,
+                    "agent.system_prompt_updated"
+                        | "agent.revision_applied"
+                        | "external.operation_finished"
+                ) || matches!(t, "context.task" | "context.joined")
                     || t.split('.').next().is_some_and(|s| {
                         matches!(
                             s,
@@ -820,7 +1037,9 @@ async fn route(
             if let Some(source) = body["source"].as_str()
                 && !matches!(source, "" | "user" | "loom" | "chat")
                 && (who.admin || (who.source && who.source_id.as_deref() == Some(source)))
-                && body["metadata"]["conversation_id"].as_str().is_some_and(|id| !id.trim().is_empty())
+                && body["metadata"]["conversation_id"]
+                    .as_str()
+                    .is_some_and(|id| !id.trim().is_empty())
             {
                 body["_trusted_origin"] = json!(source);
             }
@@ -856,7 +1075,14 @@ async fn route(
             {
                 return Err(deny());
             }
-            let result = db.deliver(o, eid, body, key)?;
+            let result = if body["action"] == "route" {
+                if who.source && !who.admin {
+                    return Err(deny());
+                }
+                db.route_event(o, eid, &body, app.cfg.max_rounds)?
+            } else {
+                db.deliver(o, eid, body, key)?
+            };
             app.ready.notify_one();
             Ok(result)
         }
@@ -932,7 +1158,7 @@ async fn route(
             Ok(db.branch(o, s, at as usize, body)?)
         }
         ("POST", ["sessions", s, "context", "previews"]) => {
-            db.ensure_independent_session(o,s)?;
+            db.ensure_independent_session(o, s)?;
             let session = db.get(o, "session", s)?;
             crate::engine::preview(
                 app,
@@ -958,13 +1184,17 @@ async fn route(
         ("GET", ["runs", r, "steps"]) => Ok(db.run_steps(o, r)?),
         ("GET", ["runs", r, "tools"]) => {
             let run = db.get(o, "run", r)?;
-            let first = db.run_tool_directory(o,r)?;
-            if run["context_branch"].is_object() || (first.is_some() && !run["refresh_base_call_id"].is_string()) {
-                return Ok(json!(first.unwrap_or_default()))
+            let first = db.run_tool_directory(o, r)?;
+            if run["context_branch"].is_object()
+                || (first.is_some() && !run["refresh_base_call_id"].is_string())
+            {
+                return Ok(json!(first.unwrap_or_default()));
             }
-            let (mut tools,_) = app.catalog.run_tools(o,false,run["agent_id"].as_str().unwrap_or(""),&run)
+            let (mut tools, _) = app
+                .catalog
+                .run_tools(o, false, run["agent_id"].as_str().unwrap_or(""), &run)
                 .map_err(catalog_err)?;
-            if let (Some(first),Some(list)) = (first,tools.as_array_mut()) {
+            if let (Some(first), Some(list)) = (first, tools.as_array_mut()) {
                 list.retain(|t| t["source"] == "oi");
                 list.extend(first.into_iter().filter(|t| t["source"] != "oi"));
             }
@@ -1052,7 +1282,8 @@ async fn route(
             let allow = body["allow"]
                 .as_bool()
                 .ok_or_else(|| bad("allow must be boolean"))?;
-            let reason = body.get("reason")
+            let reason = body
+                .get("reason")
                 .map(|v| v.as_str().ok_or_else(|| bad("reason must be a string")))
                 .transpose()?
                 .map(str::trim)
@@ -1061,7 +1292,11 @@ async fn route(
                 if allow {
                     return Err(bad("reason is for denials only"));
                 }
-                if text.chars().count() > 240 || text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
+                if text.chars().count() > 240
+                    || text
+                        .chars()
+                        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                {
                     return Err(bad("reason must be one line of at most 240 characters"));
                 }
             }

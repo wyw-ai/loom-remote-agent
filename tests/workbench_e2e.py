@@ -37,6 +37,26 @@ def model(payload):
     messages = payload["messages"]
     text = json.dumps(messages, ensure_ascii=False)
     last_user = next((m.get("content") for m in reversed(messages) if m["role"] == "user"), None)
+    if last_user == "安排本周发布验收":
+        if not any(m["role"] == "tool" for m in messages):
+            result = tool("remote_agent_dispatch", {
+                "operation": "start_matter", "title": "本周发布验收",
+                "goal": "和发布人核对验收时间", "evidence_refs": [],
+            })
+        else:
+            result = tool("send_direct_message", {"to": "owner", "content": "周五可以验收吗？", "end_turn": True})
+        result["usage"] = {
+            "prompt_tokens": 200, "completion_tokens": 20, "total_tokens": 220,
+            "prompt_cache_hit_tokens": 150, "prompt_cache_miss_tokens": 50,
+        }
+        return result
+    if last_user == "周五下午验收":
+        result = tool("send_direct_message", {"to": "owner", "content": "验收时间是周五下午。", "end_turn": True})
+        result["usage"] = {
+            "prompt_tokens": 600, "completion_tokens": 40, "total_tokens": 640,
+            "prompt_tokens_details": {"cached_tokens": 100},
+        }
+        return result
     if last_user == "整理本次发布的交接事项":
         result = answer(
             "发布前有三项交接事项。\n\n"
@@ -153,6 +173,7 @@ def run():
                 "agents",
                 {
                     "id": "desktop",
+                    "work_mode": "session",
                     "name": "工作助手",
                     "model": "fixture",
                     "tools": [{"toolset": "loom.daily"}, {"tool": "home.audit"}, {"toolset": "inspection.system"}],
@@ -163,6 +184,7 @@ def run():
                 "agents",
                 {
                     "id": "author",
+                    "work_mode": "session",
                     "name": "编辑助手",
                     "model": "fixture",
                     "template": {"id": "standard", "source": "loom"},
@@ -170,7 +192,7 @@ def run():
                 token="admin-token",
             )
             app.api("POST", "agents", {
-                "id": "monitor", "name": "巡检助手", "model": "stream",
+                "id": "monitor", "name": "巡检助手", "model": "stream", "work_mode": "session",
                 "webui": {"avatar": {"preset": "original"}},
             })
             subprocess.run(

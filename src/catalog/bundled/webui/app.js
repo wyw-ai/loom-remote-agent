@@ -12,6 +12,8 @@
   const agentDialog = el('new-agent-dialog');
   const agentForm = el('new-agent-form');
   const agentNameInput = el('new-agent-name');
+  for (const [value, label] of Object.entries(window.LoomWorkModes))
+    el('new-agent-work-mode').add(new Option(label, value));
   const {portraitFor, setAvatar, agentAvatar, avatarOptions} = window.LoomAppearance;
   const sessionList = el('session-list');
   const resources = window.LoomWorkspaces;
@@ -35,6 +37,7 @@
   let account = null;
   let workspace = null;
   let thread = null;
+  let work = null;
   const meter = window.LoomUsage.createSessionMeter(el('session-usage'), () => {
     if (thread) refreshUsage(thread);
   });
@@ -56,6 +59,8 @@
     uid,
     agentAvatar, avatarOptions,
     projectLabel:resources.projectLabel,
+    createPerson: showAgentForm,
+    syncArchive,
     recordChat: rememberChatLocation,
     recordView: rememberDeskLocation,
     showChat,
@@ -66,6 +71,7 @@
     currentAgent,
     listAgents: () => account?.agents || [],
     canChat: agentId => !!account?.chatAgents.some(agent => agent.id === agentId),
+    canDirect: agentId => ownsInbox() && account.chatAgents.some(agent => agent.id === agentId),
     configureAgent,
     draftWithAgent: draftWithAgent,
     async reloadAgents(saved) {
@@ -78,8 +84,20 @@
         const updated = account.chatAgents.find(a => a.id === workspace.agent.id);
         if (updated) {
           const previous = workspace.agent;
+          if ((previous.work_mode || 'session') !== (updated.work_mode || 'session')) {
+            await openAgent(updated.id, null, false, true);
+            return;
+          }
           workspace.agent = updated;
           updateAgentSelection();
+          if (work) {
+            if (work.data) {
+              renderWork(work, work.data);
+              refreshWorkReceipts(work);
+            }
+            updateControls();
+            return;
+          }
           if (previous.name !== updated.name || portraitFor(previous) !== portraitFor(updated)) {
             for (const label of messages.querySelectorAll('.message-assistant .message-label')) {
               const avatar = label.querySelector('.agent-avatar');
@@ -118,7 +136,7 @@
       const rows = workspace?.agent.id === agent && workspace.listed ? workspace.sessions :
         (await request(who,'sessions?agent_id=' + pathId(agent) + '&include=preview')).reverse();
       if (account !== who || currentAgent() !== agent) return [];
-      return rows.filter(s => s.owner === who.identity.owner && !s.chat_route).map(s => ({id: s.id, agent, title: titleFor(s)}));
+      return rows.filter(s => independentSession(who, s)).map(s => ({id: s.id, agent, title: titleFor(s)}));
     },
     listTools: async () => {
       const w = workspace;
@@ -136,17 +154,34 @@
     return workspace?.agent.id || account?.chatAgents?.[0]?.id;
   }
 
+  // A delegated login may manage the team's Agents and use its ordinary
+  // Sessions. Only the owner's own subject has a personal conversation here.
+  function ownsInbox(who=account) {
+    const identity=who?.identity;
+    return !!identity && (identity.subject ?? identity.owner)===identity.owner;
+  }
+
+  function opensWork(agent,view={}) {
+    return ownsInbox() && agent?.owner===account.identity.owner &&
+      (agent.work_mode==='matter' || view.direct || view.historyOnly || view.matterId || view.list);
+  }
+
+  function independentSession(who, session) {
+    return session.owner === who.identity.owner && !session.chat_route && !session.work_session;
+  }
+
   async function draftWithAgent(id,text) {
-    if (!account?.chatAgents.some(agent=>agent.id===id)) throw new Error('此 Agent 不可用');
+    const agent = account?.chatAgents.find(a => a.id === id);
+    if (!agent) throw new Error('此 Agent 不可用');
     desk.close({ silent: true });
     drawer(false);
-    const w=await openAgent(id,null,true);
+    const w=await openAgent(id,null,!opensWork(agent));
     if (w && workspace===w) putDraft(text);
   }
 
   function putDraft(text) {
     if (!account) { showCredentials(); return; }
-    if (!workspace?.listed || workspace.creating || (thread && !thread.loaded)) return;
+    if (!workspace?.listed || workspace.creating || (thread && !thread.loaded) || prompt.disabled) return;
     prompt.value = prompt.value.trim() ? prompt.value.trimEnd() + '\n' + text : text;
     prompt.dispatchEvent(new Event('input'));
     prompt.focus();
@@ -169,7 +204,7 @@
   }
 
   function extras(create=false) {
-    if (!account || !workspace) return;
+    if (!account || !workspace || work) return;
     const key=thread?'session:'+thread.session.id:'agent:'+workspace.agent.id;
     if (create && !account.extras.has(key)) account.extras.set(key,{});
     return account.extras.get(key);
@@ -254,6 +289,37 @@
   }
 
   function stopThread() {
+    if (work) {
+      if (!work.list && work.data && scroll.clientHeight) {
+        const reading={top:scroll.scrollTop,following:nearBottom()};
+        if(!reading.following){
+          const top=scroll.getBoundingClientRect().top;
+          const anchor=Array.from(messages.querySelectorAll('[data-message-id]')).find(row=>row.getBoundingClientRect().bottom>top);
+          if(anchor) {
+            reading.anchor=anchor.dataset.messageId;
+            reading.offset=anchor.getBoundingClientRect().top-top;
+          }
+        }
+        account.reading.set(work.key,reading);
+      }
+      clearTimeout(work.timer);
+      clearTimeout(work.receiptTimer);
+      if (el('work-info').open) el('work-info').close();
+      work.controller.abort();
+      work = null;
+      desk.inbox.nativePeers(null);
+      el('work-nav').hidden = el('work-target').hidden = true;
+      for (const id of ['work-summary', 'matter-list']) {
+        el(id).replaceChildren();
+        el(id).hidden = true;
+      }
+      el('work-target').textContent = '';
+      el('work-quote').hidden=true;
+      el('work-quote').textContent='';
+      el('composer').classList.remove('native-composer');
+      el('composer').hidden = false;
+      messages.setAttribute('aria-label', '对话记录');
+    }
     if (thread) {
       if (thread.loaded && scroll.clientHeight) {
         account.reading.set(thread.session.id, {top: scroll.scrollTop, following: thread.following});
@@ -291,13 +357,15 @@
     const chatDrafts=keepDrafts && desk.inbox.saveDrafts();
     desk.reset();
     stopWorkspace();
+    clearTimeout(account?.inboxTimer);
     account?.controller.abort();
     if (keepDrafts && account) {
-      const {identity, drafts, emptyDrafts, extras, reading, titles, lastSessions, pending, controls} = account;
-      disconnectedDrafts = {identity, chatDrafts, drafts, emptyDrafts, extras, reading, titles, lastSessions, pending, controls};
+      const {identity, drafts, emptyDrafts, workDrafts, extras, reading, titles, lastSessions, pending, controls} = account;
+      disconnectedDrafts = {identity, chatDrafts, drafts, emptyDrafts, workDrafts, extras, reading, titles, lastSessions, pending, controls};
     } else if (!keepDrafts) disconnectedDrafts = null;
     account = null;
     agentList.replaceChildren();
+    el('direct-state').textContent='';
     updateAgentSelection();
     if (!keepDrafts) history.replaceState(null, '', location.pathname + location.search);
     el('token-input').value = '';
@@ -306,9 +374,18 @@
 
   function updateControls() {
     el('composer-area').hidden = !account;
+    el('new-agent').disabled = !!account?.creating;
+    el('logout').hidden = !account;
+    el('connection-state').textContent = account ? account.identity.owner : '连接账户';
+    el('work-return').hidden = !ownsInbox() || (work ? workspace.agent.work_mode === 'matter' :
+      workspace?.agent.work_mode !== 'matter' && !thread?.session.work_session);
+    el('work-return').textContent = work ? '返回会话' : '返回单聊';
+    if (work) return updateWorkControls(work);
     const pending = account?.pending.get(thread?.session.id);
     const control = account?.controls.get(thread?.session.id);
-    const ready = !workspace?.creating && !workspace?.preparing && !thread?.savingWorkspace &&
+    const managed = thread?.session.work_session;
+    el('composer').hidden = !!managed && !thread?.active;
+    const ready = (!managed || !!thread?.question) && !workspace?.creating && !workspace?.preparing && !thread?.savingWorkspace &&
       (thread ? thread.loaded && !pending?.busy && !control?.busy : workspace?.listed);
     projectPicker.disabled = !ready;
     if (!workspace) el('workspace-picker').hidden = true;
@@ -325,9 +402,6 @@
     el('suggested-draft').hidden = !suggestion;
     el('suggested-draft').disabled = !!thread?.accepting;
     renderAttachment(options);
-    el('new-agent').disabled = !!account?.creating;
-    el('logout').hidden = !account;
-    el('connection-state').textContent = account ? account.identity.owner : '连接账户';
     prompt.disabled = !ready;
     const retry = pending?.error && pending.text === prompt.value.trim();
     const active = thread?.active;
@@ -377,9 +451,13 @@
 
   function renderAgents() {
     account.chatAgents = account.agents.filter(a => a.owner === account.identity.owner);
-    desk.inbox.agentsChanged();
+    const visible=new Set(ownsInbox()?account.chatAgents.map(a=>a.id):[]);
+    for(const key of account.workDrafts.keys()) {
+      if(!visible.has(JSON.parse(key)[0])) account.workDrafts.delete(key);
+    }
     agentList.replaceChildren(...account.chatAgents.map(agent => {
       const entry = element('div', 'agent-entry');
+      entry.dataset.address=(ownsInbox()?'ra:':'sessions:')+agent.id;
       const heading = element('div', 'agent-heading');
       const button = element('button', 'agent-row');
       button.type = 'button';
@@ -389,15 +467,18 @@
       const name = element('span', 'agent-name', agent.name || agent.id);
       name.title = agent.name || agent.id;
       const preview = element('span', 'agent-preview');
-      setAgentPreview(preview, account.agentPreviews.get(agent.id) || previewLine(agent.description));
-      copy.append(name, preview);
+      const identity=element('span','agent-name-row');
+      identity.append(name,element('time','agent-time'),element('i','lc-unread'));
+      copy.append(identity, preview);
       button.append(agentAvatar(agent), copy);
       button.addEventListener('click', () => {
-        if (workspace?.agent.id === agent.id && workspace.listed && el('desk-panel').hidden) {
+        if (workspace?.agent.id === agent.id && workspace.listed && el('desk-panel').hidden
+            && ((!work && !opensWork(agent)) || (work && !work.readOnly && !work.matterId && !work.list))) {
+          if (work && mobile.matches && !workspace.sessions.length) {drawer(false);return;}
           button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') !== 'true'));
           return;
         }
-        showChat({agentId: agent.id, keepDrawer: true});
+        showChat({agentId: agent.id, keepDrawer: !opensWork(agent)});
       });
       const access = element('button', 'icon-button agent-access');
       access.type = 'button';
@@ -430,8 +511,85 @@
       entry.append(heading);
       return entry;
     }));
+    desk.inbox.agentsChanged();
     updateAgentSelection();
+    updatePreviews(account);
+    refreshInbox(account);
     updateControls();
+  }
+
+  function syncArchive(rendered=false){
+    const id=work && !work.matterId && !work.list && !document.body.classList.contains('in-desk') && work.agentId;
+    el('work-archive').hidden=!id || !desk.inbox.archive(id);
+    if (work) desk.inbox.nativePeers(id,rendered);
+  }
+
+  function updatePreviews(who){
+    for(const button of agentList.querySelectorAll('.agent-row')){
+      const id=button.dataset.agentId;
+      const entry=who.direct.get(id), row=button.closest('.agent-entry');
+      row.dataset.time=entry?.created_at*1000||0;
+      button.querySelector('time').textContent=desk.inbox.timeLabel(+row.dataset.time);
+      const unread=entry?.unread && who.readDirect.get(id)!==entry.message_id;
+      button.querySelector('.lc-unread').hidden=!unread;
+      const agent=who.chatAgents.find(a=>a.id===id);
+      const name=agent.name||id;
+      button.setAttribute('aria-label',name+(unread?'，有新消息':''));
+      const draft=who.workDrafts.get(JSON.stringify([id, null]))?.text?.trim();
+      const snippet=!ownsInbox() ? '独立会话' : draft && (id!==work?.agentId || work.matterId || work.list || !el('desk-panel').hidden)
+        ? '草稿 · '+previewLine(draft) : previewLine(entry?.content) || previewLine(agent.description);
+      setAgentPreview(button.querySelector('.agent-preview'),snippet);
+    }
+    desk.inbox.merge();
+  }
+
+  // Fetch summaries independently of the optional Chat gateway. Polling
+  // invalidates only the current address, never starts a model Run.
+  async function refreshInbox(who){
+    if (who!==account || !ownsInbox(who) || who.inboxPending) return;
+    clearTimeout(who.inboxTimer);
+    who.inboxPending=true;
+    try {
+      if(document.hidden) return;
+      const data=await request(who,'direct-inbox');
+      if (account!==who || !Array.isArray(data.items)) return;
+      el('direct-state').textContent='';
+      who.direct=new Map(data.items.map(entry=>[entry.agent_id,entry]));
+      updatePreviews(who);
+      const latest=work && who.direct.get(work.agentId);
+      if (latest && !work.loading && el('desk-panel').hidden &&
+          latest.message_id!==work.data?.last_message?.message_id) refreshWork(work);
+    } catch(e) {
+      if(account!==who) return;
+      el('direct-state').textContent='单聊列表更新失败，稍后自动重试。';
+      if(e.status===403){
+        who.direct.clear();
+        who.workDrafts.clear();
+        if(work) {stopWorkspace(); updateControls();}
+        updatePreviews(who);
+      }
+    } finally {
+      who.inboxPending=false;
+      if (account===who) who.inboxTimer=setTimeout(()=>refreshInbox(who),6500);
+    }
+  }
+
+  async function markRead(view){
+    if(!view || view!==work || view.restoring || view.matterId || view.list || !view.data?.unread ||
+      !scroll.clientHeight || document.hidden || !nearBottom() || !el('desk-panel').hidden) return;
+    const id=view.data.last_message?.message_id || view.data.items.at(-1)?.message_id;
+    if (!id || view.marking===id || account.readDirect.get(view.agentId)===id) return;
+    view.marking=id;
+    try {
+      await request(account,workPath(view.agentId)+'/work/read',{body:{message_id:id},signal:view.controller.signal});
+      if(work!==view) return;
+      account.readDirect.set(view.agentId,id);
+      const latest=account.direct.get(view.agentId);
+      if(latest?.message_id===id) {
+        latest.unread=0;
+        updatePreviews(account);
+      }
+    } catch { if(view.marking===id) view.marking=null; }
   }
 
   function setAgentPreview(node, value = '') {
@@ -445,7 +603,7 @@
     let listParent = el('session-list-parking');
     for (const button of agentList.querySelectorAll('.agent-row')) {
       const selected = button.dataset.agentId === agent?.id;
-      button.setAttribute('aria-expanded', String(selected));
+      button.setAttribute('aria-expanded', String(selected && (!opensWork(agent) || !!thread)));
       const entry = button.closest('.agent-entry');
       entry.classList.toggle('active', selected);
       if (selected) {
@@ -469,27 +627,6 @@
   function previewLine(text = '') {
     const line = (text || '').trimStart().slice(0, 240).split(/[\r\n\u2028\u2029]/, 1)[0];
     return Array.from(line.trim().replace(/\s+/g, ' ')).slice(0, 100).join('');
-  }
-
-  function updateConversationPreview(items, from) {
-    const agent = workspace.agent;
-    for (let i = items.length - 1; i >= from; i--) {
-      const {role, content} = items[i];
-      if (role !== 'user' && role !== 'assistant') continue;
-      let text = typeof content === 'string' ? content : '';
-      if (Array.isArray(content)) {
-        text = content.find(part => part.type === 'text')?.text ||
-          (content.some(isChatImage) ? '图片' : '');
-      }
-      const preview = previewLine(text);
-      if (!preview) continue;
-      if (account.agentPreviews.get(agent.id) !== preview) {
-        account.agentPreviews.set(agent.id, preview);
-        const node = agentList.querySelector('.agent-entry.active .agent-preview');
-        if (node) setAgentPreview(node, preview);
-      }
-      break;
-    }
   }
 
   function selectedResources(w) {
@@ -541,6 +678,7 @@
   runDirectory.addEventListener('toggle', renderRunTools);
 
   function renderProjectPicker(w) {
+    if (work) return;
     renderRunTools();
     const selected = selectedResources(w);
     const rows = resources.byRef(w.capabilities || []);
@@ -658,6 +796,891 @@
       item.append(button);
       return item;
     }));
+    if(!ownsInbox()){
+      if (workspace.listed && !workspace.sessions.length) sessionList.append(element('li','session-placeholder','暂无会话'));
+      return;
+    }
+    if (workspace.agent.work_mode === 'matter') {
+      sessionList.prepend(element('li', 'session-placeholder', workspace.sessions.length ? '独立会话' : '暂无独立会话'));
+    } else {
+      const direct=element('button','session-button native-entry','单聊');
+      direct.type='button';
+      if (work && !work.readOnly) direct.setAttribute('aria-current','true');
+      direct.addEventListener('click',()=>showChat({agentId,direct:true}));
+      const item=element('li');item.append(direct);sessionList.prepend(item);
+    }
+    if (workspace.agent.work_mode !== 'matter' && workspace.hasWork) {
+      const row = element('li');
+      const history = element('button', 'session-button', '工作历史');
+      history.type = 'button';
+      if (work?.readOnly) history.setAttribute('aria-current','true');
+      history.addEventListener('click', () => showChat({agentId, historyOnly:true}));
+      row.append(history);
+      sessionList.prepend(row);
+    } else if (workspace.agent.work_mode!=='matter' && workspace.listed && !workspace.sessions.length) {
+      sessionList.append(element('li','session-placeholder','暂无会话'));
+    }
+    const row=element('li','agent-mode-choice');
+    const mode=element('select');
+    mode.id='work-mode';
+    mode.title='切换保留历史、草稿和正在办理的工作';
+    mode.setAttribute('aria-label','切换当前 Agent 的工作模式');
+    mode.add(new Option('事项 · Matter','matter'));
+    mode.add(new Option('会话 · Session','session'));
+    mode.value=workspace.agent.work_mode || 'session';
+    mode.disabled=!!workspace.switching || !workspace.listed;
+    mode.addEventListener('change',()=>changeWorkMode(mode.value));
+    row.append(mode);
+    sessionList.prepend(row);
+  }
+
+  async function changeWorkMode(value) {
+    const owner=account, w=workspace, agent=w.agent;
+    if (w.switching || !w.listed || value===(agent.work_mode || 'session')) return;
+    w.switching=true;
+    el('work-mode').disabled=true;
+    try {
+      const updated=await request(owner,workPath(agent.id),{
+        method:'PATCH',body:{work_mode:value,expected_revision:agent.revision},
+      });
+      if (account!==owner) return;
+      owner.agents=owner.agents.map(a=>a.id===updated.id ? updated : a);
+      renderAgents();
+      if (workspace?.agent.id===agent.id) {
+        drawer(false);
+        await openAgent(agent.id,null,false,true);
+      }
+    } catch(e) {
+      if (workspace!==w) return;
+      w.switching=false;
+      renderSessions();
+      const info=e.status===409?'设置已在别处更改，请重新打开 Agent 设置。':'切换失败。'+e.message;
+      const error=element('li','mode-switch-error',info);
+      error.setAttribute('role','alert');
+      sessionList.firstElementChild.after(error);
+    }
+  }
+
+  // A Matter is an explicit destination. An unbound message always goes through
+  // reception, regardless of which Matter was displayed last.
+  const workStatuses = {
+    active:'进行中', waiting_user:'等你回复', waiting_event:'等待事件', completed:'已完成', paused:'已暂停',
+  };
+  const workSources = {ra:'RA 私人工作', chat:'Chat 聊天', wechat:'微信', external:'外部来源'};
+  const workPath = id => 'agents/' + pathId(id);
+  const workSource = matter => workSources[matter.source] || matter.source || '外部来源';
+  const inactive = matter => ['paused','completed'].includes(matter?.status);
+  el('work-return').addEventListener('click', () => showChat({agentId:currentAgent(), historyOnly:!!thread?.session.work_session}));
+  el('work-feed').addEventListener('click', () => showChat({agentId:currentAgent(), direct:true}));
+  el('work-archive').addEventListener('click',()=>{
+    const previous=desk.inbox.archive(work?.agentId);
+    if(previous) desk.inbox.show(previous.scope_id);
+  });
+  el('work-matters').addEventListener('click', () => showChat({agentId:currentAgent(), list:true}));
+  el('work-quote').addEventListener('click',()=>{
+    if (!work || prompt.disabled) return;
+    account.workDrafts.set(work.key,{text:prompt.value});
+    updateControls();
+    prompt.focus();
+  });
+  el('work-target').addEventListener('click',()=>showChat({agentId:currentAgent(),direct:true}));
+  el('work-refresh').addEventListener('click', () => refreshWork(work,true));
+  el('work-initiative').addEventListener('click', () => openWorkInfo(work,'initiative'));
+  el('work-usage').addEventListener('click', () => openWorkInfo(work,work.current?'matter':'day',work.current?.matter_id));
+  el('work-events').addEventListener('click', () => {
+    const target=work.current?.source==='ra' && work.current.matter_id;
+    openWorkInfo(work,target?'watches':'sources',target);
+  });
+
+  const workInfo=el('work-info');
+  let activeInfo;
+  el('work-info-close').addEventListener('click',()=>workInfo.close());
+  el('work-info-refresh').addEventListener('click',()=>activeInfo?.refresh());
+  workInfo.addEventListener('close',()=>{
+    if (workInfo.open) return;
+    activeInfo?.controller?.abort();
+    activeInfo=null;
+    el('work-info-body').replaceChildren();
+    el('work-info-tabs').replaceChildren();
+    el('work-info-title').textContent=el('work-info-status').textContent='';
+  });
+
+  function openWorkInfo(view,scope,matterId,runId) {
+    if (!view || view!==work) return;
+    const base=workPath(view.agentId);
+    const actor=workspace.agent.name || view.agentId;
+    const events=scope==='sources' || scope==='watches';
+    const title=el('work-info-title'), tabs=el('work-info-tabs');
+    const body=el('work-info-body'), status=el('work-info-status');
+    const watches=()=>base+'/matters/'+pathId(matterId)+'/watches';
+    const info={refresh:load};
+    activeInfo=info;
+    body.inert=false;
+    const current=()=>activeInfo===info && workInfo.open && view===work;
+    const titles=new Map(view.data?.matters.map(m=>[m.matter_id,m.title]));
+    // Never infer a watch target (or an accounting scope) from the most
+    // recent message in the mixed feed.
+    if (!runId && scope==='matter') runId=Array.from(view.receipts?.keys() || []).at(-1);
+    if (!workInfo.open) workInfo.showModal();
+    load();
+
+    function change(next,id) {
+      if (!current()) return;
+      if (next==='matter' && id && id!==matterId) { matterId=id; runId=null; }
+      if (next==='run' && id) runId=id;
+      scope=next;
+      load();
+    }
+    function updateHeader() {
+      const selection=titles.get(matterId) || actor;
+      title.textContent=scope==='initiative'?'自主安排 · '+actor:
+        events?(scope==='sources'?'事件目录 · '+actor:'事件关注 · '+selection):
+        (scope==='day'?'今日用量 · '+actor:'用量 · '+selection);
+      const choices=scope==='initiative'?[]:events?[['watches','当前关注',matterId],['sources','事件目录',true]]:
+        [['run','本次回复',runId],['matter','整件事',matterId],['day','Agent 今日',true]];
+      const focused=tabs.contains(document.activeElement);
+      tabs.replaceChildren();
+      for (const [key,label,enabled] of choices) {
+        if (!enabled) continue;
+        const tab=element('button','',label);
+        tab.type='button';
+        tab.dataset.scope=key;
+        tab.setAttribute('aria-pressed',String(scope===key));
+        tab.addEventListener('click',()=>change(key));
+        tabs.append(tab);
+      }
+      tabs.hidden=tabs.childElementCount<2;
+      if (focused) tabs.querySelector('[aria-pressed=true]')?.focus();
+    }
+
+    async function load() {
+      if (!current()) return;
+      info.controller?.abort();
+      info.controller=new AbortController();
+      const {signal}=info.controller;
+      updateHeader();
+      body.replaceChildren();
+      status.textContent='正在读取…';
+      el('work-info-refresh').disabled=true;
+      const start=new Date();
+      start.setHours(0,0,0,0);
+      const end=new Date(start);
+      end.setDate(end.getDate()+1);
+      const path=({
+        initiative:()=>base+'/work?summary=1',
+        watches, sources:()=>base+'/event-sources',
+        day:()=>base+'/usage?from_ms='+start.getTime()+'&to_ms='+end.getTime(),
+        matter:()=>base+'/usage?matter_id='+pathId(matterId),
+        run:()=>'runs/'+pathId(runId)+'/usage',
+      })[scope]();
+      try {
+        const data=await request(account,path,{signal});
+        if (!current() || signal.aborted) return;
+        status.textContent='';
+        if (scope==='initiative') renderInitiative(data);
+        else if (scope==='sources') renderSources(data);
+        else if (scope==='watches') renderWatches(data);
+        else {
+          if (scope==='day') {
+            for (const m of data.matters) if (m.matter_id) titles.set(m.matter_id,m.title);
+          } else if (scope==='matter') {
+            if (!runId && data.runs.length) {
+              runId=data.runs.at(-1).run_id;
+              updateHeader();
+            }
+            if (matterId===view.current?.matter_id) displayWorkReceipts(view,data);
+          } else if (scope==='run' && data.run_id===runId) {
+            displayWorkReceipts(view,{runs:[data]});
+          }
+          body.append(window.LoomUsage.workFacts(scope,data,change));
+        }
+      } catch(e) {
+        if (current() && !signal.aborted) status.textContent='暂时无法读取，请刷新重试。'+e.message;
+      } finally {
+        if (current() && !signal.aborted) el('work-info-refresh').disabled=false;
+      }
+    }
+
+    function renderInitiative({initiative:plan,matters}) {
+      const heading=element('div','work-info-line');
+      heading.append(element('h3','','主事项'));
+      body.append(heading);
+      if (plan.owner!=='ra') {
+        const note=plan.owner==='one'?'由 One 安排回看':view.readOnly?'工作历史仅供查阅。切回事项模式后可调整回看安排。':
+          '由外部服务安排回看。';
+        body.append(element('p','',note));
+        return;
+      }
+      if (plan.main_id) {
+        const usage=element('button','desk-link','主事项用量 ›');
+        usage.type='button';
+        titles.set(plan.main_id,'主事项');
+        usage.addEventListener('click',()=>change('matter',plan.main_id));
+        heading.append(usage);
+      } else heading.append(element('small','','按需建立'));
+      const next=plan.enabled && reviewWindow(plan);
+      const period=element('div','review-window');
+      period.append(element('strong','',next?'下次回看 · '+next:plan.enabled?'暂时没有回看计划':'已暂停周期回看'),
+        element('small','','上次回看 · '+(workDate(plan.last_review_at) || '暂无记录')));
+      body.append(period);
+      if (!view.readOnly) {
+        const form=el('review-settings').content.firstElementChild.cloneNode(true);
+        const {enabled,earliest_minutes:first,latest_minutes:last}=form.elements;
+        const save=form.querySelector('button');
+        enabled.checked=plan.enabled;
+        first.value=plan.earliest_minutes;
+        last.value=plan.latest_minutes;
+        function validate() {
+          first.disabled=last.disabled=!enabled.checked;
+          last.setCustomValidity(first.valueAsNumber>last.valueAsNumber?'最晚回看间隔不能小于最早间隔。':'');
+          save.disabled=enabled.checked===plan.enabled && (!enabled.checked ||
+            first.valueAsNumber===plan.earliest_minutes && last.valueAsNumber===plan.latest_minutes);
+        }
+        form.addEventListener('input',()=>{
+          status.textContent='';
+          validate();
+        });
+        validate();
+        form.addEventListener('submit',async event=>{
+          event.preventDefault();
+          if (!current() || info.pending || save.disabled) return;
+          const patch={expected_revision:plan.revision,enabled:enabled.checked,
+            earliest_minutes:enabled.checked?first.valueAsNumber:plan.earliest_minutes,
+            latest_minutes:enabled.checked?last.valueAsNumber:plan.latest_minutes};
+          info.pending=true;
+          body.inert=true;
+          el('work-info-refresh').disabled=true;
+          status.textContent='正在保存…';
+          try {
+            const initiative=await request(account,base+'/initiative',{body:patch});
+            if (work===view) refreshWork(view);
+            if (!current()) return;
+            body.replaceChildren();
+            renderInitiative({initiative,matters});
+            status.textContent='已保存回看安排。';
+          } catch (e) {
+            if (!current()) return;
+            if (e.status===409) {
+              await load();
+              if (current() && !status.textContent) status.textContent='安排已在别处更改，请核对后重试。';
+            } else status.textContent='无法保存安排。'+e.message;
+          } finally {
+            info.pending=false;
+            if (activeInfo===info || !activeInfo) body.inert=false;
+            if (current()) el('work-info-refresh').disabled=false;
+          }
+        });
+        body.append(form);
+      }
+      const privateWork=new Map(matters.filter(m=>m.source==='ra' && m.matter_id!==plan.main_id && !inactive(m))
+        .map(m=>[m.matter_id,m]));
+      const pending=plan.gaps.map(g=>privateWork.get(g.matter_id)).filter(Boolean);
+      const scheduled=[...privateWork.values()].filter(m=>Number.isFinite(m.due_at)).sort((a,b)=>a.due_at-b.due_at);
+      const list=element('section','review-list');
+      for (const [name,group] of [['待回看',pending],['已安排续办',scheduled]]) {
+        if (!group.length) continue;
+        list.append(element('h3','',name));
+        for (const matter of group) {
+          const link=element('button','matter-link');
+          link.type='button';
+          link.append(element('strong','',matter.title),group===pending?workBadge(matter):element('time','',workDate(matter.due_at)));
+          link.addEventListener('click',()=>{
+            workInfo.close();
+            showChat({agentId:view.agentId,matterId:matter.matter_id});
+          });
+          list.append(link);
+        }
+      }
+      if (!list.childElementCount) list.append(element('small','','暂无待回看或待续办的私人事项。'));
+      body.append(list);
+    }
+
+    function renderSources({items,issues,next_cursor},more=false) {
+      if (!items.length && !more && !issues?.length) status.textContent='此 Agent 暂无可用事件。';
+      for (const issue of more ? [] : issues || []) {
+        body.append(element('p','event-error',(issue.connection || '部分来源')+' 的事件目录暂不可用。'));
+      }
+      for (const source of items) {
+        const details=element('details','event-source');
+        const heading=element('summary');
+        heading.append(element('strong','',source.event),element('small','',[source.app,source.connection].filter(Boolean).join(' · ')));
+        details.append(heading);
+        if (source.description) details.append(element('p','',source.description));
+        details.append(element('small','',[source.instance_ref,source.revision!=null?'版本 '+source.revision:''].filter(Boolean).join(' · ')));
+        details.append(element('pre','',JSON.stringify(source.schema,null,2)));
+        body.append(details);
+      }
+      if (next_cursor) {
+        const button=element('button','desk-link','加载更多事件');
+        const {signal}=info.controller;
+        button.type='button';
+        button.addEventListener('click',async()=>{
+          button.disabled=true;
+          try {
+            const page=await request(account,base+'/event-sources?cursor='+pathId(next_cursor),{signal});
+            if (signal.aborted || !current()) return;
+            button.remove();
+            renderSources(page,true);
+          } catch {
+            button.disabled=false;
+            button.textContent='加载失败，点此重试';
+          }
+        });
+        body.append(button);
+      }
+    }
+
+    function renderWatches({items}) {
+      if (!items.length) status.textContent=view.readOnly?'当前事项没有事件关注。':
+        '当前事项没有事件关注。可以请 Agent 在符合条件时继续办理。';
+      const names={listening:'监听中',connecting:'连接中',paused:'已暂停',stopped:'已停止',error:'连接异常',fulfilled:'已触发'};
+      for (const entry of items) {
+        const row=element('section','event-watch');
+        const name=element('div','work-info-line');
+        name.append(element('strong','',entry.purpose || entry.event),element('span','matter-status',names[entry.status] || entry.status));
+        row.append(name,element('small','',[entry.app,entry.event,entry.once?'一次':'持续'].join(' · ')));
+        row.append(element('p','','已忽略 '+entry.ignored+' · 已收集 '+entry.collected+' · 已唤醒 '+entry.woken));
+        if (entry.code) {
+          const details=element('details','event-source');
+          details.append(element('summary','','查看过滤规则'),element('small','',[entry.connection,entry.instance_ref].filter(Boolean).join(' · ')),
+            element('pre','',entry.code));
+          row.append(details);
+        }
+        if (entry.last_error) row.append(element('small','event-error',entry.last_error));
+        if (!view.readOnly && !['fulfilled','stopped'].includes(entry.status)) {
+          const actions=element('div','matter-actions');
+          const control=(op,label)=>{
+            const b=element('button','desk-button',label);
+            b.type='button';
+            if (op==='stop') b.addEventListener('blur',()=>{
+              delete b.dataset.confirm;
+              b.textContent=label;
+            });
+            b.addEventListener('click',async()=>{
+              if (!current() || info.pending) return;
+              if (op==='stop' && !b.dataset.confirm) {
+                b.dataset.confirm='true';
+                b.textContent='确认停止关注';
+                return;
+              }
+              info.pending=true;
+              const controls=workInfo.querySelectorAll('button:not(#work-info-close)');
+              controls.forEach(node=>node.disabled=true);
+              const revision=entry.revision;
+              try {
+                await request(account,watches()+'/'+pathId(entry.watch_id),{body:{operation:op,expected_revision:revision}});
+                if (view===work) refreshWork(view);
+                if (current()) await load();
+              } catch(e) {
+                if (current()) {
+                  if (e.status===409) await load();
+                  if (current()) status.textContent=e.status===409?'关注已在别处修改，请核对后重试。':'修改失败。'+e.message;
+                }
+              } finally {
+                info.pending=false;
+                if (current()) controls.forEach(node=>node.disabled=false);
+              }
+            });
+            actions.append(b);
+          };
+          if (entry.status==='paused' || entry.status==='error') control('resume','恢复关注');
+          else control('pause','暂停关注');
+          control('stop','停止关注');
+          row.append(actions);
+        }
+        body.append(row);
+      }
+    }
+  }
+
+  function openWork({matterId, list = false, historyOnly = false}, replaceLocation) {
+    stopThread();
+    const agentId = currentAgent();
+    const key = JSON.stringify([agentId, matterId || null]);
+    const view = {agentId, matterId, list:!matterId && list, key, readOnly:workspace.agent.work_mode !== 'matter' && !!(historyOnly || list || matterId),
+      controller:new AbortController()};
+    work = view;
+    syncArchive();
+    el('composer').classList.add('native-composer');
+    updatePreviews(account);
+    // Clear any Session-specific actions before enabling the private composer.
+    workspace.hints = [];
+    ++workspace.hintCheck;
+    for (const id of ['workspace-picker','run-directory','session-details','suggest-next',
+      'suggested-draft','run-hint','capability-prompts','empty-action']) el(id).hidden = true;
+    el('attach-image').disabled = el('goal-toggle').disabled = true;
+    renderAttachment();
+    stop.hidden = true;
+    el('work-nav').hidden = false;
+    el('work-initiative').title='查看自主安排';
+    el('work-usage-label').textContent='今日用量';
+    el('work-usage-total').textContent='';
+    el('work-events').textContent='事件';
+    el('work-nav').classList.toggle('native-root',!view.list && !matterId && !view.readOnly);
+    el('work-feed').setAttribute('aria-pressed', String(!view.list && !matterId));
+    el('work-matters').setAttribute('aria-pressed', String(view.list || !!matterId));
+    el('empty-state').hidden = true;
+    el('thread-title').textContent = matterId ? '事项详情' : view.list ? '事项列表' : view.readOnly ? '工作历史' : '单聊';
+    messages.setAttribute('aria-label', matterId ? '事项记录' : '单聊记录');
+    prompt.value = account.workDrafts.get(key)?.text || '';
+    renderSessions();
+    rememberChatLocation(replaceLocation);
+    setStatus('正在读取消息…');
+    updateControls();
+    return refreshWork(view);
+  }
+
+  function updateWorkControls(view) {
+    const current = view.current;
+    const draft = account.workDrafts.get(view.key);
+    const writable = !view.readOnly && !view.list && (!view.matterId || (current?.source === 'ra' && !inactive(current)));
+    el('composer').hidden = !writable;
+    prompt.disabled = !writable || !view.data || !!draft?.busy || !!view.saving || !!workspace.creating;
+    prompt.placeholder = current?.status === 'waiting_user' ? '回答这个事项中的问题…' :
+      current ? '补充这件事的要求或进展…' : '告诉 ' + (workspace.agent.name || view.agentId) + ' 你想做什么…';
+    const target = el('work-target');
+    target.hidden = !current;
+    target.textContent = current ? '跟进 · ' + current.title + '  ×' : '';
+    const quote=el('work-quote');
+    quote.hidden=!draft?.quote;
+    quote.disabled=!!draft?.busy;
+    quote.textContent=draft?.quote ? '↳ '+draft.quote.content+'   ×' : '';
+    quote.title='取消引用';
+    target.title = current ? '取消跟进，回到单聊' : '';
+    const label = current ? '跟进事项' : '发送消息';
+    el('send-label').textContent = '';
+    el('send').title = label;
+    el('send').setAttribute('aria-label', label);
+    el('send').querySelector('.icon-run').hidden = true;
+    el('send').disabled = prompt.disabled || !prompt.value.trim();
+    el('send-keys').hidden = el('send').disabled;
+    el('work-refresh').disabled = !!view.loading;
+  }
+
+  function workBadge(matter) {
+    const tag = element('span', 'matter-status', workStatuses[matter.status] || matter.status);
+    tag.dataset.status = matter.status;
+    return tag;
+  }
+
+  function workTime(seconds) {
+    const time = element('time');
+    if (Number.isFinite(seconds)) {
+      const date = new Date(seconds * 1000);
+      time.dateTime = date.toISOString();
+      time.textContent = date.toLocaleString('zh-CN', {
+        month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false,
+      });
+    }
+    return time;
+  }
+
+  // The feed uses seconds. The scheduler supplies absolute times in milliseconds.
+  function workDate(ms) {
+    if (!Number.isFinite(ms)) return '';
+    const date=new Date(ms);
+    return date.toLocaleString('zh-CN',{
+      year:date.getFullYear()===new Date().getFullYear()?undefined:'numeric',
+      month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false,
+    });
+  }
+
+  function reviewWindow(plan) {
+    if (Number.isFinite(plan.gap_at) && plan.gaps.length) return workDate(plan.gap_at);
+    const start=workDate(plan.earliest_at), end=workDate(plan.latest_at);
+    if (start && end) return start===end ? start : start+' 至 '+end;
+    return start ? start+' 之后' : end ? end+' 之前' : '';
+  }
+
+  function nextAction(matter) {
+    if (inactive(matter)) return '';
+    const due=workDate(matter.due_at);
+    return [due && due+' 续办',matter.next,matter.needs_review && '待回看'].filter(Boolean).join(' · ');
+  }
+
+  function matterButton(matter, compact = false) {
+    const button = element('button', compact ? 'matter-link' : 'matter-row');
+    button.type = 'button';
+    button.dataset.matterId = matter.matter_id;
+    button.append(element('strong', '', matter.title));
+    if (!compact || el('work-info').open) button.append(workBadge(matter));
+    if (!compact) {
+      button.append(element('span','matter-source', workSource(matter)), workTime(matter.updated_at || matter.created_at));
+      if (matter.source==='ra') {
+        const next=nextAction(matter);
+        const summary=next || (matter.status==='completed' && matter.evidence) || matter.goal;
+        if (summary && summary!==matter.title) button.append(element('span','matter-goal',summary));
+      }
+    }
+    button.addEventListener('click', () => showChat({agentId:currentAgent(), matterId:matter.matter_id}));
+    return button;
+  }
+
+  function renderMatter(view, matter) {
+    const box = el('work-summary');
+    box.hidden = false;
+    box.replaceChildren(element('h2','',matter.title), workBadge(matter),
+      element('span','matter-source', workSource(matter)));
+    el('thread-title').textContent = matter.title;
+    if (matter.source === 'ra' && !view.readOnly) {
+      const options = inactive(matter) ? [['active','重新开启']] : [['paused','暂停'], ['completed','标为完成']];
+      const bar = element('div', 'matter-actions');
+      for (const [status, label] of options) {
+        const action = element('button','desk-button',label);
+        action.type = 'button';
+        action.addEventListener('click', async () => {
+          if (view !== work || view.saving || account.workDrafts.get(view.key)?.busy) return;
+          view.saving = true;
+          for (const b of bar.children) b.disabled = true;
+          updateControls();
+          try {
+            await request(account, workPath(view.agentId) + '/matters/' + pathId(matter.matter_id) + '/status',
+              {body:{status, expected_revision:matter.revision}});
+            view.error = '';
+          } catch (e) {
+            view.error = e.status === 409 ? '事项已更新，请查看最新状态后重试。' : '状态未更新。' + e.message;
+          } finally {
+            view.saving = false;
+            for (const b of bar.children) b.disabled = false;
+            if (view === work) await refreshWork(view);
+          }
+        });
+        bar.append(action);
+      }
+      box.append(bar);
+    } else if (matter.source !== 'ra') {
+      box.append(element('p','matter-note','这里只显示事项摘要。请回到原来的' + workSource(matter) + '继续交流。'));
+    }
+    if (matter.source!=='ra') return;
+    const facts=element('dl','matter-facts');
+    for (const [label,value] of [
+      ['目标',matter.goal!==matter.title && matter.goal],
+      ['下一步',nextAction(matter)],
+      ['完成条件',matter.completion_condition],
+      [matter.status==='completed'?'完成依据':'进展依据',matter.evidence],
+    ]) {
+      if (value) facts.append(element('dt','',label),element('dd','',value));
+    }
+    if (facts.childElementCount) box.append(facts);
+  }
+
+  function workQuery(view){
+    return new URLSearchParams(view.matterId ? {matter_id:view.matterId} : view.list ? {summary:'1'} : {});
+  }
+
+  // Store pages only for the visible address. An overlapping refresh replaces
+  // the tail so changes to an input's delivery status remain visible.
+  function appendRecent(view,data){
+    const prior=view.data?.items;
+    if(!prior?.length || !data.has_more || !data.items.length) return data;
+    const i=prior.findIndex(item=>item.message_id===data.items[0].message_id);
+    return i<1 ? data : {...data,items:[...prior.slice(0,i),...data.items],has_more:view.data.has_more};
+  }
+
+  async function olderMessages(view){
+    const before=view.data.items[0]?.message_id;
+    if (!before || !view.data.has_more || view.paging || view!==work) return;
+    view.paging=true;
+    const query=workQuery(view);
+    query.set('before',before);
+    try {
+      const page=await request(account,workPath(view.agentId)+'/work?'+query,{signal:view.controller.signal});
+      if(work!==view || before!==view.data.items[0]?.message_id || !page.items.length || page.items[0].message_id===before) return;
+      const height=scroll.scrollHeight, top=scroll.scrollTop;
+      renderWork(view,{...view.data,items:[...page.items,...view.data.items],has_more:page.has_more});
+      scroll.scrollTop=top+scroll.scrollHeight-height;
+      return true;
+    } catch(e) {
+      if(work===view) setStatus('未能读取之前的消息。'+e.message,'error');
+    } finally {
+      view.paging=false;
+    }
+  }
+
+  async function revealQuote(view,id,reading){
+    while(work===view){
+      const target=messages.querySelector('[data-message-id="'+CSS.escape(id)+'"]');
+      if(target){
+        if(reading) {
+          scroll.scrollTop+=target.getBoundingClientRect().top-scroll.getBoundingClientRect().top-reading.offset;
+          return;
+        }
+        target.scrollIntoView({block:'center'});
+        target.focus({preventScroll:true});
+        if(motion.matches) target.animate([{background:'var(--accent-soft)'},{background:'transparent'}],{duration:1500});
+        return;
+      }
+      if(!await olderMessages(view)) break;
+    }
+    if(work===view && !reading) setStatus('当前记录中找不到这条原文。');
+  }
+
+  function renderWork(view, data) {
+    const first = !view.data;
+    const follow = first || nearBottom() || view.follow;
+    view.follow = false;
+    view.data = data;
+    // The coordinator has its own summary. Its private review is never a chat turn.
+    const ordered = data.matters.filter(m => m.matter_id !== data.initiative?.main_id)
+      .sort((a,b) => (b.updated_at || b.created_at) - (a.updated_at || a.created_at));
+    const matters = new Map(ordered.map(m => [m.matter_id, m]));
+    const current = view.current = matters.get(view.matterId);
+    el('work-usage-label').textContent=current?'用量':'今日用量';
+    const privateMatter=current?.source==='ra';
+    const waiting=ordered.filter(m=>m.source==='ra' && m.status==='waiting_user').length;
+    el('work-matters').textContent=waiting ? '事项 · '+waiting+' 待答' : '事项';
+    el('work-events').textContent=privateMatter?'事件关注':'事件';
+    el('work-events').title=privateMatter?'查看此事项的事件关注和可用事件':'查看可用事件';
+    if (!current) {
+      el('work-usage-total').textContent='';
+      el('work-summary').replaceChildren();
+      el('work-summary').hidden=true;
+    }
+    const list = el('matter-list');
+    list.hidden = !view.list;
+    const items = data.items.filter(item => item.source === 'ra' &&
+      (!data.initiative?.session_id || item.session_id!==data.initiative.session_id) &&
+      (!view.matterId || item.matter_id === view.matterId) &&
+      (!item.matter_id || matters.get(item.matter_id)?.source === 'ra'));
+    if (view.list) {
+      list.replaceChildren(...ordered.map(m => matterButton(m)));
+    } else if (current) renderMatter(view, current);
+    if (!view.list) {
+      const rows = document.createDocumentFragment();
+      if (data.has_more && items.length){
+        const earlier=element('button','native-earlier desk-link','查看更早的消息');
+        earlier.type='button';
+        earlier.onclick=async()=>{
+          earlier.disabled=true;
+          await olderMessages(view);
+          earlier.disabled=false;
+        };
+        rows.append(earlier);
+      }
+      const clock = {};
+      view.receipts = new Map();
+      for (const item of items) {
+        const matter = matters.get(item.matter_id);
+        const marker = timeMarker(clock, item.created_at);
+        if (marker) rows.append(marker);
+        const agentName=workspace.agent.name || view.agentId;
+        const body = message(item.role, item.role === 'user' ? '我' : agentName, item.content);
+        if(item.message_id){
+          body.tabIndex=-1;
+          body.dataset.messageId=item.message_id;
+        }
+        if(item.quote?.message_id){
+          const quote=element('button','native-quote',(item.quote.role==='user'?'我':agentName)+' · '+previewLine(item.quote.content));
+          quote.type='button';
+          quote.title='查看原文';
+          quote.onclick=()=>revealQuote(view,item.quote.message_id);
+          body.querySelector('.message-content').before(quote);
+        }
+        const bar=replyActions(null, item, item.content);
+        if(!current) {
+          bar.classList.add('native-actions');
+          if(!view.readOnly && item.message_id){
+            const cite=element('button','reply-action','引用');
+            cite.type='button';
+            cite.onclick=()=>{
+              if(work!==view || prompt.disabled) return;
+              account.workDrafts.set(view.key,{text:prompt.value,quote:{message_id:item.message_id,content:previewLine(item.content)}});
+              updateControls();
+              prompt.focus();
+            };
+            bar.prepend(cite);
+          }
+          if(matter) bar.append(matterButton(matter,true));
+        }
+        if (item.role === 'assistant') {
+          if (current && item.automatic) body.querySelector('.message-label')?.append(element('span','auto-trigger','自动唤醒'));
+          if (item.run_id) {
+            const receipt=element('button','run-usage','本次用量');
+            receipt.type='button';
+            receipt.dataset.runId=item.run_id;
+            receipt.setAttribute('aria-haspopup','dialog');
+            receipt.addEventListener('click',()=>openWorkInfo(view,'run',item.matter_id,item.run_id));
+            if(current) view.receipts.set(item.run_id,receipt);
+            bar.append(receipt);
+          }
+        }
+        body.append(bar);
+        rows.append(body);
+        if (item.status==='failed' && item.role==='user') {
+          const failure=element('button','native-failure desk-link','这条消息未能处理'+(item.run_id?' · 查看原因':''));
+          failure.type='button';
+          failure.disabled=!item.run_id;
+          failure.onclick=()=>desk.open('runs',item.run_id);
+          rows.append(failure);
+        }
+        if (item.status === 'waiting' && item.run_id) {
+          const action = element('button','work-inspect','查看等待中的问题或审批');
+          action.type = 'button';
+          action.addEventListener('click', () => showChat({agentId:view.agentId, sessionId:item.session_id}));
+          rows.append(action);
+        }
+      }
+      messages.replaceChildren(rows);
+      syncArchive(true);
+    }
+    el('empty-state').hidden = view.matterId ? !!current : view.list ? !!ordered.length : !!items.length;
+    el('empty-title').textContent = view.matterId ? '无法打开这个事项' : view.list ? '暂无事项' : '想一起处理什么？';
+    el('empty-description').textContent = view.matterId ? '请从事项列表重新选择。' :
+      view.list ? '回到单聊，告诉 Agent 你想做什么。' :
+      view.readOnly ? '目前还没有消息。' : '发条消息开始聊天，需要跟进的事可以在「事项」中查看。';
+    updateControls();
+    const reading=first && !view.list && account.reading.get(view.key);
+    if (reading && !reading.following) {
+      scroll.scrollTop=reading.top;
+      if(reading.anchor && !view.paging){
+        view.restoring=true;
+        revealQuote(view,reading.anchor,reading).finally(()=>{ view.restoring=false; markRead(view); });
+      }
+    }
+    else if (first && (view.list || current)) scroll.scrollTop = 0;
+    else if (follow && !view.list && !view.paging) scroll.scrollTop = scroll.scrollHeight;
+    jump.hidden=view.list || !!current || nearBottom();
+    markRead(view);
+  }
+
+  function displayWorkReceipts(view, data) {
+    const follow=nearBottom();
+    if (view.current && data.tokens) el('work-usage-total').textContent=window.LoomUsage.total(data);
+    for (const row of data.runs || []) {
+      const receipt=view.receipts?.get(row.run_id);
+      if (!receipt) continue;
+      window.LoomUsage.renderRunBadge(receipt,row);
+      if (row.trigger==='automatic') {
+        const who=receipt.closest('.message-assistant')?.querySelector('.message-label');
+        if (who) {
+          let badge=who.querySelector('.auto-trigger');
+          if (!badge) who.append(badge=element('span','auto-trigger'));
+          badge.textContent=row.trigger_kind==='continuation'?'自动续办':'自动唤醒';
+        }
+      }
+    }
+    if (follow && !view.list) scroll.scrollTop=scroll.scrollHeight;
+  }
+
+  async function refreshWorkReceipts(view) {
+    if (view!==work || view.list || (!view.current && !view.receipts?.size)) return;
+    if (view.receiptLoading) { view.receiptAgain=true; return; }
+    view.receiptLoading=true;
+    const query=view.current?'matter_id='+pathId(view.current.matter_id):
+      'run_ids='+Array.from(view.receipts.keys(),pathId).join(',');
+    try {
+      const data=await request(account,workPath(view.agentId)+'/usage?'+query,{signal:view.controller.signal});
+      if (work===view && !view.receiptAgain) displayWorkReceipts(view,data);
+    } catch {
+      // Keep replies usable when metering is unavailable. The details button retries independently.
+      if (work===view) el('work-usage-total').textContent='';
+    } finally {
+      view.receiptLoading=false;
+      if (view.receiptAgain) { view.receiptAgain=false; refreshWorkReceipts(view); }
+    }
+  }
+
+  async function refreshWork(view, forceReceipts=false) {
+    if (!view || view !== work) return;
+    clearTimeout(view.timer);
+    if (view.loading) { view.again = true; return; }
+    view.loading = true;
+    updateControls();
+    try {
+      const query = workQuery(view).toString();
+      const result = await request(account, workPath(view.agentId) + '/work' + (query?'?'+query:''), {signal:view.controller.signal});
+      const data = appendRecent(view,result);
+      if (work !== view || view.again) return;
+      const next = JSON.stringify([data.matters,data.items,data.initiative?.main_id,data.initiative?.session_id]);
+      const changed=view.signature!==next;
+      if (changed) {
+        renderWork(view, data);
+        view.signature = next;
+      }
+      view.data = data;
+      markRead(view);
+      const initiative=data.initiative;
+      const review=initiative?.enabled && reviewWindow(initiative);
+      el('work-initiative').title=initiative?.owner==='one'?'由 One 安排回看':
+        review?'下次回看 · '+review:'查看自主安排';
+      if (changed || forceReceipts || (view.pending && !data.pending)) {
+        refreshWorkReceipts(view);
+        clearTimeout(view.receiptTimer);
+        // A background compaction can finish after the Run has already ended.
+        if (!data.pending && view.receipts?.size)
+          view.receiptTimer=setTimeout(()=>refreshWorkReceipts(view),12000);
+      }
+      view.pending=data.pending;
+      const draft = account.workDrafts.get(view.key);
+      const error = view.error || draft?.error;
+      const note = view.readOnly ? '工作历史仅供查阅。切到事项模式后可继续跟进。' : '';
+      setStatus(error || (draft?.busy ? '正在发送…' : data.pending ? 'Agent 正在处理…' : note), error ? 'error' : '');
+      // Waiting for a callback needs an occasional refresh even with no active Run.
+      view.awaiting = data.has_watches || data.matters.some(m => m.status === 'waiting_event' &&
+        (!view.matterId || view.matterId === m.matter_id));
+      // Wake the view near the next scheduled action, without polling through long idle periods.
+      const now=Date.now();
+      const upcoming=data.matters.filter(m=>m.source==='ra' && !inactive(m)).map(m=>m.due_at);
+      if (initiative?.enabled && initiative.owner==='ra') {
+        upcoming.push(initiative.gap_at,initiative.earliest_at>now?initiative.earliest_at:initiative.latest_at);
+        if (initiative.gaps.length && !initiative.gap_at) upcoming.push(now+30000);
+      }
+      const due=upcoming.reduce((min,time)=>Number.isFinite(time)?Math.min(min,time):min,Infinity);
+      let delay=data.pending?2200:view.awaiting?7000:Infinity;
+      if (Number.isFinite(due)) {
+        delay=Math.min(delay,Math.max(due<now-10000?12000:2200,due-now+1000));
+        view.awaiting=true;
+      }
+      if (Number.isFinite(delay)) view.timer=setTimeout(()=>refreshWork(view),
+        Math.min(2147483647,Math.max(delay,document.hidden?20000:0)));
+    } catch (e) {
+      if (view === work) {
+        if ([403,404].includes(e.status)) {
+          account.workDrafts.delete(view.key);
+          account.direct.delete(view.agentId);
+          stopWorkspace();
+          updateControls();
+          updatePreviews(account);
+          setStatus('无法查看这段记录，请检查是否仍能与该 Agent 聊天。','error');
+          return;
+        }
+        setStatus('无法读取消息，请刷新重试。' + e.message, 'error');
+        if (view.data?.pending || view.awaiting) view.timer = setTimeout(() => refreshWork(view), 7000);
+      }
+    } finally {
+      view.loading = false;
+      if (view === work) {
+        updateControls();
+        if (view.again) { view.again = false; refreshWork(view); }
+      }
+    }
+  }
+
+  async function sendWork(view) {
+    const who = account;
+    const draft = who.workDrafts.get(view.key);
+    if (!draft?.text.trim() || draft.busy || view !== work) return;
+    draft.busy = true;
+    draft.error = view.error = '';
+    draft.key ||= 'work-' + uid();
+    updateControls();
+    setStatus('正在发送…');
+    try {
+      await request(who, workPath(view.agentId) + '/work', {
+        key:draft.key, body:{content:draft.text.trim(), matter_id:view.matterId, reply_to:draft.quote?.message_id},
+      });
+      who.workDrafts.delete(view.key);
+      refreshInbox(who);
+      if (account === who && work?.key === view.key) {
+        prompt.value = '';
+        work.follow = true;
+      }
+    } catch (e) {
+      draft.error = '发送失败。草稿已保留，可重试。' + e.message;
+    } finally {
+      draft.busy = false;
+      if (account === who && work?.agentId === view.agentId) await refreshWork(work);
+    }
   }
 
   async function useHint(w, [id, label, text]) {
@@ -741,7 +1764,7 @@
     }
   }
 
-  async function openAgent(agentId, preferredSession, blank = false, replaceLocation = false) {
+  async function openAgent(agentId, preferredSession, blank = false, replaceLocation = false, view = {}) {
     const version = navigationVersion;
     stopWorkspace();
     const agent = account.chatAgents.find(a => a.id === agentId);
@@ -750,17 +1773,31 @@
     workspace = w;
     sessionList.setAttribute('aria-busy', 'true');
     delete sessionList.dataset.state;
-    renderProjectPicker(w);
     updateAgentSelection();
-    prompt.value = account.emptyDrafts.get(agent.id) || '';
-    updateControls();
-    loadHints(w);
-    loadProjects(w);
+    const useWork = !preferredSession && !blank && opensWork(agent,view);
+    const loadingWork = useWork && openWork(view, replaceLocation);
+    if (!useWork) {
+      renderProjectPicker(w);
+      prompt.value = account.emptyDrafts.get(agent.id) || '';
+      updateControls();
+      loadHints(w);
+      loadProjects(w);
+    }
     try {
       const sessions = await request(account, 'sessions?agent_id=' + pathId(agent.id) + '&include=preview', {signal: w.controller.signal});
       if (w !== workspace) return;
-      w.sessions = sessions.filter(s => s.owner === account.identity.owner && !s.chat_route).reverse();
-      if (preferredSession && !w.sessions.some(s => s.id === preferredSession)) {
+      w.sessions = sessions.filter(s => independentSession(account, s)).reverse();
+      w.hasWork = ownsInbox() && sessions.some(s => s.owner === account.identity.owner && s.work_session && !s.chat_route);
+      let linked = preferredSession && w.sessions.find(s => s.id === preferredSession);
+      if (preferredSession && !linked && w.hasWork) {
+        // Waiting questions and approvals use the original Session controls. A
+        // URL alone cannot distinguish that private Session from a channel's.
+        const summary = await request(account, workPath(agent.id) + '/work?summary=1', {signal:w.controller.signal});
+        if (w !== workspace) return;
+        if (summary.private_session_ids.includes(preferredSession))
+          linked = sessions.find(s => s.id === preferredSession && s.owner === account.identity.owner && !s.chat_route);
+      }
+      if (preferredSession && !linked) {
         stopWorkspace();
         updateControls();
         if (navigationVersion === version) await unavailableChat('session');
@@ -769,8 +1806,9 @@
       w.listed = true;
       sessionList.setAttribute('aria-busy', 'false');
       renderSessions();
-      const selected = preferredSession || account.lastSessions.get(agent.id);
-      const initial = !blank && (w.sessions.find(s => s.id === selected) || w.sessions[0]);
+      if (useWork) { await loadingWork; return w; }
+      const selected = account.lastSessions.get(agent.id);
+      const initial = !blank && (linked || w.sessions.find(s => s.id === selected) || w.sessions[0]);
       if (initial) await openThread(initial, replaceLocation);
       else rememberChatLocation(replaceLocation);
       return w;
@@ -779,7 +1817,7 @@
         w.listFailed = true;
         sessionList.setAttribute('aria-busy', 'false');
         sessionList.dataset.state = 'error';
-        setStatus('无法读取会话。' + e.message, 'error');
+        if (!useWork) setStatus('无法读取会话。' + e.message, 'error');
       }
     } finally {
       if (w === workspace) updateControls();
@@ -822,7 +1860,8 @@
       let agent;
       try {
         agent = await request(identity, 'agents', {body: {
-          id, name, max_rounds, webui: {avatar}, template: {id: 'standard', source: 'loom'},
+          id, name, max_rounds, work_mode:agentForm.elements.work_mode.value,
+          webui: {avatar}, template: {id: 'standard', source: 'loom'},
         }});
       } catch (e) {
         if (e.status !== 409) throw e;
@@ -832,10 +1871,6 @@
       agentDialog.close();
       identity.agents = [agent, ...identity.agents.filter(a => a.id !== agent.id)];
       renderAgents();
-      if (!configureAccess && document.body.classList.contains('in-inbox')) {
-        await desk.open('inbox',undefined,{root:true});
-        return;
-      }
       await showChat({agentId: agent.id});
       agentList.querySelector('.agent-row[aria-current]')?.scrollIntoView({block:'nearest'});
       if (configureAccess && identity === account && workspace?.agent.id === agent.id)
@@ -857,7 +1892,7 @@
     if (!w?.listed || w.creating) return;
     const identity = account;
     const previousThread = thread;
-    const draft = previousThread ? '' : prompt.value;
+    const draft = previousThread || work ? '' : prompt.value;
     const id = w.newSessionId ||= 'ses_' + uid();
     w.creating = true;
     updateControls();
@@ -888,7 +1923,7 @@
         identity.emptyDrafts.delete(w.agent.id);
       }
       const staged = identity.extras.get('agent:' + w.agent.id);
-      if(!previousThread && staged){
+      if(!previousThread && !work && staged){
         identity.extras.set('session:'+session.id,staged);
         identity.extras.delete('agent:'+w.agent.id);
       }
@@ -909,6 +1944,7 @@
   }
 
   function openThread(session, replaceLocation = false) {
+    const fromWork = !!work;
     stopThread();
     const reading = account.reading.get(session.id);
     const t = {session, controller: new AbortController(), historyLength: 0, failures: 0, writes: 0,
@@ -918,8 +1954,9 @@
     agentList.querySelector('.agent-row[aria-current]')?.setAttribute('aria-expanded', 'true');
     renderProjectPicker(workspace);
     loadHints(workspace);
+    if (fromWork) loadProjects(workspace);
     meter.start();
-    account.lastSessions.set(workspace.agent.id,session.id);
+    if (!session.work_session) account.lastSessions.set(workspace.agent.id,session.id);
     rememberChatLocation(replaceLocation);
     el('thread-title').textContent = sessionTitle(session) || '新会话';
     prompt.value = account.drafts.get(session.id) || '';
@@ -952,15 +1989,32 @@
     if (workspace) {
       params.set('agent', workspace.agent.id);
       if (thread) params.set('session', thread.session.id);
+      if (work?.matterId) params.set('matter', work.matterId);
+      if (work?.list) params.set('work', 'matters');
+      else if (work?.readOnly && !work.matterId) params.set('work', 'history');
+      else if (work && workspace.agent.work_mode!=='matter' && !work.matterId) params.set('work','direct');
     } else params.set('view', 'chat');
     writeLocation(params, replace);
+    if(work && workspace && !work.matterId && !work.list && !work.readOnly)
+      storeSelection({agentId:workspace.agent.id,direct:true});
+  }
+
+  function storeSelection(next){
+    if(!account) return;
+    const key='loom.dialog:'+JSON.stringify([account.identity.owner,account.identity.subject]);
+    try{
+      if(next) sessionStorage.setItem(key,JSON.stringify(next));
+      else return JSON.parse(sessionStorage.getItem(key));
+    }catch{ /* Storage unavailable. */ }
   }
 
   function rememberDeskLocation(section, id, replace = false, restoring = false) {
     ++navigationVersion;
+    if(section==='inbox' && id) storeSelection({scope:id});
     const params = new URLSearchParams({view: section});
     if (id) params.set('id', id);
-    const current = workspace ? {agent: workspace.agent.id, session: thread?.session.id} : undefined;
+    const current = workspace ? {agent: workspace.agent.id, session: thread?.session.id,
+      matterId:work?.matterId, list:work?.list, historyOnly:work?.readOnly, direct:!!work&&!work.readOnly} : undefined;
     const chat = restoring || !el('desk-panel').hidden ? history.state?.chat || current : current;
     writeLocation(params, replace, chat);
   }
@@ -972,7 +2026,7 @@
     return desk.open('overview', undefined, { root: true, replace: true, message });
   }
 
-  async function showChat({agentId, sessionId, fromLocation = false, keepDrawer = false} = {}) {
+  async function showChat({agentId, sessionId, matterId, direct = false, list = false, historyOnly = false, fromLocation = false, keepDrawer = false} = {}) {
     const version = ++navigationVersion;
     if (!keepDrawer) drawer(false);
     if (!account) {
@@ -987,13 +2041,19 @@
     const agent = requested || account.chatAgents[0];
     if (sessionId && !agent) return unavailableChat('session');
     const session = sessionId || (agent?.id === saved?.agent && saved?.session);
+    const view = {direct:direct||saved?.direct, matterId:matterId || saved?.matterId, list:list || !!saved?.list, historyOnly:historyOnly || saved?.historyOnly};
     desk.close({ silent: true });
     if (agent && (workspace?.agent.id !== agent.id || !workspace?.listed)) {
-      await openAgent(agent.id, session, false, fromLocation);
+      await openAgent(agent.id, session, false, fromLocation, view);
+    } else if (agent && !session && opensWork(agent,view)) {
+      if (!work || work.matterId !== view.matterId || work.list !== view.list || (!view.matterId && !view.list && work.readOnly!==!!view.historyOnly)) await openWork(view, fromLocation);
+      else { updatePreviews(account); await refreshWork(work); }
     } else if (session && thread?.session.id !== session) {
       const target = workspace?.sessions.find(s => s.id === session);
       if (target) await openThread(target, fromLocation);
       else if (agent) await openAgent(agent.id, session, false, fromLocation);
+    } else if (agent && work && !session) {
+      await openAgent(agent.id, null, false, fromLocation);
     }
     if (!el('desk-panel').hidden || navigationVersion !== version || workspace?.listFailed) return;
     rememberChatLocation(fromLocation);
@@ -1167,10 +2227,16 @@
   function restoreLocation(params = new URLSearchParams(location.hash.slice(1))) {
     sessionDialog.close('');
     if (!account) return;
-    if (account.identity.chat_enabled && !params.toString()) return desk.inbox.resume();
+    if (!params.toString()) {
+      const recent=storeSelection();
+      if (recent?.scope && account.identity.chat_enabled) return desk.inbox.resume();
+      if (ownsInbox() && recent?.agentId && account.chatAgents.some(a=>a.id===recent.agentId))
+        return showChat({agentId:recent.agentId,direct:true,fromLocation:true});
+    }
     const section = params.get('view') || 'chat';
     if (section === 'chat') {
-      return showChat({agentId: params.get('agent'), sessionId: params.get('session'), fromLocation: true});
+      return showChat({agentId: params.get('agent'), sessionId: params.get('session'), matterId:params.get('matter'),
+        direct:params.get('work')==='direct',list:params.get('work') === 'matters', historyOnly:params.get('work') === 'history', fromLocation: true});
     }
     return desk.open(section, params.get('id') || undefined, { root: true, fromLocation: true });
   }
@@ -1192,6 +2258,7 @@
       inspect.addEventListener('click',()=>desk.open('runs',item.run_id));
       bar.append(inspect);
     }
+    if (!t) return bar;
     const branch = element('button','reply-action','从此处分支');
     branch.type='button';
     branch.title='保留截至这条回复的历史，另开会话';
@@ -1230,11 +2297,22 @@
     jump.hidden = nearBottom();
   }
   scroll.addEventListener('scroll', () => {
+    if(work?.data && !work.matterId && !work.list && scroll.clientHeight){
+      jump.hidden=nearBottom();
+      if(!work.paging) markRead(work);
+    }
     if (!thread?.loaded || !scroll.clientHeight) return;
     thread.following = nearBottom();
     jump.hidden = thread.following;
   }, {passive:true});
+  new ResizeObserver(()=>{
+    if(work?.data && !work.matterId && !work.list && scroll.clientHeight) {
+      jump.hidden=nearBottom();
+      markRead(work);
+    }
+  }).observe(scroll);
   jump.addEventListener('click', () => {
+    if(work) {scroll.scrollTop=scroll.scrollHeight;return;}
     if (!thread) return;
     thread.following = true;
     settleViewport(thread);
@@ -1669,7 +2747,6 @@
       t.question = calls.find(c => c.tool_id === 'ask_user' && c.status === 'awaiting_input');
       watchRun(t, active);
       updateActivity(t, calls);
-      updateConversationPreview(items, t.historyLength);
       showHistory(t, items);
       // A slow sample may even block the history reads above. Skip overlapping
       // timer ticks only. Initial, final and user-requested samples still queue.
@@ -1724,6 +2801,7 @@
 
   async function send() {
     if (el('send').disabled) return;
+    if (work) return sendWork(work);
     if (!thread) { await newChat(workspace.agent.id, {sendFirstMessage:true}); return; }
     const identity = account;
     const t = thread;
@@ -1862,8 +2940,8 @@
   async function connectAccount({token, session, persist = false}) {
     cancelLogin();
     const candidate = {token, session, restoring: !!session, controller: new AbortController(), drafts: new Map(), emptyDrafts: new Map(),
-      pending: new Map(), controls: new Map(), extras:new Map(), reading:new Map(), titles:new Map(),
-      lastSessions:new Map(), agentPreviews:new Map()};
+      workDrafts:new Map(), pending: new Map(), controls: new Map(), extras:new Map(), reading:new Map(), titles:new Map(),
+      lastSessions:new Map(), direct:new Map(), readDirect:new Map()};
     login = candidate;
     credentialsError();
     el('credential-save').disabled = true;
@@ -1895,7 +2973,7 @@
       let chatDrafts;
       if (old && old.identity.owner === identity.owner && old.identity.subject === identity.subject
           && old.identity.admin === identity.admin) {
-        for (const field of ['drafts','emptyDrafts','reading','titles','lastSessions','pending','controls']) candidate[field]=old[field];
+        for (const field of ['drafts','emptyDrafts','workDrafts','reading','titles','lastSessions','pending','controls']) candidate[field]=old[field];
         chatDrafts=old.chatDrafts;
         for (const [key,options] of old.extras) {
           candidate.extras.set(key, {attachment:options.attachment,goal:options.goal});
@@ -1972,8 +3050,10 @@
   window.addEventListener('pageshow', e => { if (e.persisted) restoreLogin(); });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && account?.session) restoreLogin();
+    if (!document.hidden && account) refreshInbox(account);
+    if (!document.hidden && work && el('desk-panel').hidden) refreshWork(work,true);
   });
-  el('new-agent').addEventListener('click', () => showAgentForm());
+  el('new-agent').addEventListener('click', () => desk.inbox.add());
   el('thread-avatar-button').addEventListener('click', () => {
     if (workspace) configureAgent(workspace.agent.id);
   });
@@ -1999,7 +3079,8 @@
   document.addEventListener('keydown', e => { if (e.key === 'Escape') drawer(false); });
   prompt.addEventListener('input', () => {
     if (thread) clearSuggestion(thread);
-    if (thread) account.drafts.set(thread.session.id, prompt.value);
+    if (work) account.workDrafts.set(work.key, {text:prompt.value,quote:account.workDrafts.get(work.key)?.quote});
+    else if (thread) account.drafts.set(thread.session.id, prompt.value);
     else if (workspace) account.emptyDrafts.set(workspace.agent.id, prompt.value);
     updateControls();
   });
@@ -2047,7 +3128,7 @@
   });
   function canSuggest(t) {
     const o = extras();
-    return t && thread === t && t.loaded && t.reply && !t.active && !t.savingWorkspace &&
+    return t && !t.session.work_session && thread === t && t.loaded && t.reply && !t.active && !t.savingWorkspace &&
       !account.pending.get(t.session.id)?.busy && !account.controls.get(t.session.id)?.busy &&
       !prompt.value && !o?.attachment && !o?.uploading;
   }

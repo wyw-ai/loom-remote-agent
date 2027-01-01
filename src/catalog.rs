@@ -18,6 +18,7 @@ pub(crate) mod lua;
 mod mcp;
 mod oi;
 pub(crate) mod oi_docs;
+pub(crate) mod oi_events;
 pub(crate) mod oi_http;
 mod oi_reply;
 mod oi_workspace;
@@ -89,6 +90,7 @@ fn schema(s: &Value, v: &Value) -> R<()> {
     validator.validate(v).map_err(|e| format!("invalid: {e}"))
 }
 const DAILY: &[&str] = &[
+    "send_direct_message",
     "sessions.history",
     "events.search",
     "write_note",
@@ -137,6 +139,19 @@ fn builtin_limits() -> R<BTreeMap<String, BTreeSet<String>>> {
     Ok(limits)
 }
 fn builtin(name: &str) -> Value {
+    if name == "send_direct_message" {
+        return json!({
+            "id":name, "source":"builtin","direct":true,"requires_approval":false,"revision":"1",
+            "description":"Send a private RA message to your own human owner. Choose this for direct replies or proactive contact. It never posts to a group. For other audiences choose the appropriate channel tool. A Run's final text is not a message. Avoid repeating sent content.",
+            "input_schema":{"type":"object","required":["to","content"],"additionalProperties":false,
+                "properties":{
+                    "to":{"type":"string","enum":["owner"],"description":"Your RA owner, even when the current sender is someone else."},
+                    "content":{"type":"string","minLength":1,"maxLength":131072},
+                    "reply_to":{"type":"string","minLength":1,"description":"Optional visible quote. Only a message_id from this RA direct chat."},
+                    "end_turn":{"type":"boolean","description":"True when this successful send finishes your turn. Does not mark work complete or override an active goal."}
+                }}
+        });
+    }
     if crate::store::matter::NAMES.contains(&name) {
         return crate::store::matter::descriptor(name);
     }
@@ -148,7 +163,7 @@ fn builtin(name: &str) -> Value {
         });
     }
     if agent_tools::NAMES.contains(&name) {
-        return agent_tools::descriptor(name);
+        return agent_tools::descriptor(name, false);
     }
     if name == "ask_user" {
         return json!({"id":name,"description":"Pause the task for a reply only when required information is missing and only the user can supply it.","input_schema":{"type":"object","properties":{"question":{"type":"string","minLength":1}},"required":["question"],"additionalProperties":false},"direct":true,"source":"builtin","requires_approval":false,"revision":"1"});
@@ -395,6 +410,9 @@ impl Catalog {
             merge(&mut agent, &v)
         }
         agent["capability_mode"] = mode.into();
+        if agent.get("work_mode").is_none() {
+            agent["work_mode"] = json!("matter");
+        }
         agent["id"] = json!(key);
         agent["kind"] = json!("Agent");
         agent["owner"] = json!(if admin {
@@ -488,6 +506,11 @@ impl Catalog {
         Ok(result)
     }
     fn validate_agent(&self, a: &Value, previous: Option<&Value>) -> R<()> {
+        if a.get("work_mode")
+            .is_some_and(|v| v != "matter" && v != "session")
+        {
+            return Err("invalid: expected matter or session work_mode".into());
+        }
         modes::validate(a)?;
         matter_routing::validate(a, previous)?;
         if a.get("refresh_context").is_some() || a.get("context_refresh").is_some() {
@@ -535,7 +558,10 @@ impl Catalog {
         let mut discovery = access::Discovery::default();
         let workspace_enabled = !matches!(scope, OiScope::Exclude) && self.workspace_enabled();
         for &name in agent_tools::NAMES {
-            tools.insert(name.into(), builtin(name));
+            tools.insert(
+                name.into(),
+                agent_tools::descriptor(name, a["work_mode"] == "matter"),
+            );
             automatic.insert(name.to_owned());
         }
         for name in std::iter::once("set_wakeup").chain(crate::store::matter::NAMES.iter().copied())
@@ -554,7 +580,7 @@ impl Catalog {
         ] {
             let mut members = vec![];
             for &name in group {
-                if DAILY.contains(&name)
+                if (DAILY.contains(&name) && name != "send_direct_message")
                     || local_permissions.iter().any(|t| {
                         t["ref"] == "builtin" && t["actions"][0] == name && t["status"] == "allow"
                     })
@@ -587,6 +613,7 @@ impl Catalog {
                     .as_str()
                     .is_some_and(|n| access::NAMES.contains(&n))
                 || src["id"] == "set_wakeup"
+                || src["id"] == "send_direct_message"
                 || src["id"]
                     .as_str()
                     .is_some_and(|n| crate::store::matter::NAMES.contains(&n))
@@ -964,7 +991,7 @@ impl Catalog {
                 .as_object_mut()?
                 .remove("evidence_refs");
             t["description"] = json!(
-                "Transfer the current RA event to a DIFFERENT existing Matter of this Agent in the same chat. Supply only its matter_id, the evt_ event_id and an instruction. The host supplies the return address. If already handling this Matter, answer directly."
+                "Transfer the current RA event to a DIFFERENT existing Matter of this Agent in the same chat. Supply its matter_id, the evt_ event_id and an instruction. Coordinate who follows up. Each sender chooses audience and channel."
             );
         }
         t["chat_only"] = true.into();

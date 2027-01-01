@@ -29,6 +29,14 @@ pub(super) struct Decision {
 }
 impl Snapshot {
     pub(super) fn decide(self) -> Decision {
+        if self.policy["work_mode"] == "session" && self.precise.len() != 1 {
+            return Decision {
+                original: self,
+                target: None,
+                reason: "session".into(),
+                failed: false,
+            };
+        }
         let mut failed = false;
         let mut target = None;
         let why = match self.precise.as_slice() {
@@ -254,9 +262,14 @@ impl Store {
         }
         let aud = audience(raw);
         let peer = sender(raw);
-        let m = match &d.target {
-            Some(mid) => matter::lookup(c, &b.owner, agent, mid)?,
-            None => reception(c, b, scope, aud)?,
+        let selected = d
+            .target
+            .as_deref()
+            .map(|mid| matter::lookup(c, &b.owner, agent, mid))
+            .transpose()?;
+        let m = match selected {
+            Some(m) if !matter::workflow::closed(&m) => m,
+            _ => reception(c, b, scope, aud)?,
         };
         let mid = field(&m, "matter_id")?;
         let mut anchor = message;
@@ -275,7 +288,7 @@ impl Store {
         let mut event = raw.clone();
         event["routing"] = json!({"matter_id":mid,"reason":d.reason,"revision":s.revision,"reception":m["reception"]==true});
         let mut content = field(raw, "content")?.to_owned();
-        if m["reception"] == true {
+        if m["reception"] == true && s.policy["work_mode"].is_null() {
             let hints: Vec<_> = s
                 .mids
                 .iter()
@@ -283,7 +296,7 @@ impl Store {
                 .map(|(id, item)| json!({"matter_id":id,"title":item["title"]}))
                 .collect();
             if !hints.is_empty() {
-                content.push_str(&format!("\n本场合已有事项 {}。确定在跟进已有事项时，用 forward_to_matter 转交本次 event_id，说明本次要求和如何回复。交给原事项回复后勿重复发送。不能确定就先澄清。",json!(hints)));
+                content.push_str(&format!("\n本场合已有事项 {}。确定在跟进已有事项时，可转交本次 event_id，说明已办内容及后续分工。结合已发消息避免重复打扰，归属不清可澄清。",json!(hints)));
             }
         }
         if m["reception"] != true {
@@ -308,13 +321,15 @@ impl Store {
         content.push_str(&format!("\n{relation}"));
         event["content"] = content.into();
         let mut event = create_event(c, &b.owner, event)?;
-        let message_text = format!(
-            "{}\n本次可转交的 event_id 为 {}",
-            field(&event, "content")?,
-            field(&event, "id")?
-        );
-        event["content"] = message_text.into();
-        save(c, "event", &event)?;
+        if s.policy["work_mode"] != "session" {
+            let message_text = format!(
+                "{}\n本次可转交的 event_id 为 {}",
+                field(&event, "content")?,
+                field(&event, "id")?
+            );
+            event["content"] = message_text.into();
+            save(c, "event", &event)?;
+        }
         let eid = field(&event, "id")?;
         c.execute("INSERT INTO chat_receipts(subject,scope,message,audience,peer,anchor,mid,reason,eid,revision,reply_mid) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
           params![b.subject,scope,message,aud,peer,anchor,mid,d.reason,eid,s.revision,mid])?;
@@ -343,6 +358,8 @@ pub(in crate::store) fn claim(
     }
     if c.execute("UPDATE chat_matters SET reception=0 WHERE subject IN (SELECT subject FROM chat_bindings WHERE owner=? AND principal=?) AND mid=? AND reception=1",params![owner,format!("a:{agent}"),mid])?!=1{return Err(StoreError::NotFound);}
     m["reception"] = false.into();
+    m["status"] = "active".into();
+    m["updated_at"] = json!(now(c)?);
     m["revision"] = json!(m["revision"].as_i64().unwrap_or(0) + 1);
     for (key, limit) in [("title", 256), ("goal", 16384)] {
         let value = field(request, key)?;
@@ -409,12 +426,11 @@ pub(in crate::store) fn transfer(
     }
     if !new && !c.query_row("SELECT EXISTS(SELECT 1 FROM chat_matters WHERE subject=? AND scope=? AND audience=? AND mid=? AND reception=0)",
             params![subject,scope,aud,dest],|r|r.get::<_,bool>(0))? {return Err(invalid("Chat transfers must keep the same audience"))}
-    // Only one Matter may speak for this input. A split may still assign
-    // additional internal work. Never take the reply from another handler
-    // or move it after an outbound call started (even on a timeout).
+    // Record who is following up. This is coordination, not a send lock.
+    // A side task cannot reassign the lead, or redirect its follow-ups.
     let moved = request["retain_reply"] != true
         && c.execute(
-            "UPDATE chat_receipts SET reply_mid=? WHERE eid=? AND reply_mid=? AND sending=0",
+            "UPDATE chat_receipts SET reply_mid=? WHERE eid=? AND reply_mid=?",
             params![dest, eid, field(&source, "matter_id")?],
         )? == 1;
     if moved && (new || request["continue_exchange"] == true) {
@@ -431,8 +447,8 @@ pub(in crate::store) fn return_address(
     entry: &Value,
 ) -> Result<Option<Value>> {
     let eid = field(entry, "event_id")?;
-    let addr=c.query_row("SELECT r.scope,r.peer,r.message FROM chat_receipts r JOIN chat_matters t ON t.subject=r.subject AND t.scope=r.scope AND t.audience=r.audience
-        JOIN chat_bindings b ON b.subject=r.subject WHERE r.eid=? AND r.reply_mid=t.mid AND t.mid=? AND b.owner=? AND b.bound=1",
-        params![eid,field(entry,"matter_id")?,owner],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).optional()?;
-    addr.map(|(scope,peer,msg)|Ok(json!({"scope_id":scope,"author":serde_json::from_str::<Value>(&peer)?,"message_id":msg}))).transpose()
+    let addr=c.query_row("SELECT r.scope,r.peer,r.message,r.reply_mid FROM chat_receipts r JOIN chat_matters t ON t.subject=r.subject AND t.scope=r.scope AND t.audience=r.audience
+        JOIN chat_bindings b ON b.subject=r.subject WHERE r.eid=? AND t.mid=? AND b.owner=? AND b.bound=1",
+        params![eid,field(entry,"matter_id")?,owner],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).optional()?;
+    addr.map(|(scope,peer,msg,lead)|Ok(json!({"scope_id":scope,"author":serde_json::from_str::<Value>(&peer)?,"message_id":msg,"coordinating":entry["matter_id"]==lead}))).transpose()
 }

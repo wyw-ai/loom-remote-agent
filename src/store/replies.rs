@@ -167,6 +167,7 @@ impl Store {
                         append_history(c,owner,field(&run,"session_id")?,&format!("final:{rid}"),
                             &json!({"role":"assistant","content":reply["content"],"run_id":rid,"reply_id":reply_id}))?;
                         emit(c,owner,"run.completed",json!({"run_id":rid,"reply_id":reply_id}))?;
+                        matter::initiative::finished(c,&run)?;
                     }
                     "failed"=>{
                         run["status"]=json!("failed");run["error"]=reply["outcome"].clone();

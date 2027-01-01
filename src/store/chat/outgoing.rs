@@ -18,18 +18,6 @@ impl Store {
             .optional()?)
         })
     }
-    pub(crate) fn chat_can_reply(&self, run: &Value) -> Result<bool> {
-        if run["chat_input"] != true {
-            return Ok(true);
-        }
-        self.read(|c| {
-            Ok(c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM chat_receipts WHERE eid=? AND reply_mid=?)",
-                [field(run, "chat_event_id")?, field(run, "matter_id")?],
-                |r| r.get::<_, bool>(0),
-            )?)
-        })
-    }
     /// Reserve the origin before the network call. This table only contains
     /// addresses and expectations, never the outgoing message or credentials.
     pub(crate) fn prepare_chat_send(
@@ -50,15 +38,19 @@ impl Store {
                 if pending["audience"]!=aud || pending["scope"]!=scope {return Err(StoreError::Conflict("Chat recipient changed".into()))}
                 return Ok(pending)
             }
-            if run["chat_input"]==true && c.execute(
-                "UPDATE chat_receipts SET sending=1 WHERE eid=? AND reply_mid=? AND subject=?",
-                params![field(run,"chat_event_id")?,field(run,"matter_id")?,b.subject])?!=1{
-                return Err(StoreError::Conflict("Another Matter owns this Chat reply".into()));
-            }
             let sid=field(run,"session_id")?;
             let current=matter::current(c,&b.owner,sid)?;
             let location=current.as_ref().map(|m|c.query_row("SELECT scope,audience FROM chat_matters WHERE subject=? AND mid=?",
                 params![b.subject,m["matter_id"].as_str().unwrap_or("")],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()).transpose()?.flatten();
+            // A transfer changes the contact coordinating the work, not the
+            // Agent's tools. Only attest a genuine source for contact receipts.
+            if run["chat_input"]==true {
+                let (origin,audience)=location.as_ref().ok_or(StoreError::NotFound)?;
+                if !c.query_row("SELECT EXISTS(SELECT 1 FROM chat_receipts WHERE eid=? AND subject=? AND scope=? AND audience=?)",
+                    params![field(run,"chat_event_id")?,b.subject,origin,audience],|r| r.get::<_,bool>(0))? {
+                    return Err(StoreError::NotFound)
+                }
+            }
             let same=location.as_ref().is_some_and(|(s,_)|s==scope);
             if same && location.as_ref().unwrap().1!=aud {return Err(StoreError::Conflict("Chat audience changed. Recheck the recipients before sending.".into()))}
             let target=if same{current.unwrap()}else if location.is_some(){
@@ -106,7 +98,7 @@ impl Store {
             let origin=location.as_ref().and_then(|_|run["matter_id"].as_str());
             let mut doc=json!({"mid":mid,"scope":scope,"audience":aud,"peers":recipients,"answers":answers,"origin_mid":origin,"op":op,"created":now(c)?});
             if causal.len()==1 {doc["continuation_of"]=json!(causal[0]);}
-            if !same && run["chat_input"] == true && let Some(peer) = dm_peer
+            if !same && let Some(peer) = dm_peer
                 && let Some(contact) = contacts::origin(c, b, run, peer, scope)? {
                 doc["contact"] = contact;
             }

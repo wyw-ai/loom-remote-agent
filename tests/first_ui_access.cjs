@@ -134,8 +134,8 @@ async function test(page) {
   await dialog.waitFor({state:'hidden'});
   assert.deepEqual(decisions[3].body,{allow:false,arguments:queue[2].arguments,reason:'只读'});
   await page.goto(base+'#view=inbox');
-  await page.locator('#chat-work').click();
   await page.locator('#new-agent').click();
+  await page.locator('#create-person').click();
   await page.locator('.new-agent-capabilities').waitFor();
   assert.match(await page.locator('.new-agent-capabilities').innerText(),/基础工具.*按需申请.*所有会话/);
   assert.equal(await page.locator('#new-agent-access input').isChecked(),false);

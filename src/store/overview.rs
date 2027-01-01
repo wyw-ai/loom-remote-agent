@@ -27,7 +27,8 @@ impl Store {
             )?;
             let mut recent_sessions = fetch_many(&snapshot,
                 "SELECT json_object('id',id,'agent_id',doc->>'$.agent_id',
-                         'title',doc->>'$.title','created_at',doc->>'$.created_at')
+                         'title',doc->>'$.title','created_at',doc->>'$.created_at',
+                         'work_session',doc->'work_session','chat_route',doc->'chat_route')
                  FROM objects WHERE owner=?1 AND kind='session' ORDER BY seq DESC LIMIT ?2",
                 params![owner, RECENT_LIMIT],
             )?;

@@ -32,6 +32,35 @@ fn claimed(db: &Store, b: &Binding, scope: &str, topic: &str) -> Result<String> 
 }
 
 #[test]
+fn session_mode_preserves_explicit_replies_without_new_topic_routing() -> Result<()> {
+    let (db, b) = lab()?;
+    let original = claimed(&db, &b, "group", "original")?;
+    db.tx(|c| {
+        c.execute(
+            "UPDATE catalog_versions SET document=? WHERE kind='agent' AND id='reader'",
+            [json!({"id":"reader","owner":"u","revision":12,"work_mode":"session"}).to_string()],
+        )?;
+        Ok(())
+    })?;
+    let (first, e) = accept(&db, &b, "group", msg("new", "C", "hello"))?;
+    assert_ne!(first["matter_id"], original);
+    assert!(!field(&e, "content")?.contains("event_id"));
+    let (again, _) = accept(&db, &b, "group", msg("more", "C", "another"))?;
+    assert_eq!(again["session_id"], first["session_id"]);
+    let mut quote = msg("follow", "C", "confirmed");
+    quote["reply_to_message_id"] = json!("original");
+    assert_eq!(
+        accept(&db, &b, "group", quote.clone())?.0["matter_id"],
+        original
+    );
+    assert_ne!(accept(&db, &b, "other", quote)?.0["matter_id"], original);
+    let feed = db.work_feed("u", "reader", None, false)?;
+    assert_eq!(feed["matters"][0]["source"], "chat");
+    assert_eq!(feed["items"], json!([]));
+    Ok(())
+}
+
+#[test]
 fn contacts_require_a_confirmed_dm_and_active_local_peers() -> Result<()> {
     let (db, b) = lab()?;
     let peer = db.chat_binding("lab", "u", "a:checker")?;
@@ -295,7 +324,7 @@ fn receipt_after_handoff_resolves_once_to_current_session_and_can_be_revoked() -
 }
 
 #[test]
-fn chat_split_has_one_responder_and_an_inflight_send_cannot_be_stolen() -> Result<()> {
+fn chat_transfer_shares_context_and_coordinates_without_revoking_send() -> Result<()> {
     for retain in [false, true] {
         let (db, b) = lab()?;
         let (d, e) = accept(&db, &b, "group", msg("q", "C", "split"))?;
@@ -309,7 +338,6 @@ fn chat_split_has_one_responder_and_an_inflight_send_cannot_be_stolen() -> Resul
         let first = task("first")?;
         let second = task("second")?;
         let run = |m: &Value| json!({"id":"turn","matter_id":m["matter_id"],"session_id":m["session_id"],"chat_input":true,"chat_event_id":e["id"]});
-        let source = run(&d);
         let handoff = |from: &Value, to: &Value, keep: bool| {
             db.tx(|c| {
                 transfer(
@@ -324,19 +352,32 @@ fn chat_split_has_one_responder_and_an_inflight_send_cannot_be_stolen() -> Resul
             })
         };
         handoff(&d, &first, retain)?;
-        assert_eq!(db.chat_can_reply(&source)?, retain);
-        assert_eq!(db.chat_can_reply(&run(&first))?, !retain);
+        let lead = |m: &Value| {
+            db.read(|c| {
+                let entry = json!({"event_id":e["id"],"matter_id":m["matter_id"]});
+                let addr = return_address(c, "u", &entry)?.unwrap();
+                assert_eq!(addr["scope_id"], "group");
+                assert_eq!(addr["message_id"], "q");
+                Ok(addr["coordinating"] == true)
+            })
+        };
+        assert_eq!(lead(&d)?, retain);
+        assert_eq!(lead(&first)?, !retain);
         let send = |r: &Value, op: &str| {
             db.prepare_chat_send(&b, r, "dm", "v1", op, &[json!("C")], &json!({}), None)
         };
         let (writer, other) = if retain { (&d, &first) } else { (&first, &d) };
-        assert!(send(&run(other), "blocked").is_err());
-        send(&run(writer), "op")?;
+        send(&run(other), "notify")?;
+        let pending = send(&run(writer), "op")?;
         handoff(writer, &second, false)?;
-        assert!(db.chat_can_reply(&run(writer))?);
-        assert!(!db.chat_can_reply(&run(&second))?);
-        assert!(send(&run(&second), "again").is_err());
-        assert_eq!(db.pending_chat_sends(&b, "dm")?.len(), 1);
+        assert!(!lead(writer)?);
+        assert!(lead(&second)?);
+        assert_eq!(pending, send(&run(writer), "op")?);
+        send(&run(&second), "again")?;
+        assert_eq!(db.pending_chat_sends(&b, "dm")?.len(), 3);
+        let mut forged = run(&first);
+        forged["chat_event_id"] = "other-event".into();
+        assert!(send(&forged, "invented").is_err());
     }
     Ok(())
 }

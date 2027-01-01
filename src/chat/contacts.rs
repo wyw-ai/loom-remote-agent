@@ -5,7 +5,8 @@ use super::*;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Window {
-    scope_id: String,
+    scope_id: Option<String>,
+    agent_id: Option<String>,
     peer_scope: Option<String>,
     path: Vec<String>,
     after: Option<u64>,
@@ -40,6 +41,20 @@ impl Agents<'_> {
 }
 
 impl Gateway {
+    // Opening a contact from a personal RA conversation must never
+    // manufacture a Chat DM to satisfy an administrative read.
+    fn direct_contact(&self, me: &Binding, id: &str, agents: &mut Agents<'_>) -> Result<Binding> {
+        ensure!(me.is_owner(), "expected a personal RA conversation");
+        let subject = agents
+            .bindings
+            .values()
+            .find(|b| direct::native_pair(me, b) == Some(id))
+            .context("missing Agent binding")?
+            .subject
+            .clone();
+        agents.get(&subject).context("inactive Agent")
+    }
+
     // Both the viewer's own DM and each candidate DM must have exactly
     // two participants. Never accept a human, remote issuer or group as
     // the other Agent. Only a nonempty conversation is a contact.
@@ -68,21 +83,34 @@ impl Gateway {
         me: &Binding,
         args: &Value,
     ) -> Result<Value> {
+        let sources = args
+            .get("source_message_ids")
+            .map(|v| serde_json::from_value::<Vec<String>>(v.clone()))
+            .transpose()?;
         ensure!(
-            args.as_object().is_some_and(|o| o.len() == 1),
-            "expected a direct scope"
+            args.as_object()
+                .is_some_and(|o| o.len() == 1 + usize::from(sources.is_some()))
+                && sources
+                    .as_ref()
+                    .is_none_or(|ids| args["agent_id"].is_string()
+                        && ids.len() <= 100
+                        && ids.iter().all(|id| !id.is_empty() && id.len() <= 128)),
+            "expected one source and at most 100 native message IDs"
         );
-        let root = self
-            .call(
-                me,
-                "get_scope",
-                &json!({"scope_id":strval(args,"scope_id")?}),
-            )
-            .await?;
         let mut agents = self.local_agents(app, &me.owner)?;
-        let current = self
-            .counterpart(&root, me, &mut agents)
-            .context("expected an Agent DM")?;
+        let current = if let Some(id) = args["agent_id"].as_str() {
+            self.direct_contact(me, id, &mut agents)?
+        } else {
+            let root = self
+                .call(
+                    me,
+                    "get_scope",
+                    &json!({"scope_id":strval(args,"scope_id")?}),
+                )
+                .await?;
+            self.counterpart(&root, me, &mut agents)
+                .context("expected an Agent DM")?
+        };
         // Chat has one DM per pair. Its summaries include both directions
         // and pre-existing conversations, even outside the loaded window.
         let mut peers = Vec::new();
@@ -96,7 +124,25 @@ impl Gateway {
             }
         }
         peers.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
-        Ok(json!({"peers":peers}))
+        let mut contacts = Vec::new();
+        if let Some(ids) = sources {
+            for row in app
+                .db
+                .chat_direct_contacts(&self.site, &current, &ids, None)?
+            {
+                let Some((from, to)) = agents.pair(&row) else {
+                    continue;
+                };
+                if peers
+                    .iter()
+                    .any(|p| p["id"] == row["scope"] && p["to"] == self.actor(&to))
+                {
+                    contacts.push(json!({"id":row["id"],"source_message_id":row["revision"],
+                        "created_at":row["created_at"],"from":self.actor(&from),"to":self.actor(&to)}));
+                }
+            }
+        }
+        Ok(json!({"peers":peers,"contacts":contacts}))
     }
 
     fn local_agents<'a>(&self, app: &'a App, owner: &str) -> Result<Agents<'a>> {
@@ -216,14 +262,23 @@ impl Gateway {
         let mut agents = self.local_agents(app, &me.owner)?;
         // Check the actual human's membership, then validate every hop again
         // on every page, including nested views opened from an old dialog.
-        let mut room = self
-            .call(me, "get_scope", &json!({"scope_id":window.scope_id}))
-            .await?;
+        ensure!(
+            window.agent_id.is_some() != window.scope_id.is_some(),
+            "choose exactly one source"
+        );
+        let mut room = if let Some(id) = &window.scope_id {
+            self.call(me, "get_scope", &json!({"scope_id":id})).await?
+        } else {
+            Value::Null
+        };
         let mut last = None;
         if let Some(scope) = &window.peer_scope {
-            let current = self
-                .counterpart(&room, me, &mut agents)
-                .context("expected an Agent DM")?;
+            let current = if let Some(id) = &window.agent_id {
+                self.direct_contact(me, id, &mut agents)?
+            } else {
+                self.counterpart(&room, me, &mut agents)
+                    .context("expected an Agent DM")?
+            };
             room = self
                 .call(&current, "get_scope", &json!({"scope_id":scope}))
                 .await?;
@@ -237,16 +292,26 @@ impl Gateway {
             last = Some((None, current, other));
         }
         for id in &window.path {
-            let origin = strval(&room, "scope_id")?;
-            let row = app
-                .db
-                .chat_contacts(&self.site, &me.owner, origin, (1, i64::MAX), Some(id))?
-                .pop()
-                .context("unknown contact")?;
-            ensure!(
-                room["audience_revision"] == row["revision"],
-                "source changed"
-            );
+            let row = if room.is_null() {
+                let agent = window.agent_id.as_deref().context("missing native Agent")?;
+                let current = self.direct_contact(me, agent, &mut agents)?;
+                app.db
+                    .chat_direct_contacts(&self.site, &current, &[], Some(id))?
+                    .pop()
+                    .context("unknown native contact")?
+            } else {
+                let origin = strval(&room, "scope_id")?;
+                let row = app
+                    .db
+                    .chat_contacts(&self.site, &me.owner, origin, (1, i64::MAX), Some(id))?
+                    .pop()
+                    .context("unknown contact")?;
+                ensure!(
+                    room["audience_revision"] == row["revision"],
+                    "source changed"
+                );
+                row
+            };
             let (sender, peer) = agents.pair(&row).context("inactive contact")?;
             let target = self
                 .call(&sender, "get_scope", &json!({"scope_id":row["scope"]}))

@@ -255,11 +255,15 @@ pub(super) fn project(mut raw: Value, fields: &Value) -> Value {
         "tools",
         "default_selection",
         "capability_mode",
+        "work_mode",
         "model",
         "inference",
         "avatar",
         "extensions",
     ];
+    if raw.get("work_mode").is_none() {
+        raw["work_mode"] = json!("session");
+    }
     let avatar = raw["webui"]["avatar"].clone();
     if !avatar.is_null() {
         raw["avatar"] = avatar;
@@ -388,7 +392,12 @@ impl Catalog {
         }
         let mut change = json!({});
         for &field in fields {
-            if field == routing::FIELD {
+            if field == "work_mode" {
+                let previous = old[field].as_str().unwrap_or("session");
+                if previous != a[field].as_str().unwrap_or("session") {
+                    change[field] = json!(previous);
+                }
+            } else if field == routing::FIELD {
                 if old["matter"]["routing"] != a["matter"]["routing"] {
                     change["matter"] = json!({"routing":old["matter"]["routing"]});
                 }
@@ -430,7 +439,9 @@ impl Catalog {
             } else {
                 key.as_str()
             };
-            if !fields.contains(&field) || !(DEFAULTS.contains(&field) || EXTRA.contains(&field)) {
+            if !fields.contains(&field)
+                || !(DEFAULTS.contains(&field) || EXTRA.contains(&field) || field == "work_mode")
+            {
                 return Err(format!("forbidden: cannot change {key}"));
             }
             if field == "instructions.self" {
@@ -483,6 +494,7 @@ impl Catalog {
             }
             match field {
                 "description" | "name" if value.is_string() => {}
+                "work_mode" if matches!(value.as_str(), Some("session" | "matter")) => {}
                 "model" => {
                     let valid = self.allowed_models(a);
                     let first = value

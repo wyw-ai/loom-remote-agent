@@ -42,7 +42,7 @@ const workSessions = [
   {owner:'qa',agent_id:'agent-a',id:'qa-hidden',title:'内部私聊推理',chat_route:true},
   {owner:'other',agent_id:'agent-b',id:'someone',title:'另一个账号'}
 ];
-let enabled = false, offline = false;
+let enabled = false, offline = false, linked=false, delegated=false;
 async function serve(route) {
   const req = route.request();
   const url = new URL(req.url());
@@ -55,7 +55,11 @@ async function serve(route) {
   const send = json => route.fulfill({json});
   const dest = url.pathname.slice('/api/'.length);
   if (dest === 'webui/session') return send({session:'webui-test'});
-  if (dest === 'identity') return send({owner:'qa',admin:true,chat_enabled:enabled});
+  if (dest === 'identity') return send({owner:'qa',subject:delegated?'member':undefined,admin:true,chat_enabled:enabled});
+  if (delegated && (dest==='direct-inbox'||dest.includes('/work'))) {
+    errors.push('unexpected personal access: '+dest);
+    return route.fulfill({status:403,json:{error:'owner only'}});
+  }
   if (dest === 'agents') return send(agents);
   if (dest === 'openapi.json') return send({paths:{}});
   if (dest==='sessions' && offline) return send([]);
@@ -86,15 +90,22 @@ async function serve(route) {
   }
   if (dest==='sessions/qa-work/context/items')
     return send([{role:'user',content:'上次查到了第 7 行。'}]);
+  if (dest==='direct-inbox') return send({items:linked?[{agent_id:'agent-a',message_id:'a1',role:'assistant',content:'这条来自原生单聊',created_at:Math.ceil(Date.now()/1000)+2,unread:1}]:[]});
+  if (dest==='agents/agent-a/work') {
+    events.push({action:'direct',method:req.method()});
+    return send({last_message:{message_id:'a1'},items:[
+      {message_id:'q',role:'user',source:'ra',content:'请问下小红',created_at:1699999000},
+      {message_id:'a1',role:'assistant',source:'ra',content:'这条来自原生单聊',created_at:1700000000}],matters:[]});
+  }
   if (dest !== 'chat') return send([]);
   if (offline) return route.fulfill({status:502,json:{error:'Chat offline'}});
   events.push(req.method()==='POST' ? req.postDataJSON() : {action:'index'});
-  if (req.method()==='GET') return send({enabled,me,can_inspect:true,scopes:scopes.map(s=>{
+  if (req.method()==='GET') return send({enabled,me,site_id:'chat-fixture',can_inspect:true,scopes:scopes.map(s=>{
     const m = history.findLast(m=>m.scope_id===s.scope_id);
     return {...s,last_position:m?.position||0,last_message:m && {...m,preview:m.content}};
   }),agents:agents.map(a=>({
     agent_id:a.id,name:a.name,actor:actor(a.id),policy:'default',scopes:{},self_manage:false,
-    expected_replies:a.id==='agent-b',
+    expected_replies:a.id==='agent-b',native_direct:linked && a.id==='agent-a',
   }))});
   const {action, arguments:args} = events.at(-1);
   const room = scopes.find(s=>s.scope_id===args.scope_id);
@@ -110,7 +121,10 @@ async function serve(route) {
     case 'read_history':
       return send({messages:history.filter(m=>m.scope_id===args.scope_id && m.position>args.after)
         .slice(0,args.limit),has_more:false,contacts:args.scope_id==='dm1' && args.activity_from?contacts:[]});
-    case 'contact_peers': return send({peers:args.scope_id==='dm1' && (contacts.length || peerChats.length>4)?peerChats:[]});
+    case 'contact_peers': return send({
+      peers:(args.scope_id==='dm1'||args.agent_id==='agent-a') && (contacts.length || peerChats.length>4)?peerChats:[],
+      contacts:args.source_message_ids?.includes('q')?[{...peerChats[0],id:'handoff',source_message_id:'q'}]:[],
+    });
     case 'inspect_contact': return send(inspectWindow(args));
     case 'send_message': {
       const msg = {message_id:'m'+(history.length+1),position:history.length+1,scope_id:args.scope_id,
@@ -144,27 +158,26 @@ async function test(page) {
   offline=true;
   await page.goto('about:blank');
   await page.goto(base);
-  await page.locator('#chat-work[aria-pressed=true]').waitFor();
+  await page.locator('#chat-state').getByText(/暂时无法更新/).waitFor();
   await page.locator('.agent-directory').waitFor();
   offline=false;
   await page.goto('about:blank');
   await page.goto(base+'#view=inbox');
-  await page.locator('#chat-inbox').click();
   await page.locator('.lc-directory').waitFor();
-  const recents=page.locator('#chat-recents');
+  const recents=page.locator('#agent-list');
   const chatOnly=async()=>{
     assert.equal(await recents.locator('.lc-recent:not([data-kind="私聊"],[data-kind="群聊"])').count(),0);
     assert.equal(await recents.locator('.lc-new-work,.lc-work-mark').count(),0);
-    assert.doesNotMatch(await recents.innerText(),/检查发布日志|新的工作记录|内部私聊推理|另一个账号/);
+    assert.doesNotMatch(await recents.locator('.lc-recent').allTextContents().then(x=>x.join()),/检查发布日志|新的工作记录|内部私聊推理|另一个账号/);
   };
   await recents.getByText('小明',{exact:true}).waitFor();
   await chatOnly();
-  assert.equal(await recents.locator('.lc-recent').count(),2);
+  assert.equal(await recents.locator('.lc-recent').count(),0);
+  assert.equal(await recents.locator('.agent-row').count(),2);
   assert.ok(!events.some(e=>e.action==='listSessions'),'Chat should not fetch work sessions');
-  await page.locator('#chat-work').click();
   await page.locator('.agent-directory').waitFor();
-  await page.locator('#chat-inbox').click();
   await snap('chat-home');
+  await page.locator('#new-agent').click();
   await button('唤醒策略').click();
   const exact = page.getByRole('checkbox',{name:'小明 的精确短答唤醒'});
   assert.equal(await exact.isChecked(),false);
@@ -180,6 +193,7 @@ async function test(page) {
   await page.locator('.lc-dialog').getByText('已保存').waitFor();
   assert.deepEqual(lastPolicy(),{agent_id:'agent-a',policy:'default',self_manage:true,expected_replies:false});
   await page.keyboard.press('Escape');
+  await page.locator('#new-agent').click();
   await page.locator('#chat-new-group').click();
   await page.locator('#chat-group-title').fill('Loom 开发组');
   for(const a of agents) await page.getByRole('checkbox',{name:a.name,exact:true}).check();
@@ -443,7 +457,7 @@ async function test(page) {
   assert.ok(await editor.getByRole('checkbox',{name:'工具 · notes.lookup'}).isChecked());
   await page.keyboard.press('Escape');
   await page.locator('#sidebar-toggle').click();
-  await assertFitsHorizontally(page,'#sidebar','#chat-recents');
+  await assertFitsHorizontally(page,'#sidebar','#agent-list');
   await snap('chat-mobile-list');
   await group.click();
   await page.locator('#sidebar').waitFor({state:'hidden'});
@@ -528,12 +542,11 @@ async function test(page) {
 
   // Work stays with the Agent, even after creating and resuming sessions.
   await page.setViewportSize({width:1280,height:800});
-  await page.locator('#chat-work').click();
   await page.locator('.agent-row[data-agent-id=agent-a]').click();
   const work=page.locator('#session-list');
   const old=work.getByRole('button',{name:'检查发布日志'});
   await old.waitFor();
-  assert.equal(await work.locator('.session-button').count(),1);
+  assert.equal(await work.locator('.session-button:not(.native-entry)').count(),1);
   assert.equal(events.find(e=>e.action==='listSessions')?.agent,'agent-a');
   await page.locator('.agent-new-session[data-agent-id=agent-a]').click();
   await work.getByRole('button',{name:'新的工作记录'}).waitFor();
@@ -542,10 +555,10 @@ async function test(page) {
   await page.locator('.message-user').filter({hasText:'上次查到了第 7 行。'}).waitFor();
   await page.locator('#prompt:enabled').waitFor();
   assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('session'),'qa-work');
-  await page.locator('#chat-inbox').click();
-  await recents.getByText('明哥',{exact:true}).waitFor();
+  await recents.locator('[data-kind=私聊] .lc-open').first().click();
+  await recents.locator('[data-kind=私聊]').getByText('明哥',{exact:true}).waitFor();
   await chatOnly();
-  assert.equal(await recents.locator('.lc-recent').count(),2);
+  assert.equal(await recents.locator('.lc-recent').count(),1);
   // A long list, no receipt in this page of the human DM. The last
   // contact must be reachable by touch without expanding the timeline.
   for (let i=1;i<=19;i++) {
@@ -564,13 +577,72 @@ async function test(page) {
   assert.match(await tail.locator('.lc-watch-head').innerText(),/发布协作成员 19/);
   await tail.getByText('关闭聊天').tap();
   await tail.waitFor({state:'detached'});
+  // Only a verified pair uses native direct. Existing Chat history
+  // is a separate read-only archive and never creates a second DM.
+  const cut=events.length;
+  linked=true;
+  scopes.find(s=>s.scope_id==='dm1').native_agent_id='agent-a';
+  scopes.push({scope_id:'group2',kind:'group',title:'线上讨论',permissions:everyone,members:[member(me),member(actor('agent-a'))]});
+  history.push({scope_id:'group2',message_id:'g1',position:1,author:actor('agent-a'),created_at:new Date().toISOString(),content:'组内消息'});
+  await page.setViewportSize({width:1280,height:800});
+  await page.goto('about:blank');
+  await page.goto(base+'#view=inbox&id=group2');
+  await page.locator('.lc-to-dm').click();
+  await page.locator('#messages').getByText('这条来自原生单聊').waitFor();
+  assert.equal(await recents.locator('[data-kind=私聊]').count(),0);
+  await recents.locator(':scope > .agent-entry:first-child .agent-preview').getByText('这条来自原生单聊').waitFor();
+  assert.equal(await page.locator('#chat-message').count(),0);
+  await page.locator('#native-contact button').click();
+  await page.locator('dialog.lc-dialog .lc-item').filter({hasText:'小红'}).click();
+  assert.equal(await page.locator('#prompt').inputValue(),'请你私聊「小红」，');
+  await page.locator('#prompt').fill('原生私聊草稿');
+  await page.locator('#messages [data-message-id=q] + .lc-contacts-sent .lc-contact-peer').click();
+  await inspector.locator('.lc-at-contact').filter({hasText:'回滚方案'}).waitFor();
+  const receiptPath=events.findLast(e=>e.action==='inspect_contact').arguments;
+  assert.deepEqual(receiptPath.path,['handoff']);
+  assert.equal(receiptPath.agent_id,'agent-a');
+  assert.equal(receiptPath.scope_id,undefined);
+  await inspector.locator('.lc-watch-close').click();
+  await snap('native-inbox');
+  await page.locator('#native-peers .lc-peers-toggle').hover();
+  await page.locator('#native-peers .lc-peer-option').first().click();
+  await tail.getByText('联调记录 90',{exact:true}).waitFor();
+  assert.equal(events.findLast(e=>e.action==='inspect_contact').arguments.agent_id,'agent-a');
+  await tail.getByText('关闭聊天').click();
+  await page.locator('#work-archive').click();
+  await page.getByText('回到单聊',{exact:true}).click();
+  assert.equal(await page.locator('#prompt').inputValue(),'原生私聊草稿');
+  await page.locator('#prompt').press('Enter');
+  await page.locator('#prompt:enabled').waitFor();
+  assert.equal(events.slice(cut).filter(e=>e.action==='direct'&&e.method==='POST').length,1);
+  assert.ok(!events.slice(cut).some(e=>['send_message','open_dm'].includes(e.action)));
+
+  // A team administrator using a delegated subject retains ordinary Sessions
+  // and their own Chat DM, even if the Agent normally opens a Matter inbox.
+  await page.goto('about:blank');
+  linked=false;
+  delegated=true;
+  agents[0].work_mode='matter';
+  agents.push({id:'other-agent',name:'另一团队',owner:'other',work_mode:'matter'});
+  workSessions.push({id:'owner-only',owner:'qa',agent_id:'agent-a',work_session:true,title:'私有事项'});
+  delete scopes.find(s=>s.scope_id==='dm1').native_agent_id;
+  await page.goto(base+'#agent=agent-a&work=direct');
+  await page.locator('#session-list').getByText('检查发布日志').click();
+  await page.locator('.message-user').filter({hasText:'上次查到了第 7 行。'}).waitFor();
+  assert.equal(await page.locator('#work-return:visible,#work-nav:visible,#work-mode,.native-entry,.agent-row[data-agent-id=other-agent]').count(),0);
+  assert.doesNotMatch(await recents.innerText(),/私有事项|工作历史|这条来自原生单聊/);
+  await page.locator('#new-agent').click();
+  await page.locator('#chat-contacts').click();
+  await page.locator('.lc-directory .lc-item').filter({hasText:'明哥'}).click();
+  await page.locator('#chat-message').fill('成员私聊草稿');
+  assert.equal(await page.locator('#direct-state').innerText(),'');
   assert.deepEqual(errors,[]);
 }
 (async()=>{
   const browser=await chromium.launch({headless:true,executablePath:process.env.LOOM_BROWSER_EXECUTABLE || undefined});
   const page=await browser.newPage({viewport:{width:1280,height:800},timezoneId:'Asia/Shanghai',hasTouch:true});
   page.setDefaultTimeout(6200);
-  try { await test(page); console.log('PASS Chat-only recents, Agent work sessions, DM, group, in-chat Agent settings and tool bindings, handoff draft, unread, search, history, membership, mobile and disabled state'); }
+  try { await test(page); console.log('PASS delegated Session and Chat access, mixed recents, verified native DM and archive, Agent work sessions, DM, group, in-chat Agent settings and tool bindings, handoff draft, unread, search, history, membership, mobile and disabled state'); }
   catch(err) { console.error(errors,events.slice(-4),await page.locator('body').innerText().then(t=>t.slice(-350))); throw err; }
   finally { await browser.close(); }
 })().catch(err=>{console.error(err);process.exitCode=1;});

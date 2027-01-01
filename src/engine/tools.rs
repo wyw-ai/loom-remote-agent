@@ -339,7 +339,7 @@ fn search(app: &App, w: &Work, directory: &[Value], call: &Value) -> Result<Valu
                 result_budget(w, call),
             )?;
             if page["items"].as_array().is_some_and(Vec::is_empty) && directory.iter().any(|t|t["id"]=="remote_agent.access"){
-                page["next"]=json!("No active match. Call remote_agent_inspect(resource='capability',view='discover') without query. Activate allow tools or request ask tools via remote_agent_access. Respect ban.");
+                page["next"]=json!("No active match. Search one action or app per query, or inspect resource=capability view=discover. For active actions search_tools by the exact model_name to load the signature, no access request. For inactive allow or ask use remote_agent_access alone. Respect ban.");
             }
             if let Some(docs) = oi_docs::suggest(app, &w.run, directory, &call["arguments"]) {
                 page["documentation"] = docs;
@@ -557,7 +557,12 @@ async fn invoke(app: &App, w: &Work, dir: &[Value], call: &Value) -> Result<Valu
             }
         }
         let args=&call["arguments"];
-        if let Some(schema)=tool.get("input_schema").filter(|s|s.is_object()){
+        // Authorization uses the live grant. A work-mode change affects new
+        // Runs and must not replace the signature offered to this model.
+        let definition = if tool["source"]=="builtin" && id.starts_with("remote_agent.") {
+            dir.iter().find(|t| t["id"]==id).context("missing management binding")?
+        } else { &tool };
+        if let Some(schema)=definition.get("input_schema").filter(|s|s.is_object()){
             let validator=jsonschema::validator_for(schema).map_err(|e|anyhow!("invalid tool schema: {e}"))?;
             if let Err(error) = validator.validate(args) {
                 bail!("{}", errors::argument_failure(&error));
@@ -580,6 +585,7 @@ async fn invoke(app: &App, w: &Work, dir: &[Value], call: &Value) -> Result<Valu
             name if tool["source"]=="chat"=>crate::chat::tool(app,owner,agent,name,args,s(call,"id")?,&w.run).await,
             "device_apps" if tool["source"]=="builtin"=>device_apps::execute(app,w,call).await,
             "set_wakeup" if tool["source"]=="builtin"=>Ok(app.db.set_wakeup_tool(w,s(call,"id")?)?),
+            "send_direct_message" if tool["source"]=="builtin"=>Ok(app.db.send_direct_message(w,args,s(call,"id")?)?),
             name if tool["source"]=="builtin" && crate::store::matter::NAMES.contains(&name)=>Ok(app.db.matter_tool(w,s(call,"id")?,app.cfg.max_rounds)?),
             "ask_user"=>{
                 app.db.update_call(w,"tool_call",s(call,"id")?,json!({"status":"awaiting_input","question":s(args,"question")?}))?;
@@ -673,7 +679,11 @@ async fn invoke(app: &App, w: &Work, dir: &[Value], call: &Value) -> Result<Valu
         return outcome;
     }
     // These host operations commit their mutations and ToolCall receipt together.
-    if (id == "set_wakeup" || crate::store::matter::NAMES.contains(&id)) && outcome.is_ok() {
+    if (id == "set_wakeup"
+        || crate::store::matter::NAMES.contains(&id)
+        || management::atomic_matter(id, &call["arguments"]))
+        && outcome.is_ok()
+    {
         return outcome;
     }
     if outcome

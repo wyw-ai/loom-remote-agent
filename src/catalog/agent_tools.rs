@@ -3,6 +3,7 @@
 use super::*;
 use loom_core::db::{OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
+mod matter;
 pub(super) const NAMES: &[&str] = &[
     "remote_agent.inspect",
     "remote_agent.access",
@@ -13,10 +14,13 @@ pub(super) const NAMES: &[&str] = &[
     "remote_agent.track",
 ];
 
-pub(super) fn descriptor(name: &str) -> Value {
+pub(super) fn descriptor(name: &str, matter_mode: bool) -> Value {
     let action = name.strip_prefix("remote_agent.").unwrap();
     let mut schema =
         crate::store::management_schema(action, false).expect("internal management contract");
+    if matter_mode {
+        matter::extend(action, &mut schema);
+    }
     let mut desc = schema
         .as_object_mut()
         .unwrap()
@@ -26,12 +30,15 @@ pub(super) fn descriptor(name: &str) -> Value {
         .unwrap()
         .to_string();
     desc.push_str(match action {
- "inspect"=>" For yourself use target=self. For creating an Agent, go straight to preview; matching, permission and model checks are automatic. To find actions, access status, device IDs or hosts use resource=capability, view=discover and optional query. Use view=access for permissions, pending requests, built-ins and administrator tools. Request the corresponding admin action via remote_agent_access before managing another agent if needed. Use view=apps to browse configurations. Here target is an Agent, never an app. For session history use track with view=events and session_id. view=docs searches the management guide.",
- "preview"=>" Create in one preview: {resource:'agent',operation:'create',desired:{name:'Helper',instructions:{owner:'...'},capabilities:['example-app']}}. For an explicitly requested full Agent set desired.capability_mode='full' and omit capabilities. Apply returns the Agent ID and mode. Omit target on create. For self updates use target=self and inspect your writable_fields. Tool permissions go through remote_agent_access. For runtime install_plugin use desired={package,version} from the catalog. For update_plugin set target to the instance and supply only changed enabled, version or settings.",
- "dispatch"=>" Use the id returned by apply. Ask the recipient to verify requested outputs and return short receipts (exact paths, sizes, hashes or record references) in the reply. Respect the producing app's storage scope. Track the operation before reporting completion.",
- "track"=>" Set wait=true and keep tracking the same operation until terminal. For your completed handoffs, check delivery_evidence before making more calls. Use verified file receipts and exact record references. An app exchange path is relative to its producer, not a workspace or shell path.",
+ "inspect"=>" To inspect your own Agent settings use target=self. For creating an Agent, go straight to preview; matching, permission and model checks are automatic. To find actions, access status, device IDs or hosts use resource=capability, view=discover and optional query. Use view=access for permissions, pending requests, built-ins and administrator tools. Request the corresponding admin action via remote_agent_access before managing another agent if needed. Use view=apps to browse configurations. Here target is an Agent, never an app. For session history use track with view=events and session_id. view=docs searches the management guide.",
+ "preview"=>" Create in one preview: {resource:'agent',operation:'create',desired:{name:'Helper',instructions:{owner:'...'},capabilities:['example-app']}}. For an explicitly requested full Agent set desired.capability_mode='full' and omit capabilities. Apply returns the Agent ID and modes. Omit target on create. For self updates use target=self and inspect your writable_fields. Tool permissions go through remote_agent_access. For runtime install_plugin use desired={package,version} from the catalog. For update_plugin set target to the instance and supply only changed enabled, version or settings.",
+ "dispatch"=>" When delegating to another Agent use its id. Ask the recipient to verify requested outputs and return short receipts (exact paths, sizes, hashes or record references) in the reply. Respect the producing app's storage scope. Track the operation before reporting completion.",
+ "track"=>" For operation_id or run_id set wait=true and keep tracking the same operation until terminal. For your completed handoffs, check delivery_evidence before making more calls. Use verified file receipts and exact record references. An app exchange path is relative to its producer, not a workspace or shell path.",
  _=>""
  });
+    if action == "inspect" {
+        desc.push_str(" For current Session token usage and input cache use resource=agent,target=self,view=usage.");
+    }
     json!({"id":name,"description":desc,"input_schema":schema,"direct":true,"source":"builtin","requires_approval":false,"revision":"1"})
 }
 fn norm(s: &str) -> String {
@@ -92,6 +99,53 @@ fn merge_selection(dst: &mut Value, choice: &Value) {
 }
 
 impl Catalog {
+    // Embedded Chat hosts can explicitly select the low-level bindings
+    // without admitting remote_agent.dispatch. Keep their existing contract.
+    pub(crate) fn standalone_chat_matters(&self, owner: &str, run: &Value) -> bool {
+        let agent = &run["agent_snapshot"];
+        agent.get("work_mode").is_none()
+            || (agent["work_mode"] == "matter"
+                && !includes(&agent["basic_tools_disabled"], "remote_agent.dispatch")
+                && self.builtin_limits.get(owner).is_some_and(|ids| {
+                    !ids.contains("remote_agent.dispatch")
+                        && (ids.contains("start_matter") || ids.contains("forward_to_matter"))
+                }))
+    }
+    /// Only expose a Matter's public summary to another thread. Apply search
+    /// after projection so a private goal or Session ID can't match a query.
+    pub(crate) fn inspect_matters(rows: &Value, sid: &str, args: &Value) -> R<Value> {
+        let summaries = array(rows).filter(|m|m["reception"]!=true || args["view"]=="get").map(|m| {
+            if m["reception"]==true {
+                return json!({"matter_id":m["matter_id"],"current":true,"reception":true,"next":"No topic claimed. Answer casual questions directly. To follow up on new work, dispatch operation=start_matter with placement=current."})
+            }
+            let mut item = json!({
+                "matter_id":m["matter_id"],"title":m["title"],"status":m["status"],
+                "revision":m["revision"],"current":m["session_id"] == sid
+            });
+            if args["view"] == "get" {
+                item["model_override"] = m["model_override"].clone();
+                if item["current"] == true {
+                    item["goal"] = m["goal"].clone();
+                    for k in ["completion_condition","next","due_at","needs_review","evidence"] {
+                        if let Some(value)=m.get(k) {item[k]=value.clone();}
+                    }
+                }
+            }
+            item
+        });
+        if args["view"] == "get" {
+            return summaries
+                .into_iter()
+                .find(|m| {
+                    args.get("matter_id")
+                        .map_or(m["current"] == true, |id| m["matter_id"] == *id)
+                })
+                .ok_or_else(|| {
+                    "not found: inspect resource=matter, view=list for visible matters".into()
+                });
+        }
+        management::page(summaries.collect(), args)
+    }
     pub(crate) fn management_guide(&self, args: &Value) -> R<Value> {
         let mut page = args.clone();
         if !page["limit"].is_number() {
@@ -111,7 +165,7 @@ impl Catalog {
         management::page(rows, &page)
     }
     pub(crate) fn management_agents(&self, owner: &str, args: &Value) -> R<Value> {
-        management::page(array(&self.list_agents(owner,false)?).map(|a|json!({"id":a["id"],"name":a["name"],"description":a["description"],"capability_mode":a["capability_mode"]})).collect(),args)
+        management::page(array(&self.list_agents(owner,false)?).map(|a|json!({"id":a["id"],"name":a["name"],"description":a["description"],"capability_mode":a["capability_mode"],"work_mode":a["work_mode"].as_str().unwrap_or("session")})).collect(),args)
     }
     pub(crate) fn management_target(&self, owner: &str, target: &str, actor: &str) -> R<Value> {
         if target == "self" {
@@ -337,7 +391,9 @@ impl Catalog {
             if request.get("desired").is_some() {
                 return Err("invalid: restore accepts revision, not desired".into());
             }
-            desired = self.restore_patch(&old, modes::FULL_EDIT, string(request, "revision")?)?;
+            let mut fields = modes::FULL_EDIT.to_vec();
+            fields.push("work_mode");
+            desired = self.restore_patch(&old, &fields, string(request, "revision")?)?;
             let previous = self.version("agent", key, string(request, "revision")?)?;
             if previous["instructions"]["owner"] != old["instructions"]["owner"] {
                 if !desired["instructions"].is_object() {
@@ -366,6 +422,7 @@ impl Catalog {
                     | "extensions"
                     | "capabilities"
                     | "capability_mode"
+                    | "work_mode"
                     | "max_rounds"
                     | "default_selection"
             ) {
@@ -433,7 +490,7 @@ impl Catalog {
         self.validate_agent(&next, old.is_object().then_some(&old))?;
         Ok(
             json!({"id":key,"name":next["name"],"revision":old["revision"],"resolved":resolved["resolved"],
-        "capability_mode":next["capability_mode"],
+        "capability_mode":next["capability_mode"],"work_mode":next["work_mode"].as_str().unwrap_or("session"),
         "changes":management::receipt(&next,&patch),"candidate":next}),
         )
     }
@@ -472,7 +529,7 @@ impl Catalog {
                 next,
                 audit,
             )?;
-            json!({"id":id,"name":saved["name"],"revision":saved["revision"],"resolved":checked["resolved"],"effective":checked["changes"]["effective"],"capability_mode":saved["capability_mode"]})
+            json!({"id":id,"name":saved["name"],"revision":saved["revision"],"resolved":checked["resolved"],"effective":checked["changes"]["effective"],"capability_mode":saved["capability_mode"],"work_mode":checked["work_mode"]})
         };
         result["status"] = json!("completed");
         if tx.execute("UPDATE requests SET resource=? WHERE owner=? AND op='ra.plan' AND key=? AND resource=''",params![result.to_string(),owner,key]).map_err(err)?!=1{return Err("conflict: plan already committed".into())}

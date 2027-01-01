@@ -17,6 +17,97 @@ fn call(c: &Catalog, agent: &Value, tool: &str, args: Value, key: &str) -> R<Val
 }
 
 #[test]
+fn work_mode_has_separate_management_permissions_and_revisions() {
+    let (home, c) = fixture();
+    let _db = crate::store::Store::open(home.path().join("state/loom.db")).unwrap();
+    let manager = c
+        .create_agent(
+            "owner",
+            true,
+            json!({"id":"manager","capability_mode":"full"}),
+        )
+        .unwrap();
+    let plan = |request: Value| {
+        let summary = c.plan_managed_agent(&manager, &request).unwrap();
+        let digest = Catalog::fingerprint(&summary);
+        let reference = c
+            .management_plan(&run(&manager), &json!({"request":request,"hash":digest}))
+            .unwrap();
+        let result = c
+            .commit_managed_agent(&manager, &request, &digest, &reference)
+            .unwrap();
+        assert_eq!(summary["work_mode"], result["work_mode"]);
+        assert_eq!(result["capability_mode"], "standard");
+        assert_eq!(result["effective"]["work_mode"], "next_run");
+        result
+    };
+    let first = plan(
+        json!({"operation":"create","target":"helper","desired":{"name":"Helper","work_mode":"session"}}),
+    );
+    assert_eq!(first["work_mode"], "session");
+    let changed =
+        plan(json!({"operation":"update","target":"helper","desired":{"work_mode":"matter"}}));
+    assert_eq!(changed["work_mode"], "matter");
+    let worker = c.get_agent("owner", false, "helper").unwrap();
+    assert_eq!(
+        call(&c, &worker, "get", json!({}), "get").unwrap()["work_mode"],
+        "matter"
+    );
+    assert!(
+        c.proposed_self(&worker, &json!({"work_mode":"session"}))
+            .is_err()
+    );
+    assert!(
+        c.plan_managed_agent(
+            &manager,
+            &json!({"operation":"update","target":"helper","desired":{"work_mode":"auto"}})
+        )
+        .is_err()
+    );
+    let old = plan(json!({"operation":"restore","target":"helper","revision":first["revision"]}));
+    assert_eq!(old["work_mode"], "session");
+    assert_eq!(
+        project(json!({"id":"legacy"}), &Value::Null)["work_mode"],
+        "session"
+    );
+}
+
+#[test]
+fn published_work_mode_requires_field_delegation() {
+    let (_home, c) = fixture();
+    let target = c
+        .create_agent("owner", false, json!({"id":"target","work_mode":"session"}))
+        .unwrap();
+    let mut grant = json!({"owner":"owner","agents":["target"],"fields":["description"],"read_fields":["name"]});
+    let patch = json!({"target":"target","expected_revision":target["revision"],"desired":{"work_mode":"matter"}});
+    assert!(remote(&c, &grant, "agent.update", patch.clone()).is_err());
+    grant["fields"] = json!(["work_mode"]);
+    let changed = remote(&c, &grant, "agent.update", patch).unwrap();
+    assert_eq!(changed["effective"]["work_mode"], "next_run");
+    assert!(changed.get("work_mode").is_none());
+    grant["read_fields"] = json!(["work_mode"]);
+    let read = remote(&c, &grant, "agent.read", json!({"target":"target"})).unwrap();
+    assert_eq!(read["work_mode"], "matter");
+    assert!(read.get("description").is_none());
+}
+
+#[test]
+fn explicit_session_mode_does_not_inject_chat_matter_tools() {
+    let (_home, mut c) = fixture();
+    let session = json!({"agent_snapshot":{"work_mode":"session"}});
+    let matter = json!({"agent_snapshot":{"work_mode":"matter"}});
+    assert!(!c.standalone_chat_matters("owner", &session));
+    assert!(!c.standalone_chat_matters("owner", &matter));
+    assert!(c.standalone_chat_matters("owner", &json!({"agent_snapshot":{}})));
+    c.builtin_limits = Arc::new(BTreeMap::from([(
+        "owner".to_owned(),
+        BTreeSet::from(["start_matter".to_owned(), "forward_to_matter".to_owned()]),
+    )]));
+    assert!(c.standalone_chat_matters("owner", &matter));
+    assert!(!c.standalone_chat_matters("owner", &session));
+}
+
+#[test]
 fn publishing_the_host_default_versions_only_inherited_instructions_once() {
     let (_home, c) = fixture();
     let mut previous = Vec::new();

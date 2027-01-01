@@ -2,7 +2,7 @@
 
 Loom Remote Agent 的项目目标是管理 Agent 和上下文，RA 保留管理自身资源和上下文的内置工具，外部工具和执行环境统一通过 OI 接入。具体设备、应用和工作区的绑定归 OI。[项目目标、职责边界与迁移差距](docs/spec/goals/project.md) · [内嵌 OIC SDK 双向接入 OIS](docs/spec/architecture/oi-integration.md)
 
-服务以 Session 保存连续对话，以 Run 承接一次交办。HTTP 客户端可以创建 Agent、提交消息、查询模型与工具调用，重连后读回原结果。[现行规范](docs/spec/README.md) · [部署与初始化](deploy/README.md) · [跨仓验收](docs/acceptance/core-oi.md)
+新建 Agent 默认按[事项（Matter）](docs/spec/reference/matter-routing.md)工作。可以直接说事，也可以点开一件事追问。Agent 设置中的「工作模式」可切换为会话（Session）。已有 Agent 保持原来的工作方式。每次运行仍由一个 Run 承担。HTTP 客户端可以创建 Agent、提交消息、查询模型与工具调用，重连后读回原结果。[现行规范](docs/spec/README.md) · [部署与初始化](deploy/README.md) · [跨仓验收](docs/acceptance/core-oi.md)
 
 ## 首次安装
 
@@ -37,7 +37,7 @@ cargo run --locked
 
 ### 浏览器工作台
 
-启动服务后打开 [WebUI](http://127.0.0.1:7331/webui/)，用上面配置的用户令牌连接即可进入聊天。左上角搜索框旁的「+」用于新建 Agent，可以取名并选择头像。点击 Agent 右侧的「+」即可直接新建会话。点 Agent 名称可以展开或收起会话列表，点会话标题即可继续。手机从左上角打开同一列表。
+启动服务后打开 [WebUI](http://127.0.0.1:7331/webui/)，用上面配置的用户令牌连接。点左上角「+」创建 Agent。在默认事项模式下点自己的 Agent 就能单聊，引用早先的消息可继续那件事。需要单独工作时仍可新建 Session。接入 Chat 后群聊和其他可见私聊出现在同一列表，从群成员进入自己已绑定的 Agent 会回到原单聊。手机从左上角打开同一列表。详见[消息、事项与联络记录](docs/spec/reference/messages.md)。
 
 在管理页打开「OI 连接」，连接 OIS 并按需授权。进入「工作区管理」可按 OIS 和 Host 查看项目、实例、执行 Service 和关联会话。获授管理权后，可在空 Host 上选择环境和已安装的 App 创建工作区，也能调整已有项目、启停或删除。删除保留项目文件和共享包。若只有执行权，仍可选择已发布的工作区。
 
@@ -106,7 +106,9 @@ Lua 插件在 `loom.register_tool({...})` 的同一张工具声明表中设置 `
 
 ### 通过 API 发送消息
 
-从另一个终端用同一 `LOOM_TEST_TOKEN` 调用服务。
+本人单聊向 `POST /api/agents/{id}/work` 提交 `{"content":"帮我跟进上线排期"}`，携带 `Idempotency-Key`。在同一地址用 GET 读取实际收发的消息，引用时可带 `reply_to`。Agent 自行选择是否、向谁以及通过什么工具发言，运行终稿只用于工作记录。
+
+下面是独立 Session 的示例。从另一个终端用同一 `LOOM_TEST_TOKEN` 调用服务。
 
 ```powershell
 $headers = @{Authorization = "Bearer $env:LOOM_TEST_TOKEN"}
