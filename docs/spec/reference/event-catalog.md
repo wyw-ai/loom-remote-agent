@@ -2,6 +2,8 @@
 
 现行契约以本仓库的实际写入点与消费者为准。末尾列出 One 收件和授权订阅的实现边界。本文使用 `字段?:类型` 表示键可省略，`类型|null` 表示键可取空值，其余字段必有。ID 都是不透明字符串。表内 `json` 可为任意 JSON 值。
 
+[事项的事件关注](matter-routing.md#event-attention)从 OI 消费目录读取获准应用的事件。规则选择唤醒时，RA 保存 `oi.event.received`，其中 `source=oi.event`，`watch_id`、`instance_ref`、`source_event_id` 和 `matter_id` 标明来源和归属。用 RA 本地事件编号核对事项收件。忽略和暂存仅记录关注进度。下文的插件订阅、外部观察用的 SSE、向事项收件箱投递各有不同回执。
+
 ## 一条 Event 的三种表示
 
 本节描述 RA 部署内的 Event。跨部署采用 [OIC SDK 与 Core 双向接入](../architecture/oi-integration.md)的接入契约，携带获准的正文或可读引用。外部命令和私有回执须经 RA 验证与关联，再由宿主记录本地事实。
@@ -39,7 +41,7 @@
 | `oi.message` | [定向发送](../../../src/store/native/management/sessions.rs) | `session_id, agent_id, content, principal` | 同事务创建 Delivery。 |
 | `run.control` | [会话控制](../../../src/store/delivery.rs) | `session_id, agent_id, run_id, action, reason, source_event_id?` | 保留控制动作及来源，按控制输入投递。 |
 | `wakeup.due` | [宿主计时](#wakeup-due) | `wakeup_id, wakeup_key, revision, due_at, separate_run, agent_id, session_id, content` | 宿主已定向投递一次，订阅者按实际状态复核。 |
-| `external.operation_finished` | [外部操作回执](#operation-follow-up) | `session_id, agent_id, source_run_id, tool_call_id, operation_id, status, content` | 已在原会话启动后续 Run。只有宿主可发，禁止二次转投。 |
+| `external.operation_finished` | [外部操作回执](#operation-follow-up) | `session_id, agent_id, source_run_id, tool_call_id, operation_id, status, content` | 已在当前承办会话启动后续 Run。只有宿主可发，禁止二次转投。 |
 | `tool.delegated_result` | [委托调用结果归集](../../../src/store/native/delegation.rs) | `run_id, session_id, call_id, parent_id, status` | 关联父调用与子调用的状态。 |
 | `agent.system_prompt_updated` | Catalog 激活 Agent 修订，首次建立提示或有效文本变化；旧 HOME 缺提示头时可补记 | `agent_id:string, agent_revision:string, content:string, previous_event_id:string\|null` | Catalog 同事务更新提示头。新 Run 从提示头绑定。当前 Run [刷新指令](agent-management.md#refresh-context)后，实际采用它的 ModelCall 另以 `instruction_event_id` 引用该版本。 |
 | `run.system_prompt_updated` | 模型请求组装完毕，本轮有效 system 文本与上一份不同 | `run_id:string, session_id:string, agent_id:string, content:string, base_system_prompt_event_id:string\|null, previous_event_id:string\|null` | ModelCall 同事务引用该 Event。相同文本复用已有 ID。 |
@@ -123,7 +125,7 @@ Agent 设置、改期、撤销与对应 `tool.result_received` 在同一事务�
 
 ## 事项收件
 
-[Matter 绑定与收件](contracts.md#matter)支持指定目标的直接来信和转交，按原 Event 和目标 Matter 去重。普通收件静默排队，明确打标时宿主在合法推理边界提交只读查询及匹配回执，领取正文或后继 Run 复用原 Delivery。原生 `dispatch` 的两种收件方式 仍按[既有收件接口](../architecture/oi-integration.md#inbound)工作。跨系统可信答复关系和受托身份须由接入方核实。[One 的收件和转交设计](https://github.com/wyw-ai/loom-one/blob/main/docs/architecture/session-inbox.md)
+[Matter 绑定与收件](contracts.md#matter)支持指定目标的直接来信和转交，按原 Event 和目标 Matter 去重。普通收件静默排队，明确打标时宿主在合法推理边界提交只读查询及匹配回执，领取正文或后继 Run 复用原 Delivery。原生 `dispatch` 的两种收件方式仍按[既有收件接口](../architecture/oi-integration.md#inbound)工作。跨系统可信答复关系和受托身份须由接入方核实。[One 的收件和转交设计](https://github.com/wyw-ai/loom-one/blob/main/docs/architecture/session-inbox.md)
 
 <a id="operation-follow-up"></a>
 ## 外部操作回执
@@ -140,7 +142,7 @@ OI 工具成功返回的 `structuredContent` 可以声明需要宿主跟进的�
 
 仅接受 `waiting` 或 `running`，两处操作号必须一致。宿主固定调用同一 OIS 连接、同一应用实例已授权的 `get_operation`，只传 `operation_id`。不接受工具自报的 URL、回调地址、目标会话、扩容参数或提示词。原调用记录决定 owner、Agent、Session、Run 和实例。持久化跟进只保留这些关联和状态，不复制安装入口、临时邀请、原始输出或凭据。状态查询无需模型参与。
 
-操作号相符且状态为 `succeeded`、`failed`、`expired` 或 `cancelled` 时，原 Run 已正常结束且原会话空闲，才以 `external.operation_finished` 事件定向启动新的 Run。事件携带操作号、终态及原始调用关联，按所有者、连接、实例和操作号去重。重启、重复回执和投递重试不得再启动第二次。复查绑定和权限失败时不改投其他会话。终态只证明外部任务的结果，不增加授权。Agent 应核对当前状态及原始交办，再决定能否继续。接入主机时仅以 DevOps 确认的终态为准，不凭 OIS 发现设备就判定已经扩容。
+操作号相符且状态为 `succeeded`、`failed`、`expired` 或 `cancelled` 时，原 Run 已正常结束且当前承办会话空闲，才以 `external.operation_finished` 事件定向启动新的 Run。事件携带操作号、终态及原始调用关联，按所有者、连接、实例和操作号去重。重启、重复回执和投递重试不得再启动第二次。复查绑定和权限失败时不改投其他会话。事项交接同时迁移待完成操作的唤醒地址，保留发起 Run 和最初会话，作废旧查询租约。交接后使用当前工具绑定重新核验，旧查询结果不得唤醒任何会话。终态只证明外部任务的结果，不增加授权。Agent 应核对当前状态及原始交办，再决定能否继续。接入主机时仅以 DevOps 确认的终态为准，不凭 OIS 发现设备就判定已经扩容。
 
 直接调用与 Code Mode 委派调用均由宿主根据真实 ToolCall 关联。跟进须有原会话持续有效的查询授权。一次性授权不跨 Run。等待时由 RA 工作进程使用原有 OIS 连接只读查询，查询异常时延长重试间隔。查询终态时若会话繁忙，保存结果，待空闲再投递。工具事件 `tool.result_received` 对这类结果只发布关联摘要，原始安装命令留在获准上下文中。
 

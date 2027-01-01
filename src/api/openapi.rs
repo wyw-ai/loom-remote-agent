@@ -120,10 +120,19 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
     if !who.source || who.admin {
         routes.push(("sessions/{id}/wakeups", "get post"));
         routes.extend([
+            ("agents/{id}/work", "get post"),
+            ("agents/{id}/work/read", "post"),
+            ("direct-inbox", "get"),
+            ("agents/{id}/initiative", "get post"),
+            ("agents/{id}/event-sources", "get"),
+            ("agents/{id}/matters/{matter_id}/watches", "get"),
+            ("agents/{id}/matters/{matter_id}/watches/{watch_id}", "post"),
+            ("agents/{id}/usage", "get"),
             ("agents/{id}/matters", "get post"),
             ("agents/{id}/matters/{matter_id}", "get"),
             ("agents/{id}/matters/{matter_id}/handoff", "post"),
             ("agents/{id}/matters/{matter_id}/model", "post"),
+            ("agents/{id}/matters/{matter_id}/status", "post"),
             ("agents/{id}/matters/{matter_id}/inbox", "get post"),
         ]);
     }
@@ -177,8 +186,24 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                 if let Some((name, description)) = filter {
                     op["parameters"] = json!([{"name":name,"in":"query","schema":{"type":"string"},"description":description}]);
                 }
+                if path == "agents/{id}/usage" {
+                    op["summary"] = json!(
+                        "Read measured model usage for one Matter, one time range, or a batch of visible Runs."
+                    );
+                    op["description"] = json!(
+                        "Choose exactly one scope. Matter totals include all its Sessions. Time ranges use call creation times in [from_ms, to_ms). Cache rates are weighted by input tokens on calls with complete cache receipts."
+                    );
+                    op["parameters"] = json!([
+                        {"name":"matter_id","in":"query","schema":{"type":"string"}},
+                        {"name":"from_ms","in":"query","schema":{"type":"integer","format":"int64","minimum":0}},
+                        {"name":"to_ms","in":"query","schema":{"type":"integer","format":"int64","minimum":1}},
+                        {"name":"run_ids","in":"query","schema":{"type":"string"},"description":"Comma-separated list of 1 to 150 Run IDs."}
+                    ]);
+                }
                 if path == "access-requests" {
-                    op["summary"] = json!("Pending Run access requests for this administrator's account. Approve or deny via tool-calls/{id}/approval with the unchanged arguments.");
+                    op["summary"] = json!(
+                        "Pending Run access requests for this administrator's account. Approve or deny via tool-calls/{id}/approval with the unchanged arguments."
+                    );
                     op["parameters"] = json!([
                         {"name":"agent_id","in":"query","schema":{"type":"string"},"description":"Match the Agent that owns the Run."},
                         {"name":"chat_scope","in":"query","schema":{"type":"string"},"description":"Only requests whose Run has this exact Chat return address."}
@@ -227,25 +252,76 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                     json!({"content":{"application/json":{"schema":{"type":"object"}}}});
             }
             if path == "agents/{id}/access" && method == "get" {
-                op["summary"] = json!("List behavior and tool rules with allow, ask or ban state and any pending requests");
+                op["summary"] = json!(
+                    "List behavior and tool rules with allow, ask or ban state and any pending requests"
+                );
             }
             if method == "post" && path.starts_with("agents/{id}/access") {
                 let schema = if path == "agents/{id}/access" {
-                    op["summary"] = json!("Create a persistent behavior rule. Describe the action without permission words.");
+                    op["summary"] = json!(
+                        "Create a persistent behavior rule. Describe the action without permission words."
+                    );
                     json!({"type":"object","additionalProperties":false,"required":["description","status"],
                            "properties":{"description":{"type":"string","minLength":1,"maxLength":200},
                                          "status":{"enum":["allow","ask","ban"]}}})
                 } else {
-                    op["summary"] = json!("Update a rule. Deny declines only the pending request. Remove deletes a settled behavior.");
+                    op["summary"] = json!(
+                        "Update a rule. Deny declines only the pending request. Remove deletes a settled behavior."
+                    );
                     json!({"type":"object","additionalProperties":false,
                            "properties":{"revision":{"type":"string","description":"Revision returned by the last read."},
                                          "request_id":{"type":"string","description":"Required exactly when a request is pending."}}})
                 };
                 op["parameters"] = json!([{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string"}}]);
-                op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":schema}}});
+                op["requestBody"] =
+                    json!({"required":true,"content":{"application/json":{"schema":schema}}});
+            }
+            if path == "direct-inbox" {
+                op["summary"] =
+                    json!("Latest native direct messages and unread counts for this owner");
+            }
+            if path == "agents/{id}/work/read" {
+                op["summary"] =
+                    json!("Advance this owner's read position without dispatching a Run");
+                op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{
+                    "type":"object","required":["message_id"],"properties":{"message_id":{"type":"string","minLength":1}}
+                }}}});
+            }
+            if path == "agents/{id}/work" {
+                if method == "get" {
+                    op["summary"] =
+                        json!("Private conversation and visible Matter summaries for one Agent");
+                    op["parameters"] = json!([
+                        {"name":"matter_id","in":"query","schema":{"type":"string"}},
+                        {"name":"before","in":"query","description":"Exclusive native message ID cursor","schema":{"type":"string"}},
+                        {"name":"summary","in":"query","schema":{"type":"string","enum":["1"]}}
+                    ]);
+                } else {
+                    op["summary"] =
+                        json!("Send to the private reception, a named Matter or a quoted event");
+                    op["parameters"] = json!([{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string"}}]);
+                    op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{
+                        "type":"object","additionalProperties":false,"required":["content"],
+                        "properties":{"content":{"type":"string","minLength":1,"maxLength":131072},"matter_id":{"type":"string"},"reply_to_event_id":{"type":"string"},"reply_to":{"type":"string","description":"A message in this same direct conversation"}},
+                        "not":{"anyOf":[{"required":["matter_id","reply_to_event_id"]},{"required":["matter_id","reply_to"]},{"required":["reply_to","reply_to_event_id"]}]}
+                    }}}});
+                }
+            }
+            if path.ends_with("/watches/{watch_id}") {
+                op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{
+                    "type":"object","required":["operation","expected_revision"],"additionalProperties":false,
+                    "properties":{"operation":{"enum":["pause","resume","stop"]},"expected_revision":{"type":"integer","minimum":1}}
+                }}}});
+            }
+            if path == "agents/{id}/matters/{matter_id}/status" {
+                op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{
+                    "type":"object","additionalProperties":false,"required":["status","expected_revision"],
+                    "properties":{"status":{"enum":["active","waiting_user","waiting_event","paused","completed"]},"expected_revision":{"type":"integer","minimum":1}}
+                }}}});
             }
             if path == "tool-calls/{id}/approval" {
-                op["summary"] = json!("Decide the pending tool call without changing its arguments");
+                op["summary"] =
+                    json!("Decide the pending tool call without changing its arguments");
                 op["parameters"] = json!([{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string"}}]);
                 op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{
                     "type":"object","required":["allow","arguments"],"properties":{
@@ -396,6 +472,13 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                 );
             }
             if path == "events/{id}/deliveries" && method == "post" {
+                if !who.source || who.admin {
+                    let props = &mut op["requestBody"]["content"]["application/json"]["schema"]["properties"];
+                    props["reply_to_event_id"] = json!({"type":"string","description":"Host-resolved quoted event in this same conversation, for action=route."});
+                    props["action"]["description"] = json!(
+                        "Use route with target.agent_id and a trusted external event for Matter reception. Explicit Session deliveries keep their original semantics."
+                    );
+                }
                 op["requestBody"]["content"]["application/json"]["schema"]["properties"]["delivery_contract"] = json!({
                     "type":"object","properties":{
                         "target":{"oneOf":[{"type":"string","format":"uri"},{"type":"object",
@@ -434,6 +517,7 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                 for k in ["allowed_selection", "default_selection"] {
                     props[k] = json!({"$ref":"#/components/schemas/Selection"});
                 }
+                props["work_mode"] = json!({"type":"string","enum":["matter","session"],"description":"New Agents default to matter. Leave unset on edit to retain the current mode."});
                 props["capability_mode"] = json!({"type":"string","enum":["standard","full","custom"],"description":"Full follows authorized apps dynamically. Only an administrator can enable it."});
                 props["workspace_code_mode_only"] = json!({"type":"boolean"});
                 props["context_plugin"] = json!({"type":["string","null"],"description":"Plugin instance registering loom.context via register_context."});
@@ -444,7 +528,8 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                 op["parameters"] = json!([{"name":"all","in":"query","description":"Admin only. Include assignable candidates.","schema":{"type":"boolean"}}]);
             }
             if path == "agents/{id}/docs" {
-                op["summary"] = json!("Search or read OI documentation visible to this Agent or Session");
+                op["summary"] =
+                    json!("Search or read OI documentation visible to this Agent or Session");
                 let mut schema = crate::catalog::oi_docs::schema();
                 schema["properties"]["session_id"] = json!({"type":"string","minLength":1});
                 op["requestBody"]["content"]["application/json"]["schema"] = schema;

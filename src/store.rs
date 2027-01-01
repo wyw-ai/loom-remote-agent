@@ -8,13 +8,12 @@ use std::time::Duration;
 use uuid::Uuid;
 
 mod access_requests;
-pub(crate) mod permits;
 mod chat;
 mod compaction;
 mod continuation;
 mod delivery;
-mod device_updates;
 mod delivery_evidence;
+mod device_updates;
 mod dispatch;
 mod extensions;
 mod local_bus;
@@ -22,6 +21,7 @@ mod local_management;
 pub(crate) mod matter;
 mod models;
 pub(crate) mod native;
+pub(crate) mod permits;
 pub(crate) use native::management_schema;
 mod observation;
 pub(crate) mod operation;
@@ -182,7 +182,7 @@ fn create_session_in(c: &Connection, owner: &str, mut body: Value) -> Result<Val
             "access is issued by the Run only".into(),
         ));
     }
-    if body.get("chat_route").is_some() {
+    if body.get("chat_route").is_some() || body.get("work_session").is_some() {
         return Err(StoreError::Invalid(
             "Chat routes are assigned by the host".into(),
         ));
@@ -382,6 +382,11 @@ impl Store {
               WHERE kind='session' OR kind='run';
             CREATE INDEX IF NOT EXISTS console_run_status ON objects(owner,json_extract(doc,'$.status'))
               WHERE kind='run';
+            CREATE INDEX IF NOT EXISTS usage_by_time ON objects(owner,(CAST(json_extract(doc,'$.created_at') AS BIGINT)),parent)
+              WHERE kind IN ('model_call','compaction_call');
+            CREATE INDEX IF NOT EXISTS usage_by_matter ON objects(owner,json_extract(doc,'$.agent_id'),
+              (coalesce(json_extract(doc,'$.transferred_to'),json_extract(doc,'$.matter_id'),json_extract(doc,'$.agent_snapshot._matter.matter_id'))))
+              WHERE kind='run';
             CREATE INDEX IF NOT EXISTS pending_access_requests ON objects(owner,seq)
               WHERE kind='tool_call' AND json_extract(doc,'$.tool_id')='remote_agent.access'
                 AND json_extract(doc,'$.status') IN ('awaiting_approval','pending_approval');
@@ -425,6 +430,14 @@ impl Store {
             CREATE INDEX IF NOT EXISTS operation_watches_due ON operation_watches(due,id) WHERE due IS NOT NULL;
             CREATE INDEX IF NOT EXISTS operation_watches_session ON operation_watches(owner,json_extract(doc,'$.session_id')) WHERE due IS NOT NULL;
             CREATE INDEX IF NOT EXISTS operation_watches_parent ON operation_watches(owner,json_extract(doc,'$.parent_id'));
+            CREATE TABLE IF NOT EXISTS matter_watches(
+              owner TEXT NOT NULL,agent TEXT NOT NULL,mid TEXT NOT NULL,id TEXT PRIMARY KEY,
+              due BIGINT,lease TEXT,doc TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS matter_watches_scope ON matter_watches(owner,agent,mid);
+            CREATE INDEX IF NOT EXISTS matter_watches_pending ON matter_watches(due) WHERE due IS NOT NULL;
+            CREATE TABLE IF NOT EXISTS matter_event_receipts(
+              watch TEXT NOT NULL,source_event TEXT NOT NULL,decision TEXT NOT NULL,received BIGINT NOT NULL,
+              PRIMARY KEY(watch,source_event));
             CREATE TABLE IF NOT EXISTS matters(
               owner TEXT NOT NULL,agent TEXT NOT NULL,mid TEXT NOT NULL,sid TEXT NOT NULL,
               position_id INTEGER NOT NULL DEFAULT 0,doc TEXT NOT NULL,
@@ -466,6 +479,7 @@ impl Store {
             );
         ")?;
         native::migrate_dispatch_routes(&migration)?;
+        matter::workflow::migrate_direct_messages(&migration)?;
         migration.commit()?;
         Ok(Self {
             journal,

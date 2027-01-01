@@ -228,3 +228,46 @@ fn a_busy_session_and_stale_lease_do_not_split_or_repeat_delivery() {
     assert_eq!(resumed["agent_id"], "reader");
     assert_eq!(db.operation_state("u", &sid).unwrap()["pending"], 0);
 }
+
+#[test]
+fn pending_operation_follows_only_the_current_matter_session() {
+    let db = Store::open(":memory:").unwrap();
+    let (sid, _, work) = setup(&db);
+    record(&db, &work, &sample(&work));
+    db.finish(&work, "completed", json!({})).unwrap();
+    db.bind_matter(
+        "u",
+        "reader",
+        &json!({"session_id":sid,"matter_id":"release","title":"Release","goal":"Wait for result"}),
+    )
+    .unwrap();
+    expire(&db);
+    let initial = &watches(&db)[0];
+    assert!(db.claim_watch(initial, "before").unwrap());
+    let swapped = db
+        .handoff_matter("u", "reader", "release", &json!({"expected_revision":1}))
+        .unwrap();
+    assert!(
+        !db.settle_watch(initial, "before", Some("succeeded"), None)
+            .unwrap()
+    );
+    let again = db
+        .handoff_matter("u", "reader", "release", &json!({"expected_revision":2}))
+        .unwrap();
+    let new = field(&again, "session_id").unwrap();
+    assert_ne!(swapped["session_id"], new);
+    assert_eq!(db.operation_state("u", &sid).unwrap()["pending"], 0);
+    assert_eq!(db.operation_state("u", new).unwrap()["pending"], 1);
+    let w = &watches(&db)[0];
+    assert_eq!(w["origin_session_id"], sid);
+    assert!(db.claim_watch(w, "after").unwrap());
+    assert!(
+        db.settle_watch(w, "after", Some("succeeded"), None)
+            .unwrap()
+    );
+    let resumed = db.claim("reader", 90).unwrap().unwrap().run;
+    assert_eq!(resumed["session_id"], new);
+    assert_eq!(resumed["matter_id"], "release");
+    assert_eq!(resumed["input"]["source_run_id"], work.run["id"]);
+    assert_eq!(db.operation_state("u", new).unwrap()["pending"], 0);
+}

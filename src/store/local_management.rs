@@ -28,11 +28,16 @@ impl Store {
             let key=json!([actor,request]).to_string();
             if let Some(receipt)=replay(c,owner,"local.dispatch",Some(&key),&body)? {return Ok(serde_json::from_str(&receipt)?)}
             let event=create_event(c,owner,body.clone())?;
+            let delivery=if prompt::agent_for_run(c,owner,target,None)?.0["work_mode"]=="matter" {
+                self.receive_in(c,owner,target,"agent",&matter::workflow::scope("agent",&json!(scope)),&event,&json!({}),max_rounds)?
+            }else{
             let sid=c.query_row("SELECT sid FROM oi_occasions WHERE owner=? AND scope=?",[owner,&scope],|r|r.get::<_,String>(0)).optional()?;
             let mut destination=json!({"agent_id":target});
             if let Some(sid)=sid{destination["session_id"]=sid.into()}
             let delivery=self.deliver_to_session(c,&event,destination,&format!("local:{key}"),max_rounds)?;
             c.execute("INSERT INTO oi_occasions(owner,scope,sid) VALUES(?,?,?) ON CONFLICT DO NOTHING",[owner,&scope,field(&delivery,"session_id")?])?;
+            delivery
+            };
             let receipt=json!({"operation_id":delivery["id"],"status":"accepted","agent_id":target,"run_id":delivery["run_id"],"next":"Use track with operation_id and wait=true to check the result."});
             remember(c,owner,"local.dispatch",Some(&key),&body,&receipt.to_string())?;
             Ok(receipt)
@@ -40,18 +45,26 @@ impl Store {
     }
 
     pub(crate) fn own_delivery_result(&self, owner: &str, actor: &str, id: &str) -> Result<Value> {
-        let delivery = self.get(owner, "delivery", id)?;
-        let event = self.get(owner, "event", field(&delivery, "event_id")?)?;
+        self.tx(|c|{
+        let delivery=load(c,owner,"delivery",id)?;
+        let event=load(c,owner,"event",field(&delivery,"event_id")?)?;
         if event["source"] != "remote-agent"
             || event["type"] != "agent.dispatch"
             || event["caller_agent_id"] != actor
         {
             return Err(StoreError::NotFound);
         }
-        let run = self.get(owner, "run", field(&delivery, "run_id")?)?;
+        let delivery=matter::workflow::reply_delivery(c,owner,delivery)?;
+        if delivery["status"] == "queued" {
+            return Ok(
+                json!({"operation_id":id,"agent_id":delivery["target"]["agent_id"],"status":"queued"}),
+            );
+        }
+        let run=load(c,owner,"run",field(&delivery,"run_id")?)?;
         Ok(
             json!({"operation_id":id,"agent_id":run["agent_id"],"run_id":run["id"],"status":run["status"],"result":run.get("output").unwrap_or(&run["result"]),"error":run["error"]}),
         )
+        })
     }
 
     // A waiting dispatch must give up its worker, also on single-worker hosts.

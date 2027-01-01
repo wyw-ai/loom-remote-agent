@@ -1,5 +1,8 @@
 use super::*;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+
+mod agent;
 
 #[derive(Default)]
 struct Totals {
@@ -11,8 +14,6 @@ struct Totals {
     hit: Option<u64>,
     miss: Option<u64>,
     cache_samples: u64,
-    cached_input: u64,
-    sampled_input: u64,
     speed_samples: u64,
     timed_output: u64,
     model_micros: u64,
@@ -29,12 +30,14 @@ fn add(sum: &mut Option<u64>, value: Option<u64>) {
 
 impl Totals {
     fn observe(&mut self, call: &Value, attempts: u64) {
-        self.attempts += attempts.max(1);
+        let mut receipts = u64::from(call["usage"].is_object());
         if let Some(rejected) = call["rejected_usage"].as_array() {
             for usage in rejected {
                 self.observe_receipt(usage, &Value::Null);
+                receipts += 1;
             }
         }
+        self.attempts += attempts.max(1).max(receipts);
         self.observe_receipt(&call["usage"], &call["timing"]);
     }
 
@@ -55,13 +58,14 @@ impl Totals {
         let miss = usage["prompt_cache_miss_tokens"].as_u64();
         let hit = hit.or_else(|| input?.checked_sub(miss?));
         let miss = miss.or_else(|| input?.checked_sub(hit?));
-        add(&mut self.hit, hit);
-        add(&mut self.miss, miss);
-        if let (Some(hits), Some(misses)) = (hit, miss) {
-            self.cached_input = self.cached_input.saturating_add(hits);
-            self.sampled_input = self
-                .sampled_input
-                .saturating_add(hits.saturating_add(misses));
+        // Keep the displayed counts and the denominator on the same sample.
+        // A partial or contradictory receipt is not a zero-hit observation.
+        if let (Some(hits), Some(misses)) = (hit, miss)
+            && let Some(sum) = hits.checked_add(misses)
+            && input.is_none_or(|n| n == sum)
+        {
+            add(&mut self.hit, hit);
+            add(&mut self.miss, miss);
             self.cache_samples += 1;
         }
 
@@ -111,9 +115,32 @@ impl Totals {
     }
 
     fn cache(&self) -> Value {
-        let rate =
-            (self.sampled_input > 0).then(|| self.cached_input as f64 / self.sampled_input as f64);
+        let rate = self.hit.zip(self.miss).and_then(|(hit, miss)| {
+            let denominator = hit as f64 + miss as f64;
+            (denominator > 0.).then(|| hit as f64 / denominator)
+        });
         json!({"hit_tokens":self.hit,"miss_tokens":self.miss,"hit_rate":rate,"sampled_calls":self.cache_samples})
+    }
+
+    fn summary(&self) -> Value {
+        json!({"tokens":self.tokens(),"calls":self.calls(),"cache":self.cache(),"speed":self.speed()})
+    }
+
+    fn merge(&mut self, other: &Self) {
+        add(&mut self.input, other.input);
+        add(&mut self.output, other.output);
+        add(&mut self.total, other.total);
+        add(&mut self.hit, other.hit);
+        add(&mut self.miss, other.miss);
+        self.attempts += other.attempts;
+        self.reported += other.reported;
+        self.cache_samples += other.cache_samples;
+        self.speed_samples += other.speed_samples;
+        self.timed_output = self.timed_output.saturating_add(other.timed_output);
+        self.model_micros = self.model_micros.saturating_add(other.model_micros);
+        self.decode_samples += other.decode_samples;
+        self.decode_output = self.decode_output.saturating_add(other.decode_output);
+        self.decode_micros = self.decode_micros.saturating_add(other.decode_micros);
     }
 }
 
@@ -174,28 +201,77 @@ struct Report {
 
 fn report(c: &Connection, owner: &str, id: &str, session_scope: bool) -> Result<Report> {
     let scope = if session_scope { "parent" } else { "id" };
+    let runs = fetch_many(
+        c,
+        &format!(
+            "{} WHERE kind='run' AND owner=?1 AND {scope}=?2 ORDER BY seq",
+            run_projection(c)
+        ),
+        params![owner, id],
+    )?;
+    collect(c, owner, runs, session_scope, true, None, |_, _| {})
+}
+
+fn run_projection(c: &Connection) -> &'static str {
     // PostgreSQL stores doc as text. Project each row once instead of parsing the
     // entire snapshot or conversation for every field. Keep JSON numbers and
     // booleans intact: metering uses their types to distinguish unknown values.
-    let run_projection = if c.is_postgres() {
+    if c.is_postgres() {
         "SELECT json_build_object('id',id,'agent_id',r.agent_id,'status',r.status,
+                'matter_id',coalesce(r.matter_id,r.agent_snapshot->'_matter'->>'matter_id',
+                    (SELECT mid FROM context_forks f WHERE f.rid=objects.id AND f.owner=objects.owner AND f.agent=r.agent_id)),
+                'matter_revision',r.matter_revision,'transferred_to',r.transferred_to,
+                'source',r.input->>'source','input_type',r.input->>'type',
                 'agent_snapshot',json_build_object('context_bytes',r.agent_snapshot->'context_bytes'),
                 'admitted_us',r.admitted_us,'created_at',r.created_at,'finished_us',r.finished_us,
                 'reply_id',r.reply_id)::text
          FROM objects CROSS JOIN LATERAL jsonb_to_record(doc::jsonb) AS r(
-              agent_id text,status text,agent_snapshot jsonb,admitted_us jsonb,
+              agent_id text,status text,matter_id text,matter_revision bigint,transferred_to text,input jsonb,
+              agent_snapshot jsonb,admitted_us jsonb,
               created_at jsonb,finished_us jsonb,reply_id text)"
     } else {
         "SELECT json_object('id',id,'agent_id',doc->>'agent_id','status',doc->>'status',
+                'matter_id',coalesce(doc->>'matter_id',doc->>'$.agent_snapshot._matter.matter_id',
+                    (SELECT mid FROM context_forks f WHERE f.rid=objects.id AND f.owner=objects.owner AND f.agent=objects.doc->>'agent_id')),
+                'matter_revision',doc->>'matter_revision','transferred_to',doc->>'transferred_to',
+                'source',doc->>'$.input.source','input_type',doc->>'$.input.type',
                 'agent_snapshot',json_object('context_bytes',doc->>'$.agent_snapshot.context_bytes'),
                 'admitted_us',doc->>'admitted_us','created_at',doc->>'created_at','finished_us',doc->>'finished_us',
                 'reply_id',doc->>'reply_id') FROM objects"
-    };
-    let runs = fetch_many(
-        c,
-        &format!("{run_projection} WHERE kind='run' AND owner=?1 AND {scope}=?2 ORDER BY seq"),
-        params![owner, id],
-    )?;
+    }
+}
+
+// Describe only recognized categories. External source and type strings
+// may contain identifiers from a private conversation.
+fn trigger(run: &Value) -> (&'static str, Option<&'static str>) {
+    match (run["source"].as_str(), run["input_type"].as_str()) {
+        (Some("oi.event"), Some("oi.event.received")) => ("automatic", Some("oi_event")),
+        (Some("loom"), Some("wakeup.due")) => ("automatic", Some("timer")),
+        (Some("loom"), Some("matter.continue")) => ("automatic", Some("continuation")),
+        (Some("loom"), Some("matter.review")) => ("automatic", Some("review")),
+        (Some("loom"), Some(operation::COMPLETION)) => ("automatic", Some("operation")),
+        (Some("loom"), Some("matter.transfer")) => ("other", Some("transfer")),
+        (Some("chat"), Some("chat.message_received")) => ("other", Some("chat")),
+        (Some("user"), _) => ("user", None),
+        _ => ("other", None),
+    }
+}
+
+#[derive(Default)]
+struct RunTotals {
+    totals: Totals,
+    model_calls: Vec<Value>,
+}
+
+fn collect(
+    c: &Connection,
+    owner: &str,
+    runs: Vec<Value>,
+    session_scope: bool,
+    details: bool,
+    period: Option<(i64, i64)>,
+    mut record: impl FnMut(&Value, &Totals),
+) -> Result<Report> {
     let mut report = Report {
         runs: Vec::with_capacity(runs.len()),
         totals: Totals::default(),
@@ -222,31 +298,57 @@ fn report(c: &Connection, owner: &str, id: &str, session_scope: bool) -> Result<
               (SELECT count(*) FROM run_stream WHERE model_call_id=objects.id AND event='attempt_started'))
           FROM objects"
     };
+    // Batch all visible Run IDs, including historical sessions. The number of
+    // database round trips must not scale with the size of the work feed.
+    let when = if period.is_some() {
+        " AND CAST(json_extract(doc,'$.created_at') AS BIGINT)>=? AND CAST(json_extract(doc,'$.created_at') AS BIGINT)<?"
+    } else {
+        ""
+    };
     let calls = c.prepare_cached(&format!(
-        "{call_projection} WHERE owner=?1 AND kind IN ('model_call','compaction_call') AND parent=?2 ORDER BY seq"
+        "{call_projection} WHERE owner=? AND kind IN ('model_call','compaction_call') AND parent IN (SELECT value FROM json_each(?)){when} ORDER BY seq"
     ))?;
     let mut latest_seq = 0;
-    for run in runs {
-        let run_id = field(&run, "id")?;
-        let mut rows = calls.query(params![owner, run_id])?;
-        let mut totals = Totals::default();
+    for chunk in runs.chunks(150) {
+        let ids = json!(chunk.iter().map(|run| &run["id"]).collect::<Vec<_>>()).to_string();
+        let mut acc: HashMap<String, RunTotals> = HashMap::new();
+        let mut rows = if let Some((from, to)) = period {
+            calls.query(params![owner, ids, from, to])?
+        } else {
+            calls.query(params![owner, ids])?
+        };
         while let Some(row) = rows.next()? {
             let seq: i64 = row.get(0)?;
             let call: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
             let attempts = row.get(2)?;
+            let run_id = field(&call, "run_id")?;
+            let entry = acc.entry(run_id.to_owned()).or_default();
+            let mut item = Totals::default();
             if call["preflight_only"] != true {
-                report.totals.observe(&call, attempts);
-                totals.observe(&call, attempts);
+                item.observe(&call, attempts);
             }
-            let has_legacy_summary = call["ctx_snapshot"].is_null()
+            let has_legacy_summary = call["preflight_only"] != true
+                && call["ctx_snapshot"].is_null()
                 && call["compressed_ranges"]
                     .as_array()
                     .is_some_and(|r| !r.is_empty());
             if has_legacy_summary {
                 // The old worker actually issued a separate summary request, but did not
                 // persist its provider receipt. Its cost is unknown, never counted as zero.
-                report.totals.attempts += 1;
-                totals.attempts += 1;
+                item.attempts += 1;
+            }
+            entry.totals.merge(&item);
+            if details && item.attempts > 0 {
+                let timing = &call["timing"];
+                let elapsed = timing["response_completed_us"]
+                    .as_i64()
+                    .zip(timing["request_started_us"].as_i64())
+                    .and_then(|(end, start)| end.checked_sub(start))
+                    .filter(|n| *n >= 0)
+                    .map(|n| n / 1000);
+                entry.model_calls.push(json!({"model":call["model"].as_str(),"reason":call["reason"].as_str(),
+                    "status":call["status"].as_str(),"mode":call["mode"].as_str(),"elapsed_ms":elapsed,
+                    "tokens":item.tokens(),"calls":item.calls(),"cache":item.cache()}));
             }
             if (call["reason"] == "compaction" && call["status"] == "completed")
                 || has_legacy_summary
@@ -257,13 +359,33 @@ fn report(c: &Connection, owner: &str, id: &str, session_scope: bool) -> Result<
             // actually used by the foreground decision.
             if session_scope && seq > latest_seq && call["mode"] != "background" {
                 latest_seq = seq;
+                report.context_run = chunk.iter().find(|r| r["id"] == run_id).cloned();
                 report.context_call = Some(call);
-                report.context_run = Some(run.clone());
             }
         }
-        let (elapsed, precision) = run_elapsed(c, owner, &run, as_of)?;
-        report.runs.push(json!({"run_id":run_id,"status":run["status"],"elapsed_ms":elapsed,"elapsed_precision_ms":precision,
-            "tokens":totals.tokens(),"calls":totals.calls()}));
+        for run in chunk {
+            let run_id = field(run, "id")?;
+            let entry = acc.remove(run_id).unwrap_or_default();
+            record(run, &entry.totals);
+            report.totals.merge(&entry.totals);
+            if period.is_some() {
+                continue;
+            }
+            let (elapsed, precision) = run_elapsed(c, owner, run, as_of)?;
+            let mut row = entry.totals.summary();
+            row["run_id"] = json!(run_id);
+            row["status"] = run["status"].clone();
+            let (source, kind) = trigger(run);
+            row["trigger"] = json!(source);
+            row["trigger_kind"] = json!(kind);
+            row["created_at"] = run["created_at"].clone();
+            row["elapsed_ms"] = json!(elapsed);
+            row["elapsed_precision_ms"] = json!(precision);
+            if details {
+                row["model_calls"] = Value::Array(entry.model_calls);
+            }
+            report.runs.push(row);
+        }
     }
     if let Some(call) = &mut report.context_call
         && call["ctx_snapshot"].is_null()

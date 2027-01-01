@@ -52,7 +52,7 @@ class OperationFollowUp(unittest.TestCase):
         def respond(payload):
             if len(model.calls) == 1:
                 names = [t["function"]["name"] for t in payload["tools"]]
-                action = next((n for n in names if n.endswith("_apply")), None)
+                action = next((n for n in names if n == "sample_apply"), None)
                 self.assertIsNotNone(action, names)
                 return tool(action, {})
             return answer("waiting" if len(model.calls) == 2 else "finished")

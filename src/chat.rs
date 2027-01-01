@@ -1,5 +1,6 @@
 //! Host side of the official Chat plugin. Only the host can choose the acting subject.
 mod contacts;
+mod direct;
 mod inbox;
 mod tools;
 use crate::{App, config::Identity};
@@ -279,6 +280,10 @@ fn change_policy(app: &App, b: &Binding, args: &Value, by_agent: bool) -> Result
     Ok(json!({"ok":true}))
 }
 
+pub(crate) fn is_direct_conflict(err: &anyhow::Error) -> bool {
+    err.is::<direct::NativeDirect>()
+}
+
 pub(crate) async fn api(app: &App, who: &Identity, method: &str, body: &Value) -> Result<Value> {
     let owner = &who.owner;
     let g = app.catalog.chat_gateway(owner).context("Chat disabled")?;
@@ -298,10 +303,15 @@ pub(crate) async fn api(app: &App, who: &Identity, method: &str, body: &Value) -
         for a in rows.as_array().context("invalid Agent list")? {
             let id = strval(a, "id")?;
             let b = g.bind(app, owner, &format!("a:{id}")).await?;
-            agents.push(json!({"agent_id":id,"name":a["name"].as_str().unwrap_or(id),"actor":g.actor(&b),"policy":b.policy["default"],"scopes":b.policy["scopes"],"self_manage":b.policy["self_manage"],"expected_replies":b.policy["expected_replies"]==true}));
+            agents.push(json!({"agent_id":id,"name":a["name"].as_str().unwrap_or(id),"actor":g.actor(&b),"policy":b.policy["default"],"scopes":b.policy["scopes"],"self_manage":b.policy["self_manage"],"expected_replies":b.policy["expected_replies"]==true,
+                "native_direct":direct::native_pair(&me,&b).is_some()}));
         }
+        let mut scopes = g.scopes(&me).await?;
+        direct::annotate_history(&g.actor(&me), &agents, &mut scopes);
+        use sha2::{Digest, Sha256};
+        let site_id = format!("{:x}", Sha256::digest(g.site.as_bytes()));
         return Ok(
-            json!({"enabled":true,"can_inspect":who.admin,"agents":agents,"me":g.actor(&me),"scopes":g.scopes(&me).await?}),
+            json!({"enabled":true,"site_id":site_id,"can_inspect":who.admin,"agents":agents,"me":g.actor(&me),"scopes":scopes}),
         );
     }
     if method != "POST" {
@@ -337,6 +347,9 @@ pub(crate) async fn api(app: &App, who: &Identity, method: &str, body: &Value) -
             .map_err(anyhow::Error::msg)?;
         let b = g.bind(app, owner, &format!("a:{id}")).await?;
         return change_policy(app, &b, args, false);
+    }
+    if matches!(action, "open_dm" | "send_message") {
+        g.check_user_address(app, &me, action, args).await?;
     }
     g.call(&me, action, args).await
 }

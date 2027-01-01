@@ -156,7 +156,13 @@ pub(super) fn enqueue_input(
             }
         } else if request.get("instruction").is_some()
             || request.get("evidence_refs").is_some()
-            || event["source"] == "loom"
+            || (event["source"] == "loom"
+                && !(matches!(
+                    event["type"].as_str(),
+                    Some("matter.continue" | "matter.review")
+                ) && event["agent_id"] == agent
+                    && event["matter_id"] == mid
+                    && event["wakeup_id"].is_string()))
         {
             return Err(invalid(
                 "expected a direct external message or a verified transfer",
@@ -259,7 +265,9 @@ pub(super) fn enqueue_input(
     }
     // Transfers project only the recipient's instruction. A direct scoped
     // Event stays queued for its own Run, even if another Run pulls messages.
-    if instruction.is_none() && event.get("host_turn_scope").is_some() {
+    if m["work_scope"].is_string()
+        || (instruction.is_none() && event.get("host_turn_scope").is_some())
+    {
         entry["single_input"] = true.into();
     }
     if let Some(goal) = instruction {
@@ -277,21 +285,20 @@ fn projection(c: &Connection, owner: &str, entry: &Value) -> Result<Value> {
     if let Some(goal) = entry.get("instruction") {
         let content = json!({"instruction":goal,"source_session_id":entry["source_session_id"],"event_id":eid,
             "evidence_refs":entry["evidence_refs"],"matter_id":entry["matter_id"]});
-        // Release remains the host's responsibility after a transfer. Do not
-        // copy the source Matter's private context into this projection.
+        // Preserve the source and coordination facts without copying the
+        // originating Matter's private working context.
         let address = super::super::chat::return_address(c, owner, entry)?;
         let hosted = event["context_join_gate"] == true;
         event = json!({"id":eid,"event_id":eid,"type":"matter.transfer","source":"loom","owner":owner,
             "source_session_id":entry["source_session_id"],"content":format!("[Internal transfer] {content}")});
         if let Some(address) = address {
             event["content"] = json!(format!(
-                "[Internal transfer] {content}\nChat return address {address}"
+                "[Internal transfer] {content}\nChat origin and coordination: {address}"
             ));
             event["chat_address"] = address;
         } else if entry["chat_input"] == true {
             event["content"] = json!(format!(
-                "[Internal transfer] {content}
-仅内部办理。对外回复由其他事项负责。"
+                "[Internal transfer] {content}\nAnother Matter is coordinating this exchange. Choose any useful outreach independently and avoid duplicate reports."
             ));
         }
         if hosted {
@@ -370,7 +377,7 @@ impl Store {
         max_rounds: Option<u64>,
     ) -> Result<bool> {
         let (agent, mid, sid) = parts(m)?;
-        if active(c, owner, sid)? {
+        if workflow::closed(m) || active(c, owner, sid)? {
             return Ok(false);
         }
         if !m["model_override"].is_null()
@@ -398,13 +405,23 @@ impl Store {
         if receipt["status"] != "queued" || receipt["session_id"] != sid {
             return Err(conflict("invalid Inbox delivery"));
         }
-        let input = projection(c, owner, &first)?;
+        let mut input = projection(c, owner, &first)?;
+        if receipt["transferred_from_run_id"].is_string() {
+            let original = load(c, owner, "event", field(&first, "event_id")?)?;
+            input["metadata"] = original["metadata"].clone();
+            // The receiving Matter needs the original request to decide how to act.
+            input["content"] = json!(format!(
+                "Original message: {}\nCoordination note (context only): {}",
+                delivery::event_content(&original),
+                first["instruction"]
+            ));
+        }
         let accepted = delivery::apply_delivery(
             self.catalog.as_ref(),
             c,
             owner,
             field(&first, "event_id")?,
-            json!({"target":receipt["target"],"action":"start_run","agent_snapshot":{"_max_rounds":max_rounds}}),
+            json!({"target":receipt["target"],"action":"start_run","delivery_contract":receipt["delivery_contract"],"agent_snapshot":{"_max_rounds":max_rounds}}),
             None,
             delivery::Admission::Inbox(&receipt, &input),
         )?;
@@ -412,8 +429,10 @@ impl Store {
         let dedicated = |e: &Value| {
             e["chat_input"] == true || e["context_join_id"].is_string() || e["single_input"] == true
         };
-        let single =
-            dedicated(&first) || input["source"] == "chat" || input["chat_address"].is_object();
+        let single = m["work_scope"].is_string()
+            || dedicated(&first)
+            || input["source"] == "chat"
+            || input["chat_address"].is_object();
         let chat_input = first["chat_input"]==true && c.query_row(
             "SELECT EXISTS(SELECT 1 FROM chat_receipts r JOIN chat_matters t ON r.subject=t.subject AND r.scope=t.scope AND r.audience=t.audience WHERE r.eid=? AND t.mid=?)",
             params![field(&first,"event_id")?,mid],|r|r.get::<_,bool>(0))?;
@@ -433,8 +452,10 @@ impl Store {
                  AND r.scope=t.scope AND r.audience=t.audience WHERE r.eid=? AND t.mid<>?
                  AND t.reception=0 AND t.private_return=0)",params![field(&run,"chat_event_id")?,mid],|r|r.get::<_,bool>(0))?);
         }
-        run["matter_id"] = m["matter_id"].clone();
-        run["matter_revision"] = m["revision"].clone();
+        if receipt["transferred_from_run_id"].is_string() {
+            run["transferred_from_run_id"] = receipt["transferred_from_run_id"].clone();
+        }
+
         save(c, "run", &run)?;
         Ok(true)
     }
@@ -443,7 +464,7 @@ impl Store {
             // Advance past unavailable models too. Otherwise 32 blocked inboxes
             // at the start of a page could starve every later Session indefinitely.
             let mut cursor=self.matter_cursor.lock().map_err(|_|StoreError::Storage("matter scan cursor poisoned".into()))?;
-            let q=c.prepare("SELECT m.owner,m.agent,m.mid,m.sid FROM matters m WHERE m.sid>? AND EXISTS(
+            let q=c.prepare("SELECT m.owner,m.agent,m.mid,m.sid FROM matters m WHERE m.sid>? AND coalesce(json_extract(m.doc,'$.status'),'active') NOT IN ('paused','completed') AND EXISTS(
                 SELECT 1 FROM matter_inbox i WHERE i.owner=m.owner AND i.agent=m.agent AND i.mid=m.mid AND i.consumed=0)
                 AND NOT EXISTS(SELECT 1 FROM objects o WHERE o.owner=m.owner AND o.kind='run' AND o.parent=m.sid
                     AND json_extract(o.doc,'$.status') NOT IN ('completed','failed','cancelled')) ORDER BY m.sid LIMIT 32")?;

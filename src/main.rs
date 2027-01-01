@@ -195,6 +195,7 @@ async fn main() -> Result<()> {
     let mut steps = tokio::task::JoinSet::new();
     if cfg.role != "api" {
         chat::start(app.clone(), draining.clone());
+        tokio::spawn(store::matter::watches::pump(app.clone(), draining.clone()));
         tokio::spawn(dispatch::wakeup_pump(app.clone()));
         tokio::spawn(store::operation::pump(app.clone(), draining.clone()));
         tokio::spawn(dispatch::pump(app.clone(), dispatch::retry_schedule()?));

@@ -71,21 +71,21 @@
         <button id="new-agent" type="button" aria-label="新建 Agent" title="新建 Agent" aria-haspopup="dialog" aria-controls="new-agent-dialog"><span class="icon icon-plus" aria-hidden="true"></span></button>
       </div>
       <div class="console-side-scroll">
-        <nav id="chat-nav" aria-label="聊天列表" hidden>
+        <nav id="chat-nav" aria-label="新建" hidden>
           <div class="lc-filter">
-            <button id="chat-inbox" type="button" aria-pressed="true">聊天</button>
-            <button id="chat-work" type="button" aria-pressed="false">Agent</button>
+            <button id="create-person" type="button">新建 Agent</button>
+            <button id="chat-contacts" type="button" hidden>私聊</button>
             <button id="chat-new-group" type="button" aria-label="新建群聊" title="新建群聊" aria-haspopup="dialog">
               <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="8" cy="8" r="3.25"/><path d="M2 20v-1.4a6 5 0 0 1 12 0V20M14 5a3.25 3.25 0 0 1 0 6M19 12v7m-3.5-3.5h7"/></svg>建群
             </button>
             <button id="chat-rules" type="button" class="icon-button" title="唤醒策略" aria-label="唤醒策略"><span class="icon icon-sliders" aria-hidden="true"></span></button>
           </div>
-          <div id="chat-recents"></div>
-          <div id="chat-state" role="status"></div>
         </nav>
         <nav id="desk-nav" aria-label="管理导航"></nav>
         <nav class="agent-directory" aria-labelledby="agent-list-heading">
-          <h2 id="agent-list-heading" class="section-label">我的 Agent</h2>
+          <h2 id="agent-list-heading" class="section-label">消息</h2>
+          <div id="direct-state" role="status"></div>
+          <div id="chat-state" role="status"></div>
           <div id="agent-list"></div>
           <div id="session-list-parking" hidden><ul id="session-list" aria-label="会话列表"></ul></div>
         </nav>
@@ -121,6 +121,7 @@
         </div>
         <button id="session-details" class="desk-button" hidden type="button">会话详情</button>
       </header>
+      <button id="work-return" class="desk-link" hidden type="button">返回单聊</button>
       <section id="desk-panel" aria-labelledby="desk-heading" hidden>
         <div class="desk-inner">
           <div class="desk-location">
@@ -131,7 +132,22 @@
           <div id="desk-content"></div>
         </div>
       </section>
+      <div id="native-peers"></div>
+      <nav id="work-nav" aria-label="Agent 工作" hidden>
+        <button id="work-feed" type="button">‹ 单聊</button>
+        <button id="work-matters" type="button">事项</button>
+        <button id="work-archive" type="button" hidden>旧记录</button>
+        <button id="work-initiative" type="button" aria-label="自主安排" aria-haspopup="dialog" aria-controls="work-info"><span>自主</span>安排</button>
+        <button id="work-events" type="button" aria-haspopup="dialog" aria-controls="work-info">事件</button>
+        <button id="work-usage" type="button" aria-haspopup="dialog" aria-controls="work-info">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 16V9M10 16V4M16 16v-5"/></svg>
+          <span id="work-usage-label">今日用量</span><span id="work-usage-total"></span>
+        </button>
+        <button id="work-refresh" type="button" class="desk-link">刷新</button>
+      </nav>
       <div id="conversation-scroll">
+        <section id="work-summary" aria-label="事项详情" hidden></section>
+        <div id="matter-list" hidden></div>
         <div id="empty-state">
           <svg class="empty-emblem loom-mark" aria-hidden="true" viewBox="0 0 44 44"><use href="#loom-knot"/></svg>
           <h2 id="empty-title">想一起处理什么？</h2>
@@ -143,10 +159,13 @@
       <div class="composer-area" id="composer-area" hidden>
         <div id="status" role="status" aria-live="polite"></div>
         <form id="composer">
+          <button type="button" id="work-quote" hidden></button>
           <label class="visually-hidden" for="prompt">消息</label>
           <textarea id="prompt" name="message" rows="1" placeholder="发消息，输入 / 选操作，@ 选工具…" aria-describedby="send-hint"></textarea>
           <div id="compose-chips"></div>
           <div class="composer-actions">
+            <button id="work-target" type="button" hidden></button>
+            <span id="native-contact"></span>
             <div class="composer-tools">
               <button class="compose-tool" type="button" id="attach-image" title="添加图片">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="9" cy="9" r="1.5"/><path d="m21 15-4-4a2 2 0 0 0-3 0l-9 9"/></svg>图片
@@ -242,6 +261,9 @@
             </label>
           </div>
           <div id="agent-portraits" class="appearance-picker"></div>
+          <label class="new-agent-work">工作模式
+            <select id="new-agent-work-mode" name="work_mode"></select>
+          </label>
           <div class="new-agent-rounds">
             <label for="new-agent-rounds">每次运行的推理轮数上限</label>
             <small id="new-agent-rounds-hint">默认 -1 表示不限轮数，也可填正整数。留空恢复默认。</small>
@@ -259,6 +281,29 @@
         <button id="new-agent-submit" class="desk-button primary" type="submit" disabled>创建</button>
       </div>
     </form>
+  </dialog>
+  <template id="review-settings">
+    <form class="review-form">
+      <div class="work-info-line">
+        <label><input type="checkbox" name="enabled">开启周期回看</label>
+        <button type="submit" class="desk-button primary">保存安排</button>
+      </div>
+      <div class="review-fields">
+        <label class="desk-field">最早（分钟）<input type="number" inputmode="numeric" name="earliest_minutes" min="1" max="10080" required></label>
+        <label class="desk-field">最晚（分钟）<input type="number" inputmode="numeric" name="latest_minutes" min="1" max="10080" required></label>
+      </div>
+      <small>Agent 可根据进展调整回看间隔。暂停后，已安排的续办和事件关注仍有效。</small>
+    </form>
+  </template>
+  <dialog id="work-info" aria-labelledby="work-info-title">
+    <div class="dialog-heading">
+      <h2 id="work-info-title"></h2>
+      <button id="work-info-refresh" class="desk-link" type="button">刷新</button>
+      <button id="work-info-close" class="icon-button" type="button" aria-label="关闭"><span class="icon icon-close" aria-hidden="true"></span></button>
+    </div>
+    <div id="work-info-tabs" role="group" aria-label="查看范围"></div>
+    <div id="work-info-status" role="status"></div>
+    <div id="work-info-body"></div>
   </dialog>
   <dialog id="quick-dialog" aria-label="搜索会话、工具和操作">
     <div class="quick-input"><span class="icon icon-search" aria-hidden="true"></span>

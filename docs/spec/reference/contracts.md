@@ -147,6 +147,30 @@ RA 每次派发都复核有效授权与运行租约，通过 POST 发送 `{owner
 - 下一次有空间且仍获准的普通请求可在原 `context_status.data.host_observation` 中看到 `{revision, expires_at_ms, observation}`。事件和工具快照直接提供的同名字段不予采用。进度、收尾、压缩和后续历史不带入这份观察。
 - 用 `GET /api/runs/{run_id}` 的 `host_observation_receipt` 核实最近成功完成的 `session_id`、`event_id`、`observed_revision` 和 `model_call_id`。依 [ModelCall 投影](#host-projection)核对 `observation_revision` 和本次内容。成功接收后该版不再投递。没有接收回执时不能据此断言尝试从未发出。要证明模型如何选择及是否执行，还须看回答、调用和外部回执。无需新增文档原稿。
 
+<a id="model-usage"></a>
+
+### 事项、会话和 Agent 用量
+
+管理台读取当前所有者的运行回执。切换工作模式、重新打开事项或交接工作会话不重置计量。统计只含分类、标识、计数、时间和模型名等摘要，不携带正文、工具参数、规则程序、缓存片段或凭据。
+
+| 接口 | 范围与结果 |
+| --- | --- |
+| `GET /api/runs/{id}/usage` | 单次运行，含 `elapsed_ms`、`elapsed_precision_ms`、`created_at`（秒）、`trigger` 及按记录顺序排列的 `model_calls`。每条模型记录可有多次供应商请求。 |
+| `GET /api/sessions/{id}/usage` | 本会话的 `runs`、输入框推荐 `suggestions` 和当前上下文 `context`。累计消耗与当前窗口占用分别统计。 |
+| `GET /api/agents/{id}/usage?run_ids=r1,r2` | 批量返回工作动态所需的 `runs` 摘要，不展开模型调用。每批 1 至 150 个运行标识，去重并忽略其他所有者、其他 Agent 或不存在的记录。 |
+| `GET /api/agents/{id}/usage?matter_id=m` | 已认领事项跨会话的全部 `runs` 摘要，按接收顺序排列。另有 `watch_activity`，按该事项每条关注分别累计 `ignored`、`collected`、`woken`，包含已停止或已履约的关注。规则决定唤醒时可能仍在排队，唤醒次数与模型调用次数独立。 |
+| `GET /api/agents/{id}/usage?from_ms=…&to_ms=…` | 按调用记录创建时间取左闭右开区间，参数为 Unix 毫秒，存储时间精度为秒。今日视图由客户端提供本地午夜边界。按已回报的总量从高到低返回 `matters`，无归属项的 `matter_id` 为 null。 |
+
+Agent 用量查询每次只能选一行所述的范围。普通来源凭据不可用。Agent 可通过 `remote_agent_inspect` 的 `resource=agent, target=self, view=usage` 查询当前 Session 汇总，在已认领事项中通过 `resource=matter, view=usage` 查询当前事项汇总。两者都不展开历史运行，不访问其他场合。用量分析可与[事项工作入口](matter-routing.md)的状态、交接和关注记录关联。
+
+**归属**。按运行准入与认领记录确定事项，不从展示的消息数量或会话标题推算。认领之前的闲聊留在未归类项。转交并移交答复责任时，接待和实际承办各自发生的请求都归承办事项，每次只计一份。上下文调查分支按发起时的关联归入原事项。压缩归入发起它的运行，后台回执可能晚于运行结束，刷新后按真实记录更新。区间视图包含本 Agent 的输入框推荐，计入未归类项并另列 `suggestions`，不重复相加。[无会话解读](#interpret)只走独立计量回调。
+
+**触发方式**。按启动运行的首个输入分类。`trigger=user` 对应用户来源，`automatic` 对应定时到期、异步操作完成、OI 关注唤醒、事项续办及主事项回看，其他来源为 `other`。`trigger_kind` 在已确认时进一步标示 `timer`、`operation`、`oi_event`、`continuation`、`review`、`transfer` 或 `chat`，其余为 null。事项和时间区间汇总的 `automatic` 是总量中的子集，其中 `continuation` 对应原工作，`review` 只计入主事项。它们分别汇总请求、Token 和缓存，不再相加计费。等待、到期检查、Lua 过滤、单纯收集事件都不产生模型请求。运行中追加输入不拆分计费。
+
+**用量与缓存**。以供应商请求为单位，实际重试、被协议拒收但有回执的请求及前后台压缩都计入，纯预检不计。无请求时 `tokens` 为零，有请求但无数值的字段为 null。`calls.total` 是请求次数，`calls.reported` 是可确定总 token 的回执数。仅部分上报时已知合计为下界。输入、输出分别按已回报的字段累计。
+
+`cache.hit_rate` 为 0 至 1 的比例。仅使用可得到一对一致命中、未命中数的样本。若已知输入总数可按差额补齐一侧。先汇总 `hit_tokens`、`miss_tokens`，再以命中数除以两者之和，另报 `sampled_calls`。无有效分母时返回 null。缓存命中已包含在输入中，不能重复增加消耗，也不能据此推算节省的费用。
+
 <a id="interpret"></a>
 
 ### 无会话解读

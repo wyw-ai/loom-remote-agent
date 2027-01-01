@@ -601,6 +601,14 @@ impl Catalog {
                 "next":if fixed { "No match among the selected actions. Check visible actions on the intended target. Do not substitute another target." } else { "No exact match. Review the existing capabilities for the intended target. Use remote_agent_inspect with resource=capability and view=discover with its app name for the exact actions. Only active actions can run. Use remote_agent_access to activate allow tools or request ask tools. Never request ban tools. Respect per-call approvals and target boundaries." }}));
         }
         let mut result = json!({"items":rows});
+        if rows
+            .iter()
+            .any(|r| array(&r["actions"]).any(|a| a["active"] == true))
+        {
+            result["active_actions"] = json!(
+                "Already usable. If a signature is missing, search_tools by one exact model_name, then use that function. Do not acquire active actions."
+            );
+        }
         if !fixed
             && rows
                 .iter()
@@ -840,7 +848,7 @@ impl Catalog {
         if already_active {
             let receipt = json!({"status":"allow","active":true,"unchanged":true,
                 "target":row["target"],"kind":row["kind"],"actions":names,
-                "next":"Already active. Call the selected action directly."});
+                "next":"Already active. If not loaded, search_tools for the exact action name, then call that signature."});
             return Ok((Value::Null, Value::Null, receipt));
         }
         if needs_approval && names.len() != 1 {

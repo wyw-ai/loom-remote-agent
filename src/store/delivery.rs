@@ -323,7 +323,7 @@ pub(super) fn apply_delivery(
         && event["source"] == "loom"
         && matches!(
             event["type"].as_str(),
-            Some("context.task" | "context.joined")
+            Some("context.task" | "context.joined" | "matter.continue" | "matter.review")
         )
     {
         return Err(StoreError::Conflict(
@@ -335,13 +335,11 @@ pub(super) fn apply_delivery(
     if matches!(
         event["type"].as_str(),
         Some("wakeup.due" | operation::COMPLETION)
-    )
-        && c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM objects WHERE kind='delivery' AND owner=? AND parent=?)",
-            [owner, event_id],
-            |row| row.get::<_, bool>(0),
-        )?
-    {
+    ) && c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM objects WHERE kind='delivery' AND owner=? AND parent=?)",
+        [owner, event_id],
+        |row| row.get::<_, bool>(0),
+    )? {
         return Err(StoreError::Conflict("wakeup already delivered".into()));
     }
     if event["type"] == "run.control" && control_run_id.is_none() {
@@ -417,6 +415,15 @@ pub(super) fn apply_delivery(
                     .chain(event["host_turn_scope"]["max_steps"].as_u64())
                     .min(),
             )?;
+            let subject = matter::current(c, owner, s)?;
+            // Previously accepted work keeps its reply protocol even when the
+            // owner changes how future tasks should be received.
+            if subject
+                .as_ref()
+                .is_some_and(|m| m["work_scope"].is_string() || m["matter_mode"] == true)
+            {
+                snapshot["work_mode"] = "matter".into();
+            }
             super::matter::select_model(catalog, c, owner, s, &mut snapshot)?;
             let rid = control_run_id
                 .map(str::to_owned)
@@ -461,7 +468,7 @@ pub(super) fn apply_delivery(
                     selection["workspace"] = projects[0].clone();
                 }
             }
-            let run = create(
+            let mut run = create(
                 c,
                 owner,
                 "run",
@@ -478,6 +485,16 @@ pub(super) fn apply_delivery(
                     "continuation_checkpoint":checkpoint
                 }),
             )?;
+            if let Some(mut m) = subject {
+                if matches!(m["status"].as_str(), Some("waiting_user" | "waiting_event")) {
+                    let rev = m["revision"].as_i64().ok_or(StoreError::NotFound)?;
+                    m = matter::workflow::status_in(c, owner, m, "active", rev)?;
+                }
+                matter::initiative::admitted(c, owner, &mut m, &mut run)?;
+                run["matter_id"] = m["matter_id"].clone();
+                run["matter_revision"] = m["revision"].clone();
+                save(c, "run", &run)?;
+            }
             c.execute(
                 "INSERT INTO workq(owner,run_id) VALUES(?,?)",
                 params![owner, rid],

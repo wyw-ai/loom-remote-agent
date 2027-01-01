@@ -14,6 +14,11 @@ window.LoomRoundLimit = {
   },
 };
 
+window.LoomWorkModes = {
+  matter: '事项模式 · 按事项跟进',
+  session: '会话模式 · 按会话对话',
+};
+
 window.LoomCapabilityModes = {
   standard: ['标准能力', '可直接使用基础工具和自己接入的应用。管理其他 Agent 或使用其他应用时，可按需申请。'],
   full: ['全部能力', '管理当前 RA 和其他 Agent，自动跟随账号已有和新增的授权。明确禁止的工具保持禁用。'],
@@ -88,10 +93,17 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
     const portraits = node('div', 'appearance-picker');
     client.avatarOptions(card, portraits, preview, original);
     const originalDescription = description.value;
-    fields.append(top, portraits, field('描述', description), node('small', 'as-id', 'Agent ID · ' + agent.id));
+    const workMode = input('work_mode', '', 'select');
+    for (const [value, label] of Object.entries(window.LoomWorkModes)) workMode.add(new Option(label, value));
+    const initialWorkMode = agent.work_mode || 'session';
+    workMode.value = initialWorkMode;
+    fields.append(top, portraits,
+      field('工作模式', workMode, '事项模式默认打开单聊。会话模式可选择独立会话。切换保留历史和进行中的任务。'),
+      field('描述', description), node('small', 'as-id', 'Agent ID · ' + agent.id));
     box.append(card, fields);
     return {element:box, apply(patch) {
       if (name.value !== originalName) patch.name = name.value.trim();
+      if (workMode.value !== initialWorkMode) patch.work_mode = workMode.value;
       if (description.value !== originalDescription) patch.description = description.value;
       if (preview.dataset.portrait !== original)
         patch.webui = {...agent.webui, avatar:{...agent.webui?.avatar, preset:preview.dataset.portrait}};

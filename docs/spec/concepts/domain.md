@@ -5,13 +5,16 @@
 | 概念 | 含义与关系 |
 | --- | --- |
 | Agent | 承担工作的主体。每个 Agent 有独立 spec，定义稳定 ID、名称、简介、基础 system prompt、默认模型及备选，并引用 Tool 或 Toolset。同一 Agent 可参与不同会话。 |
+| Agent 工作模式 | 新建默认按事项（`matter`）工作，由 Agent 在同一场合区分多件事。按会话（`session`）工作时由调用方选择或沿用会话。切换工作方式不改变工具授权、模型、既有历史和承办关系。[跨入口接待](../reference/matter-routing.md) |
 | Agent 能力模式 | `standard` 使用初始配置，`custom` 使用显式选择，`full` 管理同所有者的资源并跟随授权目录。模式与 Session 手动选择分别保存。[能力范围](../reference/agent-management.md#self) |
 | 工具权限 | 同一所有者下，每个 Agent 对每件具体工具有放行、待询问或禁止三种状态之一。权限跨会话保存，独立于当前 Run 是否已加载该工具。待处理申请只记录本次询问。外部操作区分实际实例和动作，不能按同名工具互换。[工具权限](../reference/agent-access.md) |
 | Agent 自我管理 | RA 从当前 Run 绑定主体和唯一目标，按所有者允许的字段调整自己的定义。与对外管理共用资源修订。[自我管理契约](../reference/agent-management.md#self) |
 | `remote-agent` OIApp | RA 的查看、获取能力、预览、提交、交办、控制和跟踪七个操作。本地 Agent 内置同一契约，跨部署只发布获准的成员。操作目标、资源归属与授权由 RA 核验。[成员清单](../reference/agent-management.md#actions) |
 | Agent 入口（接入目标） | RA 将可接收外部交办的逻辑入口绑定到授权范围和目标 Agent，经 OIC SDK 登记为 App 的 Action，由 OIS 发布。入口不对应某个固定 Session 或进程。[调用与投递](../architecture/oi-integration.md#inbound) |
 | AgentTemplate | 插件随包提供的 Agent 定义样例。调用方选定来源和版本并指定新的 Agent ID，由宿主校验并创建可独立维护的 Agent。官方默认模板为 `standard`。模板来源仅用于追溯，权限按实际操作与目标核验。[模板和插件扩展字段](../reference/home.md#agent-templates) |
-| Matter | 跨会话延续的事项。稳定标识对应长期收件和接续责任。每个活跃事项同时只绑定一个当前 Session。替换该绑定与派生历史分别办理。 |
+| [单聊和群聊](../reference/messages.md) | 用户与谁、在什么受众内收发消息。RA 保存本人与自己的 Agent 的原生单聊，Chat 保存其群和其他私聊。一个地址可以关联多件工作，换 Session 不换地址。事件可独立存在，不必有聊天记录。 |
+| Matter | 稳定的收件与接续归属。临时接待处理尚未归类的输入，正式事项承办持续工作。每个活跃事项只绑定一个当前 Session，交接不复制旧历史。运行资源由宿主共享，事项不独占线程。 |
+| [事件关注](../reference/matter-routing.md#event-attention) | Agent 为某项工作保存的来源、条件和处理方式。OI 订阅负责送达事实，RA 关注决定由谁收下、是否安排推理。关注随事项交接。 |
 | Session | 有序会话历史，也是可以单独收件的地址。可以独立于 Matter 存在。只接收资料的 Session 可以没有 Run。 |
 | Run | 选定 Agent 在一个 Session 上的一次运行，可跨多轮推理和多个 worker。普通工具等待可以恢复原 Run。[分支接回的目标流程](../architecture/runtime.md#context-branch)允许后续 Run 接续未答问题。 |
 | Goal | 为一项交办显式启用的目标，由可选的官方 Goal 插件在所属 Run 内跟进。阶段性答复之后，目标仍有可推进的工作时继续同一 Run。模型根据证据显式标记完成，Run 负责最终交付。 |

@@ -1,7 +1,7 @@
 //! Navigation index only. No copies of messages or private model context.
 use super::*;
 
-// The host has already reserved this exact trigger for the sending Matter.
+// The host has already verified this trigger belongs to the same audience.
 // Never accept a model-supplied source, or infer one from the last active chat.
 pub(super) fn origin(
     c: &Connection,
@@ -10,13 +10,32 @@ pub(super) fn origin(
     peer: &str,
     destination: &str,
 ) -> Result<Option<Value>> {
-    let event = load(c, &b.owner, "event", field(run, "chat_event_id")?)?;
-    let (Some(scope), Some(pos), Some(rev)) = (
-        event["scope_id"].as_str(),
-        event["position"].as_i64(),
-        event["audience_revision"].as_str(),
-    ) else {
-        return Ok(None);
+    let (scope, pos, rev) = if run["chat_input"] == true {
+        let event = load(c, &b.owner, "event", field(run, "chat_event_id")?)?;
+        let (Some(scope), Some(pos), Some(rev)) = (
+            event["scope_id"].as_str(),
+            event["position"].as_i64(),
+            event["audience_revision"].as_str(),
+        ) else {
+            return Ok(None);
+        };
+        (scope.to_owned(), pos, rev.to_owned())
+    } else {
+        // Native user messages are keyed by their event ID. Only an exact,
+        // unambiguous trigger can anchor a receipt, including after a handoff.
+        let Some([input]) = run["inputs"].as_array().map(Vec::as_slice) else {
+            return Ok(None);
+        };
+        let Some(id) = input["id"].as_str() else {
+            return Ok(None);
+        };
+        let Some(pos) = c.query_row(
+            "SELECT seq FROM objects WHERE kind='direct_message' AND owner=? AND parent=? AND id=?
+             AND json_extract(doc,'$.role')='user'",
+            params![b.owner,b.agent().ok_or(StoreError::NotFound)?,id],
+            |r| r.get::<_, i64>(0),
+        ).optional()? else { return Ok(None) };
+        (format!("ra-direct:{}", b.subject), pos, id.to_owned())
     };
     if scope == destination || pos < 1 || rev.is_empty() || b.subject == peer {
         return Ok(None);
@@ -69,6 +88,38 @@ impl Store {
         range: (i64, i64),
         reference: Option<&str>,
     ) -> Result<Vec<Value>> {
+        self.contact_rows(site, owner, origin, range, reference, None)
+    }
+
+    pub(crate) fn chat_direct_contacts(
+        &self,
+        site: &str,
+        b: &Binding,
+        message_ids: &[String],
+        reference: Option<&str>,
+    ) -> Result<Vec<Value>> {
+        if message_ids.is_empty() && reference.is_none() {
+            return Ok(vec![]);
+        }
+        self.contact_rows(
+            site,
+            &b.owner,
+            &format!("ra-direct:{}", b.subject),
+            (1, i64::MAX),
+            reference,
+            Some((b, message_ids)),
+        )
+    }
+
+    fn contact_rows(
+        &self,
+        site: &str,
+        owner: &str,
+        origin: &str,
+        range: (i64, i64),
+        reference: Option<&str>,
+        direct: Option<(&Binding, &[String])>,
+    ) -> Result<Vec<Value>> {
         self.read(|c| {
             let mut sql = String::from(
                 "SELECT t.ref,t.source_position,t.source_revision,t.target_position,
@@ -79,16 +130,26 @@ impl Store {
                  JOIN chat_bindings b ON b.subject=t.peer AND b.bound=1 AND b.site=a.site AND b.owner=a.owner
                  WHERE a.site=? AND a.owner=? AND t.origin=? AND t.source_position BETWEEN ? AND ?",
             );
-            if reference.is_some() {
+            let mut args = params![site, owner, origin, range.0, range.1].to_vec();
+            if let Some((b, ids)) = direct {
+                sql.push_str(" AND t.subject=? AND EXISTS(SELECT 1 FROM objects i
+                    WHERE i.owner=a.owner AND i.kind='direct_message' AND i.seq=t.source_position
+                    AND i.id=t.source_revision AND a.principal='a:' || i.parent AND json_extract(i.doc,'$.role')='user')");
+                args.push(&b.subject);
+                if !ids.is_empty() {
+                    sql.push_str(" AND t.source_revision IN (");
+                    sql.push_str(&vec!["?";ids.len()].join(","));
+                    sql.push(')');
+                    for id in ids { args.push(id); }
+                }
+            }
+            if let Some(ref id) = reference {
                 sql.push_str(" AND t.ref=?");
+                args.push(id);
             }
             sql.push_str(" ORDER BY t.source_position,t.sent_at,t.ref");
             let stmt = c.prepare(&sql)?;
-            let mut rows = if let Some(id) = reference {
-                stmt.query(params![site, owner, origin, range.0, range.1, id])?
-            } else {
-                stmt.query(params![site, owner, origin, range.0, range.1])?
-            };
+            let mut rows = stmt.query(args.as_slice())?;
             let mut list = Vec::new();
             while let Some(row) = rows.next()? {
                 let doc: Value = serde_json::from_str(&row.get::<_, String>(8)?)?;

@@ -611,6 +611,7 @@ window.createLoomDesk = function createLoomDesk(client) {
         options: templates.map((t, i) => [String(i), t.id + ' · ' + t.source]),
         hint: '标准模板可使用站点提供的私有工作区，并按任务申请已接入的设备和应用。',
       }),
+      field('work_mode', '工作模式', 'matter', 'select', {options:Object.entries(window.LoomWorkModes)}),
       field('capability_mode', '能力模式', 'standard', 'select', {
         options: Object.entries(window.LoomCapabilityModes)
           .filter(([id]) => id !== 'full' || identity.admin)
@@ -632,7 +633,7 @@ window.createLoomDesk = function createLoomDesk(client) {
     ];
     edit('创建 Agent', form, async v => {
       const t = templates[Number(v.template)];
-      const body = {id:v.id.trim() || generatedId, capability_mode:v.capability_mode,
+      const body = {id:v.id.trim() || generatedId, capability_mode:v.capability_mode, work_mode:v.work_mode,
         template:{id:t.id, source:t.source, version:t.version}};
       body.max_rounds = window.LoomRoundLimit.read(v.max_rounds);
       body.webui = {avatar:{preset:v.portrait}};
@@ -749,6 +750,7 @@ window.createLoomDesk = function createLoomDesk(client) {
         ['描述', a.description || '—'],
         ['模型', typeof a.model === 'string' ? a.model : a.model?.default || '宿主默认'],
         ['模板', a.template?.id],
+        ['工作模式', window.LoomWorkModes[a.work_mode || 'session']],
         ['能力模式', window.LoomCapabilityModes[a.capability_mode]?.[0]],
         ['所有者', a.owner],
         ['当前修订', a.revision],
@@ -1597,7 +1599,7 @@ window.createLoomDesk = function createLoomDesk(client) {
 
   const sessionName = (s) => s.title || s.first_user_preview || '会话 ' + s.id.slice(-6);
   function openSessionFromConsole(s) {
-    return client.listAgents().some((a) => a.id === s.agent_id && a.owner === identity.owner)
+    return !s.work_session && !s.chat_route && client.listAgents().some((a) => a.id === s.agent_id && a.owner === identity.owner)
       ? client.chat(s.agent_id, s.id) : open('session', s.id);
   }
   async function sessionsView() {
@@ -2178,7 +2180,7 @@ window.createLoomDesk = function createLoomDesk(client) {
         ['分支来源', s.parent_session_id],
       ]),
       controls(
-        s.owner === identity.owner && client.canChat(s.agent_id) &&
+        s.owner === identity.owner && !s.chat_route && !s.work_session && client.canChat(s.agent_id) &&
           button('打开对话', () => client.chat(s.agent_id, s.id), 'desk-button primary'),
         items.length && button('创建分支', branch),
         s.parent_session_id && link('父会话', 'session', s.parent_session_id),

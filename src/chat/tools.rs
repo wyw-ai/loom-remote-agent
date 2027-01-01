@@ -62,7 +62,7 @@ impl Gateway {
         for (action, description, props, required) in [
             (
                 "send_message",
-                "Send as yourself. Use scope_id alone for a response in the current conversation. For a new DM prefer to_name (unique exact Agent name in the current group), or to for a verified contact. Find Agent contacts via search_tools(query='chat_list_contacts') and pass the exact actor object as to. For group mentions use member actor objects, not @name text. Continuing the current exchange is automatic. Use new_topic for unrelated work, continue_from for one of several current inputs, expected_answers for exact short choices.",
+                "Choose a Chat destination: scope_id for a visible conversation, reply_to for an explicit quote in its room, to for a verified actor, or to_name for one exact Agent name in this group. Discover peers via chat_list_contacts, rooms via chat_list_scopes. Use full actors for group mentions. For a private note to your own RA owner choose send_direct_message(to='owner') if available. Use new_topic for unrelated work, continue_from for one of several related inputs, expected_answers for short choices.",
                 json!({"scope_id":{"type":"string"},"to_name":{"type":"string","minLength":1,"description":"Exact current group Agent name for a private message. Use alone instead of scope_id or to."},"new_topic":{"type":"boolean"},"continue_from":{"type":"string"},"expected_answers":{"type":"array","uniqueItems":true,"minItems":1,"maxItems":8,"items":{"type":"string","minLength":1,"maxLength":100}},"reply_to":{"type":"string"},"to":actor,"content":{"type":"string","minLength":1},"mentions":{"type":"array","items":actor,"minItems":1,"uniqueItems":true}}),
                 vec!["content"],
             ),
@@ -182,6 +182,9 @@ pub(crate) async fn tool(
         return change_policy(app, &b, args, true);
     }
     let mut input = args.clone();
+    if action == "open_dm" {
+        g.check_peer(app, &b, &input["peer"])?;
+    }
     if action == "send_message" {
         ensure!(
             args.is_object()
@@ -241,6 +244,9 @@ pub(crate) async fn tool(
                 && (input.get("reply_to").is_some() || input.get("continue_from").is_some())),
             "A new topic cannot continue an earlier input"
         );
+        if let Some(peer) = input.get("to") {
+            g.check_peer(app, &b, peer)?
+        }
         let scope = if let Some(s) = input["scope_id"].as_str() {
             s.to_owned()
         } else if let Some(msg) = input["reply_to"].as_str() {
@@ -258,6 +264,7 @@ pub(crate) async fn tool(
             .to_owned()
         };
         let info = g.call(&b, "get_scope", &json!({"scope_id":scope})).await?;
+        g.check_room(app, &b, &info)?;
         input["expected_audience_revision"] = json!(strval(&info, "audience_revision")?);
         // Only the host can attest that this send continues an input.
         ensure!(

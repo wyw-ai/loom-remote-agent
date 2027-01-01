@@ -28,6 +28,7 @@ PRIVATE_REQUEST = "小红，请私下检查变更 42。"
 PRIVATE_REPLY = "变更 42 已通过，详情只留在私聊。"
 INCOMING = "请你私聊「小明」，提醒他留好回滚镜像。"
 INCOMING_NOTE = "小明，记得保留回滚镜像。"
+NATIVE = "原生单聊委托：请你再私聊小明一次，提醒他留好回滚镜像。"
 
 
 def tool(name, **args):
@@ -38,7 +39,9 @@ def tool(name, **args):
 
 def answer(messages, available):
     text = next(m["content"] for m in reversed(messages) if m["role"] == "user")
-    recipient = "小明" if INCOMING in text else "小红"
+    if "Private main Matter" in messages[0]["content"]:
+        return {"role": "assistant", "content": "没有待办。"}
+    recipient = "小明" if INCOMING in text or NATIVE in text else "小红"
     if messages[-1]["role"] == "tool":
         reply = messages[-1]
         name = next(call["function"]["name"] for m in reversed(messages)
@@ -53,6 +56,10 @@ def answer(messages, available):
                         content=PRIVATE_REQUEST if recipient == "小红" else INCOMING_NOTE)
         assert name == "chat_send_message"
         return {"role": "assistant", "content": "已发送。"}
+    if NATIVE in text:
+        if "chat_list_contacts" in available:
+            return tool("chat_list_contacts", query=recipient)
+        return tool("search_tools", query="chat_list_contacts")
     # Read the actual delivery, never fetch participants out of band.
     for i, ch in enumerate(text):
         if ch != "{":
@@ -114,16 +121,22 @@ class Model(BaseHTTPRequestHandler):
 
 def exercise(stack, root, cfg):
     token = secrets.token_hex(24)
+    personal = secrets.token_hex(24)
     reader = secrets.token_hex(24)
     other_admin = secrets.token_hex(24)
     server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Model))
     server.token = secrets.token_hex(24)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     stack.callback(server.shutdown)
-    auth = {token: {"owner": "tester", "admin": True, "approve": True},
-            reader: {"owner": "tester"},
+    # A delegated user has independent Chat DMs. The personal owner uses
+    # RA's native conversation (covered in chat_matter_live.py).
+    auth = {token: {"owner": "tester", "admin": True, "approve": True, "subject": "member"},
+            personal: {"owner": "tester", "admin": True},
+            reader: {"owner": "tester", "subject": "member"},
             other_admin: {"owner": "tester", "admin": True, "subject": "outside"}}
     env = dict(LOOM_AUTH_JSON=json.dumps(auth),
+               # The browser creates the test Agents itself.
+               LOOM_ALLOWED_BUILTINS_JSON=json.dumps({"tester": ["remote_agent.dispatch"]}),
                LOOM_NAMESPACE=cfg["realm"], LOOM_DATABASE_URL=cfg["database_url"], LOOM_EVENT_BUS="redis",
                LOOM_REDIS_URL=cfg["redis_url"], LOOM_REDIS_STREAM=cfg["redis_stream"],
                LOOM_CHAT_JSON=json.dumps({k: cfg[k] for k in ("url", "instance_ref", "issuer", "channel",
@@ -154,7 +167,8 @@ def exercise(stack, root, cfg):
     subprocess.run(["node", Path(__file__).with_name("chat_live.cjs")], check=True, timeout=140,
                    env=dict(browser_env, CHAT_LAB_URL=alpha.base, CHAT_LAB_TOKEN=token))
     state = beta.api("GET", "chat", token=token)
-    people = {a["name"]: a["actor"] for a in state["agents"]}
+    assert not any(a["native_direct"] for a in state["agents"])
+    people = {a["name"]: a["actor"] for a in state["agents"] if a["name"] in ("小明", "小红")}
     scope = state["scopes"][0]["scope_id"]
     targets = {a["subject"] for a in people.values()}
 
@@ -323,6 +337,24 @@ def exercise(stack, root, cfg):
     denied("inspect_contact", reverse_dm, peer_scope=new["id"], path=[])
     assert action("read_history", dm, activity_from=1)["contacts"] == [contact]
     print("PASS: private delegation, three Agents, inbound and outbound peer DMs, anchor positions and isolation.")
+
+    # The personal owner issues a fresh instruction in native RA. Its contact
+    # opens at this send, not the preceding identical message in the same DM.
+    owner_view = beta.api("GET", "chat", token=personal)
+    assert not owner_view["scopes"] and all(a["native_direct"] for a in owner_view["agents"])
+    sent = beta.api("POST", "agents/xia/work", {"content": NATIVE}, token=personal, key="native")
+    query = dict(agent_id="xia", source_message_ids=[sent["event_id"]])
+    native, = eventually(lambda: action("contact_peers", None, bearer=personal, **query)["contacts"], timeout=30)
+    assert native["source_message_id"] == sent["event_id"]
+    assert native["from"] == xia and native["to"] == people["小明"]
+    route = dict(agent_id="xia", path=[native["id"]])
+    history = action("inspect_contact", None, bearer=personal, **route)
+    assert history["anchor_position"] == 2 and history["messages"][1]["content"] == INCOMING_NOTE
+    assert not action("contact_peers", None, bearer=personal, agent_id="xia", source_message_ids=["other"])["contacts"]
+    denied("inspect_contact", None, token, **route)
+    denied("inspect_contact", None, personal, agent_id=state["agents"][0]["agent_id"], path=route["path"])
+    assert not beta.api("GET", "chat", token=personal)["scopes"]
+    print("PASS: native direct contact receipt, exact anchor and cross-user isolation.")
 
 
 if __name__ == "__main__":

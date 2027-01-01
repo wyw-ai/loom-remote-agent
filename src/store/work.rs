@@ -357,7 +357,7 @@ impl Store {
                 .find_map(|k| run.get(*k))
                 .cloned()
                 .unwrap_or(Value::Null);
-                if !yielding {
+                if !yielding && !(run["matter_yield"]==true && content.as_str().is_none_or(str::is_empty)) {
                     append_history(
                         c,
                         &owner,
@@ -375,6 +375,7 @@ impl Store {
                 if run["context_branch"].is_object() || run["context_wait"].is_object() {
                     matter::forks::finished(c, &run)?;
                 } else if status == "completed" {
+                    matter::initiative::finished(c,&run)?;
                     self.publish_completion(c, &run, field(&event, "id")?)?;
                 }
             }

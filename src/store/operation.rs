@@ -123,6 +123,34 @@ pub(super) fn has_watch(c: &Connection, owner: &str, parent: &str) -> Result<boo
     )?)
 }
 
+// Preserve the immutable initiating Run while moving the wake address.
+// Invalidate any in-flight query: the replacement Session may have different grants.
+pub(super) fn handoff(
+    c: &Connection,
+    owner: &str,
+    agent: &str,
+    old: &str,
+    next: &str,
+) -> Result<()> {
+    let watches = fetch_many(
+        c,
+        "SELECT doc FROM operation_watches WHERE owner=? AND due IS NOT NULL
+        AND json_extract(doc,'$.session_id')=? AND json_extract(doc,'$.agent_id')=?",
+        [owner, old, agent],
+    )?;
+    for mut w in watches {
+        let prev = w.to_string();
+        if w.get("origin_session_id").is_none() {
+            w["origin_session_id"] = json!(old)
+        }
+        w["session_id"] = json!(next);
+        if c.execute("UPDATE operation_watches SET doc=?,lease=NULL,due=unixepoch() WHERE id=? AND doc=? AND due IS NOT NULL",
+            params![w.to_string(),field(&w,"id")?,prev])?!=1{
+            return Err(StoreError::Conflict("operation changed during handoff".into()))
+        }
+    }
+    Ok(())
+}
 fn authorized(app: &App, watch: &Value) -> Option<Value> {
     let owner = watch["owner"].as_str()?;
     let agent = app
@@ -204,7 +232,10 @@ impl Store {
                 return Ok(false);
             }
             let run = load(c, field(watch, "owner")?, "run", field(watch, "run_id")?)?;
-            if run["session_id"] != watch["session_id"]
+            if &run["session_id"]
+                != watch
+                    .get("origin_session_id")
+                    .unwrap_or(&watch["session_id"])
                 || run["agent_id"] != watch["agent_id"]
                 || matches!(run["status"].as_str(), Some("cancelled" | "failed"))
             {
@@ -260,7 +291,7 @@ impl Store {
             // Preserve the first terminal receipt even if a later Run is
             // still active and the remote operation expires before admission.
             done["status"] = json!(status);
-            if load(c, owner, "session", sid)?["agent_id"] != watch["agent_id"]
+            if matter::current(c,owner,sid)?.is_some_and(|m|matter::workflow::closed(&m)) || load(c, owner, "session", sid)?["agent_id"] != watch["agent_id"]
                 || c.query_row("SELECT EXISTS(SELECT 1 FROM objects WHERE owner=? AND kind='run' AND parent=?
                 AND json_extract(doc,'$.status') NOT IN ('completed','failed','cancelled'))",
                 params![owner, sid], |r| r.get::<_, bool>(0))?

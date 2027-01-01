@@ -58,7 +58,7 @@ impl Catalog {
         };
         match action {
             "agent.list" => {
-                let visible = ["name", "description"]
+                let visible = ["name", "description", "work_mode"]
                     .into_iter()
                     .filter(|k| entry.get("read_fields").is_none_or(|f| includes(f, k)))
                     .collect::<Vec<_>>();
@@ -167,12 +167,18 @@ impl Catalog {
                     apply(&a, &spec, restore)?
                 };
                 self.validate_agent(&next, (!creating).then_some(&a))?;
+                let show_mode = entry
+                    .get("read_fields")
+                    .is_none_or(|fields| includes(fields, "work_mode"));
                 if preview {
-                    return Ok(
-                        json!({"id":key,"revision":a["revision"],"resolved":resolved,
+                    let mut result = json!({"id":key,"revision":a["revision"],"resolved":resolved,
                         "fields":args["desired"].as_object().map(|m|m.keys().collect::<Vec<_>>()),
-                        "_candidate":sha(&next)}),
-                    );
+                        "_candidate":sha(&next)});
+                    if show_mode {
+                        result["work_mode"] =
+                            json!(next["work_mode"].as_str().unwrap_or("session"));
+                    }
+                    return Ok(result);
                 }
                 let rev = if creating {
                     ""
@@ -187,11 +193,16 @@ impl Catalog {
                     next,
                     audit,
                 )?;
-                if creating {
-                    Ok(project(saved, &json!(["name"])))
+                let mode = json!(saved["work_mode"].as_str().unwrap_or("session"));
+                let mut result = if creating {
+                    project(saved, &json!(["name"]))
                 } else {
-                    Ok(receipt(&saved, &spec))
+                    receipt(&saved, &spec)
+                };
+                if show_mode {
+                    result["work_mode"] = mode;
                 }
+                Ok(result)
             }
             "agent.read" | "agent.history" => {
                 let key = string(args, "target")?;

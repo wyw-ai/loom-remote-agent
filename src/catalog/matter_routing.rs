@@ -18,9 +18,12 @@ pub(super) fn validate(a: &Value, previous: Option<&Value>) -> R<()> {
     };
     if m.as_object().is_none_or(|o| {
         o.keys()
-            .any(|k| !matches!(k.as_str(), "main_id" | "routing"))
+            .any(|k| !matches!(k.as_str(), "main_id" | "routing" | "review_owner"))
     }) {
-        return Err("invalid: matter expects main_id and routing".into());
+        return Err("invalid: matter expects main_id, review_owner and routing".into());
+    }
+    if !m["review_owner"].is_null() && (m["review_owner"] != "one" || !m["main_id"].is_string()) {
+        return Err("invalid: review_owner=one requires a main_id".into());
     }
     if !m["main_id"].is_null()
         && m["main_id"].as_str().is_none_or(|s| {
@@ -64,14 +67,35 @@ pub(super) fn validate(a: &Value, previous: Option<&Value>) -> R<()> {
 // Check both the trusted Run and the latest Session binding. A copied
 // conversation, fork, stale Session or caller-supplied ID cannot grant access.
 pub(super) fn writable(db: &Connection, agent: &Value, run: &Value) -> R<bool> {
-    let Some(main) = agent["matter"]["main_id"].as_str() else {
+    let Some(main) = run["matter_id"].as_str() else {
         return Ok(false);
     };
     let Some(sid) = run["session_id"].as_str() else {
         return Ok(false);
     };
-    if run["matter_id"] != main || run["context_branch"].is_object() {
+    if run["context_branch"].is_object() {
         return Ok(false);
+    }
+    if let Some(explicit) = agent["matter"]["main_id"].as_str() {
+        if main != explicit {
+            return Ok(false);
+        }
+    } else {
+        if agent["work_mode"] != "matter"
+            || run["input"]["source"] != "loom"
+            || run["input"]["type"] != "matter.review"
+            || !run["input"]["wakeup_id"].is_string()
+        {
+            return Ok(false);
+        }
+        return db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM matters WHERE owner=? AND agent=? AND mid=? AND sid=?
+              AND json_extract(doc,'$.initiative.revision') IS NOT NULL)",
+                [string(agent, "owner")?, string(agent, "id")?, main, sid],
+                |r| r.get(0),
+            )
+            .map_err(err);
     }
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM matters WHERE owner=? AND agent=? AND mid=? AND sid=?)",
@@ -127,7 +151,7 @@ pub(super) fn chat_metrics(db: &Connection, site: &str, agent: &Value) -> R<Opti
         .map(|n| json!({"decisions":decisions,"consecutive_errors":n,"fallback_active":n>=3})))
 }
 
-fn load(lua: &Lua, code: &str) -> mlua::Result<Function> {
+pub(super) fn load(lua: &Lua, code: &str) -> mlua::Result<Function> {
     // A fresh core VM supplies the memory and fuel limits. No package loader,
     // ambient globals, random source, iteration over unordered keys or host I/O.
     let env = lua.create_table()?;

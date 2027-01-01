@@ -404,7 +404,12 @@ fn simultaneous_separate_reminders_and_inbox_each_get_their_own_input() {
         db.matter_tool(&first, field(&pull, "id").unwrap(), None),
         Err(StoreError::Conflict(_))
     ));
-    assert!(db.inbox_boundary(&first, 0, true).unwrap().1.is_empty());
+    assert!(
+        db.inbox_boundary(&first, 0, Some(matter::InboxNotice::Code))
+            .unwrap()
+            .1
+            .is_empty()
+    );
     assert!(matches!(
         db.deliver(
             "u",

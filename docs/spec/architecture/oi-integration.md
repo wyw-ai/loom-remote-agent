@@ -380,13 +380,19 @@ sequenceDiagram
 
 **与 Chat 和 One 的分工。** Chat 维护消息、参与关系与获准的通知，接入方决定是否交办到 RA。Scope、消息作者和 RA 私有 Session 各有独立身份。同一条消息的重投不能制造第二次交办，回复目标与代表权按发送时的授权复核。[Chat 目标契约](https://github.com/wyw-ai/loom-chat/blob/main/docs/spec/README.md#identity)
 
+### 订阅怎样触达当前事项
+
+[事件目录](../../../src/catalog/oi_events.rs)按真实的消费连接和实例成员读取就绪实例，保留只有 Event 的来源。RA 向 [OI 事件流](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/app-events.md)发送 `Loom-Expected-Revision`，核对返回修订和初始 `Loom-Event-Cursor`。续接用原连接、原事件的 `Last-Event-ID`。过滤前复查授权。遇到修订变化或游标失效，保留错误和原进度，核对缺口后重新登记。
+
+[本地关注](../reference/matter-routing.md#event-attention)在接收侧关联原工作。OI 不存 RA 的事项表。多副本共用进度和去重记录，按现有执行权安排收件。外部应用主动发起的新交办仍走上面的固定入口。只有需要外部注意力安排时才由 One 接手，不能让同一用途同时经事件订阅和 `dispatch` 叫醒两次。
+
 <a id="one-handoff"></a>
 
 ### One 按原事项接手（目标，待联验）
 
 1. [规则引擎交办](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/rule-engine.md#handoff)只给固定入口传 `content, occasion_key?`。稳定决定 `decision_id`、原安排 `purpose_ref` 和获准依据 `source_ref` 随受信调用传递。RA 按[调用身份](#actor-identity)核实来源、服务主体、实际调用者及适用委托。消息作者、最初发起人和模型填写的引用均不能代替授权。
 2. 在同一受信来源、服务主体、入口与目标、实际调用者和被代表方的范围内，按 `decision_id` 查原收件。接手 Host 须能证明同一逻辑主体和当前执行权。换 Host、RA 副本或传输请求不产生新决定，保留各次执行端供追溯。先复核授权，同键换目的、依据或业务参数拒绝。无法确认交接时保留待核，不另行投递或泄露原回执。
-3. **One 持有原问题、等待与 Matter 的关联。** RA 核实引用、当前修订和有效交接，将唯一 Delivery 交给现任承办 Session。重建 Session 不重投。答复和到点复查由 One 按等待键与修订原子认领，迟到的新证据仍归原事，已失效的等待不恢复。只有未归类的获准新来信才交空闲 Matter 接待，场合键不能覆盖可信归属。已指定目标的输入可用 [Matter 接口静默入队、领取与转交](../reference/event-catalog.md#one-inbox)。
+3. **One 记录原问题、等待与已受理交办的关联，RA 持有 Matter 到当前 Session 的绑定。** RA 核实引用、当前修订和有效交接，将唯一 Delivery 交给现任承办 Session。重建 Session 不重投。答复和到点复查由 One 按等待键与修订原子认领，迟到的新证据仍归原事，已失效的等待不恢复。只有未归类的获准新来信才交空闲 Matter 接待，场合键不能覆盖可信归属。已指定目标的输入可用 [Matter 接口静默入队、领取与转交](../reference/event-catalog.md#one-inbox)。
 
 **持续参与中的协作。** One 在原 Matter 决定谁接手、何时需要商量和怎样调整行动意图。工作 Agent 沿原 Loom 消息发回进度、建议或问题，经授权只附需要的现场引用。原 Run 活跃时，按授权补充输入或控制动作。原 Run 已结束时，回报可以只供查阅，有新交办才在承办 Session 开后续 Run。旧答复只作为相应修订的记录。RA 不解释“积极探索”“准备收尾”等意图的业务含义。涉及设备的派发按[持续参与约定](runtime.md#continuous-session)核对。
 
@@ -401,5 +407,7 @@ sequenceDiagram
 [可发布的管理 Action](../reference/agent-management.md#actions)按入口分别开放，默认不发布全部 Agent 或任意 Session 访问权。收件回执不等待最终答复。[跨仓验收](../goals/project.md#oi-interop)
 
 ### 官方 Chat 插件
+
+**消息与工具。** Agent 从可用能力中选择交流渠道和目标，宿主核对真实身份、权限和回执。OI 调用的机器结果保持原契约。 本人与自己 Agent 的单聊由 RA 独立收发，不通过 Chat 网关，也不要求 OIS 在线。插件通过[消息视图接口](../reference/messages.md#view)增补群聊和其他私聊。插件对接的是 Chat 的原始 Scope 与通知，不接管 RA 单聊。视图刷新与下面的 Agent 收件路径分开。外部应用仍按各自的 OI 事件契约投递。
 
 [参与和接管](../reference/chat.md)由插件连接受信 Chat 网关，沿 OIS 订阅可见事件。订阅和补读在后台进行，模型不能选择接收身份。Chat 保存可见范围，插件按接收者与 Scope 合并同步通知，依可读历史逐条交给 [Matter 接待](../reference/matter-routing.md)。宿主在同一事务内登记原始输入、投递到当前承办 Session 并推进进度。只给派生工具开放当前身份的 Chat 动作，不把网关管理权限加入模型工具目录。

@@ -50,6 +50,16 @@ fn check_target(entry: &Value, id: &str) -> Result<()> {
 fn session_in(c: &Connection, entry: &Value, id: &str) -> Result<Value> {
     let doc = load(c, field(entry, "owner")?, "session", id)?;
     check_target(entry, field(&doc, "agent_id")?)?;
+    if let Some(allowed) = entry.get("local_sessions") {
+        let visible = if allowed.is_null() {
+            doc["chat_route"] != true && doc["work_session"] != true
+        } else {
+            contains(entry, "local_sessions", id)
+        };
+        if !visible {
+            return Err(StoreError::NotFound);
+        }
+    }
     Ok(doc)
 }
 fn run_in(c: &Connection, entry: &Value, id: &str) -> Result<Value> {
@@ -117,14 +127,30 @@ impl Store {
         &self,
         owner: &str,
         agents: &Value,
+        ordinary: Option<&Value>,
         action: &str,
         args: &Value,
         key: &str,
         max_rounds: Option<u64>,
     ) -> Result<Value> {
         let op = contract::operation(action, args)?;
-        let entry = json!({"owner":owner,"agents":agents,"principal":"local"});
+        let mut entry = json!({"owner":owner,"agents":agents,"principal":"local"});
         self.tx(|c| {
+            // A conversation serving a Matter may inspect only its own
+            // occasion. Plain Sessions cannot open private routed threads.
+            // Explicit management grants retain their delegated scope.
+            if let Some(run) = ordinary {
+                let sid = field(run, "session_id")?;
+                entry["local_sessions"] = if matter::current(c, owner, sid)?.is_some() {
+                    let mut ids = vec![json!(sid)];
+                    for m in matter::workflow::candidates(c, owner, field(run, "agent_id")?, sid)? {
+                        ids.push(m["session_id"].clone());
+                    }
+                    Value::Array(ids)
+                } else {
+                    Value::Null
+                };
+            }
             let mutation = matches!(action, "apply" | "control" | "dispatch");
             let request = json!([action, args]);
             if mutation
@@ -173,7 +199,17 @@ impl Store {
             if action != "run.read" || args.get("run_id").is_some() {
                 return Err(invalid("supply a single operation_id or run_id"));
             }
-            let delivery = load(c, owner, "delivery", id)?;
+            let delivery = crate::store::matter::workflow::reply_delivery(
+                c,
+                owner,
+                load(c, owner, "delivery", id)?,
+            )?;
+            if delivery["status"] == "queued" {
+                let session = session_in(c, entry, field(&delivery, "session_id")?)?;
+                return Ok(
+                    json!({"operation_id":id,"agent_id":session["agent_id"],"status":"queued"}),
+                );
+            }
             input["run_id"] = delivery["run_id"].clone();
         }
         let args = &input;
@@ -367,11 +403,26 @@ fn page(c: &Connection, entry: &Value, action: &str, args: &Value) -> Result<Val
         ),
         _ => return Err(StoreError::NotFound),
     };
+    let session = match kind {
+        "session" => "o.id",
+        "run" => "o.parent",
+        _ => "s.id",
+    };
+    let scope = match entry.get("local_sessions") {
+        None => String::new(),
+        Some(Value::Null) => format!(
+            "AND NOT EXISTS (SELECT 1 FROM objects priv WHERE priv.owner=o.owner AND priv.kind='session'
+                AND priv.id={session} AND (CAST(json_extract(priv.doc,'$.work_session') AS TEXT) IN ('1','true')
+                OR CAST(json_extract(priv.doc,'$.chat_route') AS TEXT) IN ('1','true')))"
+        ),
+        Some(_) => format!("AND {session} IN (SELECT value FROM allowed)"),
+    };
     let sql = format!(
-        "WITH f AS (SELECT nullif(?,'') AS sid,nullif(?,'') AS rid,nullif(?,'') AS state)
+        "WITH f AS (SELECT nullif(?,'') AS sid,nullif(?,'') AS rid,nullif(?,'') AS state),
+         allowed AS (SELECT value FROM json_each(?))
          SELECT o.seq,{projection} FROM objects o {joins} CROSS JOIN f
          WHERE o.owner=? AND o.kind=? AND o.seq>? AND {agent} IN (SELECT value FROM json_each(?))
-         {filters} ORDER BY o.seq LIMIT ?"
+         {scope} {filters} ORDER BY o.seq LIMIT ?"
     );
     let filter = |key: &str| args[key].as_str().unwrap_or_default();
     let stmt = c.prepare(&sql)?;
@@ -382,6 +433,9 @@ fn page(c: &Connection, entry: &Value, action: &str, args: &Value) -> Result<Val
             filter("session_id"),
             filter("run_id"),
             filter("status"),
+            entry["local_sessions"]
+                .as_array()
+                .map_or_else(|| "[]".to_owned(), |_| entry["local_sessions"].to_string()),
             owner,
             kind,
             cursor,

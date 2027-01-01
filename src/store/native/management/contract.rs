@@ -94,7 +94,8 @@ pub(crate) fn management_schema(action: &str, fixed: bool) -> anyhow::Result<Val
                 json!({"type":"string","enum":["create","update","restore","delete","install_plugin","update_plugin"]})
             }
             "desired" => {
-                json!({"type":"object","description":"Only changed fields. Use names or capability descriptions. Do not supply caller/owner identity."})
+                json!({"type":"object","description":"Only changed fields. Use names or capability descriptions. Do not supply caller/owner identity.",
+                    "properties":{"work_mode":{"type":"string","enum":["session","matter"],"description":"Agent create/update only. Use matter for ongoing matters with separate context, session for ordinary conversations. Independent of capability_mode."}}})
             }
             "fields" => {
                 json!({"type":"array","items":{"type":"string","minLength":1},"uniqueItems":true})

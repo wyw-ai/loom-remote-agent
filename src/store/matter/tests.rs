@@ -108,7 +108,12 @@ fn scoped_event_stays_between_ordinary_batches_and_cannot_be_pulled_or_extended(
         )
     };
     assert!(matches!(append(eid, &rid), Err(StoreError::Conflict(_))));
-    assert!(db.inbox_boundary(&original, 0, true).unwrap().1.is_empty());
+    assert!(
+        db.inbox_boundary(&original, 0, Some(InboxNotice::Code))
+            .unwrap()
+            .1
+            .is_empty()
+    );
     let status = tool(&db, &original, "inbox_status", json!({}));
     assert_eq!(status["total"], 2);
     assert_eq!(status["marked"], 0);
@@ -317,10 +322,14 @@ fn snapshot_marks_and_batch_boundary_are_replay_safe() {
     link(&db, &sid);
     send(&db, "first", false);
     let marked = send(&db, "你a", true);
-    let (fresh, pair) = db.inbox_boundary(&w, 2, true).unwrap();
+    let (fresh, pair) = db.inbox_boundary(&w, 2, Some(InboxNotice::Code)).unwrap();
     assert_eq!(pair.len(), 2);
+    assert_eq!(pair[0]["tool_calls"][0]["function"]["name"], "code_exec");
     assert_eq!(pair[0]["tool_calls"][0]["id"], pair[1]["tool_call_id"]);
-    assert_eq!(db.inbox_boundary(&w, 2, true).unwrap().1, pair);
+    assert_eq!(
+        db.inbox_boundary(&w, 2, Some(InboxNotice::Code)).unwrap().1,
+        pair
+    );
     let status: Value = serde_json::from_str(pair[1]["content"].as_str().unwrap()).unwrap();
     assert_eq!(status["total"], 2);
     assert_eq!(status["marked"], 1);
@@ -335,7 +344,13 @@ fn snapshot_marks_and_batch_boundary_are_replay_safe() {
     assert_eq!(fresh["inputs"].as_array().unwrap().len(), 1);
     db.finish(&w, "queued", json!({})).unwrap();
     let next = db.claim("worker", 60).unwrap().unwrap();
-    let (run, pair) = db.inbox_boundary(&next, 6, true).unwrap();
+    let (run, pair) = db
+        .inbox_boundary(&next, 6, Some(InboxNotice::Inspect))
+        .unwrap();
+    assert_eq!(
+        pair[0]["tool_calls"][0]["function"]["name"],
+        "remote_agent_inspect"
+    );
     assert_eq!(run["inputs"][1]["id"], marked["event_id"]);
     assert_eq!(
         run["input_positions"][field(&marked, "event_id").unwrap()],

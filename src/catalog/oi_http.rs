@@ -40,7 +40,7 @@ pub(super) fn instance_peers(instance: &str, plugin: &str) -> R<Option<InstanceP
 }
 
 impl Catalog {
-    async fn oi_request(
+    pub(super) async fn oi_request(
         &self,
         settings: &Value,
         method: Method,

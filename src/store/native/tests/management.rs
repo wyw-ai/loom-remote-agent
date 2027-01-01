@@ -324,8 +324,19 @@ async fn session_revision_retries_and_runtime_controls_across_replicas() {
 
 #[tokio::test]
 async fn actor_scope_and_implicit_vs_explicit_recipient() {
+    check_actor_scope("session", 1).await;
+    // Concurrent messages in a Matter Agent must each be independently
+    // routable, even if the first reception is still processing a turn.
+    check_actor_scope("matter", 2).await;
+}
+async fn check_actor_scope(mode: &str, count: usize) {
     let dir = tempfile::tempdir().unwrap();
-    let a = initial(dir.path());
+    let a = replica(dir.path());
+    for id in ["manager", "research", "outside"] {
+        a.catalog
+            .create_agent("user", false, json!({"id":id,"name":id,"work_mode":mode}))
+            .unwrap();
+    }
     let ep = peers();
     let outside =
         a.db.create_session("user", json!({"agent_id":"outside"}))
@@ -425,14 +436,14 @@ async fn actor_scope_and_implicit_vs_explicit_recipient() {
         json!({"resource":"session","view":"list","target":"research"}),
     )
     .await;
-    assert_eq!(sessions["items"].as_array().unwrap().len(), 1);
+    assert_eq!(sessions["items"].as_array().unwrap().len(), count);
     assert_eq!(
         a.db.list("user", "run", None)
             .unwrap()
             .as_array()
             .unwrap()
             .len(),
-        1
+        count
     );
 }
 

@@ -1,12 +1,31 @@
 //! Local calls never traverse OIS or accept a caller identity from model arguments.
 use super::*;
 use crate::catalog::Catalog;
+mod events;
+#[cfg(test)]
+mod tests;
 
 fn catalog<T>(v: crate::catalog::R<T>) -> Result<T> {
     v.map_err(anyhow::Error::msg)
 }
 fn granted(a: &Value) -> bool {
     a["capability_mode"] == "full"
+}
+
+// These operations commit their ToolCall and the state change together.
+pub(super) fn atomic_matter(id: &str, args: &Value) -> bool {
+    match id {
+        "remote_agent.inspect" => args["resource"] == "matter" && args["view"] == "inbox",
+        "remote_agent.dispatch" => matches!(
+            args["operation"].as_str(),
+            Some("start_matter" | "forward_to_matter" | "resume_matter")
+        ),
+        "remote_agent.control" => matches!(
+            args["operation"].as_str(),
+            Some("set_matter_model" | "pull_messages" | "set_matter_status" | "arrange" | "review")
+        ),
+        _ => false,
+    }
 }
 
 pub(super) async fn invoke(app: &App, w: &Work, dir: &Value, call: &Value) -> Result<Value> {
@@ -19,13 +38,98 @@ pub(super) async fn invoke(app: &App, w: &Work, dir: &Value, call: &Value) -> Re
         .strip_prefix("remote_agent.")
         .context("unknown management action")?;
     let cat = &app.catalog;
+    let args = &call["arguments"];
+    let atomic = atomic_matter(s(call, "tool_id")?, args);
+    if atomic
+        || (action == "inspect" && args["resource"] == "matter")
+        || (action == "track" && args.get("matter_id").is_some())
+    {
+        if run["agent_snapshot"]["work_mode"] != "matter" {
+            bail!("Matter operations require an active Matter-mode Run")
+        }
+        if atomic {
+            return Ok(app.db.matter_tool(w, cid, app.cfg.max_rounds)?);
+        }
+        if action == "inspect" && args["view"] == "initiative" {
+            return Ok(app.db.inspect_initiative(run)?);
+        }
+        // A personal review can already see these IDs. Resolve them against
+        // the same live, bounded projection, never against raw Matter rows.
+        // inspect_initiative checks the host wakeup and current binding.
+        if action == "inspect"
+            && args["view"] == "get"
+            && args["matter_id"].is_string()
+            && run["input"]["type"] == "matter.review"
+        {
+            let view = app.db.inspect_initiative(run)?;
+            if let Some(item) = view["overview"]["work"].as_array().and_then(|items| {
+                items
+                    .iter()
+                    .find(|item| item["matter_id"] == args["matter_id"])
+            }) {
+                let mut summary = item.clone();
+                summary["current"] = false.into();
+                summary["summary_only"] = true.into();
+                return Ok(summary);
+            }
+        }
+        let rows = app.db.work_matters(owner, aid, sid)?;
+        if action == "inspect" {
+            if matches!(args["view"].as_str(), Some("usage" | "watches")) {
+                let here = catalog(Catalog::inspect_matters(&rows, sid, &json!({"view":"get"})))?;
+                let mid = s(&here, "matter_id")?;
+                if here["reception"] == true || args.get("matter_id").is_some_and(|v| v != mid) {
+                    bail!("Read usage or watch details inside the claimed Matter")
+                }
+                if args["view"] == "watches" {
+                    return Ok(app.db.watches(owner, aid, mid)?);
+                }
+                let mut summary = app.db.agent_usage(owner, aid, Some(mid), None, None)?;
+                summary.as_object_mut().unwrap().remove("runs");
+                return Ok(summary);
+            }
+            return catalog(Catalog::inspect_matters(&rows, sid, args));
+        }
+        let mid = s(args, "matter_id")?;
+        let eid = s(args, "event_id")?;
+        let mut receipt = app.db.matter_receipt(owner, aid, mid, eid)?;
+        // A private child is intentionally absent from the conversation
+        // list. The originating review can follow its own precise receipt,
+        // without gaining access to any of the child's other inputs.
+        let own_transfer = run["input"]["source"] == "loom"
+            && run["input"]["type"] == "matter.review"
+            && run["input"]["wakeup_id"].is_string()
+            && run["input"]["id"] == eid
+            && receipt["source_session_id"] == sid;
+        if !own_transfer
+            && !rows
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|m| m["matter_id"] == mid))
+        {
+            bail!("not found: Matter")
+        }
+        if let Some(fields) = receipt.as_object_mut() {
+            fields.retain(|k, _| {
+                matches!(
+                    k.as_str(),
+                    "matter_id"
+                        | "event_id"
+                        | "matter_revision"
+                        | "seq"
+                        | "state"
+                        | "marked"
+                        | "reason"
+                )
+            });
+        }
+        return Ok(receipt);
+    }
     let actor = catalog(cat.get_agent(owner, false, aid))?;
     let can_manage = |id: &str| -> Result<bool> {
         Ok((!granted(&actor) || granted(&run["agent_snapshot"]))
             && catalog(cat.elevated(&actor, id))?)
     };
     let full = can_manage(s(call, "tool_id")?)?;
-    let args = &call["arguments"];
     let mut request = args.clone();
     let mut key = cid;
     let mut expected = Value::Null;
@@ -42,6 +146,28 @@ pub(super) async fn invoke(app: &App, w: &Work, dir: &Value, call: &Value) -> Re
     let op = request["operation"].as_str().unwrap_or("").to_owned();
     let view = request["view"].as_str().unwrap_or("").to_owned();
     let mut target = request["target"].as_str().map(String::from);
+    if resource == "agent" && action == "inspect" && matches!(view.as_str(), "ingress" | "usage") {
+        if target.as_deref().is_some_and(|t| t != "self" && t != aid) {
+            bail!("Use target=self")
+        }
+        if view == "usage" {
+            let mut summary =
+                app.db
+                    .session_usage(owner, &app.db.get(owner, "session", sid)?, &actor)?;
+            if let Some(obj) = summary.as_object_mut() {
+                obj.remove("runs");
+                obj.remove("suggestions");
+            }
+            return Ok(json!({"scope":"current_session","usage":summary}));
+        }
+        return events::ingress(app, &actor, run, &request).await;
+    }
+    if (resource == "matter" && op == "watch_event" && matches!(action, "preview" | "apply"))
+        || (action == "control"
+            && matches!(op.as_str(), "pause_watch" | "resume_watch" | "stop_watch"))
+    {
+        return events::manage(app, &actor, run, action, key, &request, &expected).await;
+    }
     if let Some(name) = &target
         && !(action == "apply" && resource == "agent" && op == "create")
         && (resource == "agent" && matches!(action, "inspect" | "preview" | "apply" | "dispatch")
@@ -71,9 +197,15 @@ pub(super) async fn invoke(app: &App, w: &Work, dir: &Value, call: &Value) -> Re
         } else {
             json!([aid])
         };
-        Ok(app
-            .db
-            .local_session_action(owner, &agents, action, arg, key, app.cfg.max_rounds)?)
+        Ok(app.db.local_session_action(
+            owner,
+            &agents,
+            (!full).then_some(run),
+            action,
+            arg,
+            key,
+            app.cfg.max_rounds,
+        )?)
     };
     match action {
         "inspect" => {
@@ -135,7 +267,7 @@ pub(super) async fn invoke(app: &App, w: &Work, dir: &Value, call: &Value) -> Re
                     let manage_agents =
                         can_manage("remote_agent.preview")? && can_manage("remote_agent.apply")?;
                     return Ok(
-                        json!({"capability_mode":actor["capability_mode"],"can_manage_agents":manage_agents,"models":own("capabilities",&json!({"kind":"model"}))?,"next":"Use capability/apps, runtime/plugins or view docs for details."}),
+                        json!({"capability_mode":actor["capability_mode"],"work_mode":actor["work_mode"].as_str().unwrap_or("session"),"can_manage_agents":manage_agents,"models":own("capabilities",&json!({"kind":"model"}))?,"next":"Use capability/apps, runtime/plugins or view docs for details."}),
                     );
                 }
                 "session" | "run" => return scoped("inspect", &request),

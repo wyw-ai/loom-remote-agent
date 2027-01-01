@@ -142,10 +142,22 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
         .db
         .get(s(run, "owner")?, "session", s(run, "session_id")?)?;
     let args = &call["arguments"];
-    if run["context_branch"].is_object()
-        || call["entry"] != "direct"
-        || call["batch_size"].as_u64().unwrap_or(1) > 1
-    {
+    if run["context_branch"].is_object() || call["entry"] != "direct" {
+        bail!("call access alone in the original session")
+    }
+    if call["batch_size"].as_u64().unwrap_or(1) > 1 {
+        // A read-only confirmation cannot change the selection under its siblings.
+        // Keep actual grants, behavior changes and approvals serialized.
+        if args["operation"].as_str().unwrap_or("acquire") == "acquire"
+            && args.get("description").is_none()
+            && args.get("request_id").is_none()
+            && !crate::catalog::Catalog::local_access(args)
+            && !crate::catalog::Catalog::fixed_access(run, &session)
+            && let Ok((_, _, receipt)) = app.catalog.access_plan(run, &session, call)
+            && receipt["unchanged"] == true
+        {
+            return Ok(receipt);
+        }
         bail!("call access alone in the original session")
     }
     if args["description"].is_string() {
