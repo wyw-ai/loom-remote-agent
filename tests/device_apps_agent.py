@@ -78,8 +78,8 @@ def exercise(model, api, wait, host, publisher, versions, endpoint, viewer):
     def installed():
         return [p for p in api(endpoint + "list_apps", {})["apps"] if p["name"] == APP]
 
-    def preview(sid):
-        return api("agents/assistant/tools/preview", {"session_id": sid})
+    def tools():
+        return api("agents/assistant/tools")
 
     def remove():
         for instance in api(endpoint + "list_instances", {})["instances"]:
@@ -105,8 +105,8 @@ def exercise(model, api, wait, host, publisher, versions, endpoint, viewer):
             for _ in range(2)
         ]
         for session in (sid, other):
-            assert api("sessions/" + session)["selection"] == []
-            assert not any(tool.get("source") == "oi" for tool in preview(session))
+            assert "selection" not in api("sessions/" + session)
+        assert not any(tool.get("source") == "oi" for tool in tools())
 
         event = api("events", {"content": f"Install {APP} {version} on my authorized device."})
         rid = api("events/" + event["id"] + "/deliveries", {
@@ -163,24 +163,24 @@ def exercise(model, api, wait, host, publisher, versions, endpoint, viewer):
         # Same device and publication, independent grants and selections.
         candidate, = [row for row in api("agents/other/capabilities?all=true") if row["ref"] == instance["ref"]]
         single = {"ref": candidate["ref"], "actions":[candidate["actions"][0]["id"]]}
-        api("agents/other", {"allowed_selection":[single]}, method="PATCH")
-        peer = api("sessions", {"agent_id":"other","selection":[single]})
-        assert peer["selection"] == [single] and len(apps("other")[0]["actions"]) == 1
+        api("agents/other", {"allowed_selection":[single], "default_selection":[single]}, method="PATCH")
+        peer = api("sessions", {"agent_id":"other"})
+        assert "selection" not in peer and len(apps("other")[0]["actions"]) == 1
         assert not api("agents/other").get("grants", {}).get("device_apps")
-        api("agents/other", {"allowed_selection":[]}, method="PATCH")
+        api("agents/other", {"allowed_selection":[], "default_selection":[]}, method="PATCH")
         assert not apps("other") and apps() == [instance]
         assert instance["instance_ref"] == receipt["instance_ref"] and receipt["instance_revision"]
-        selection, = api("sessions/" + sid)["selection"]
+        selection, = api("agents/assistant")["default_selection"]
+        assert run["selection"] == [selection]
         assert selection["ref"] == instance["ref"]
         assert set(selection["actions"]) == {op["action"] for op in receipt["tools"]}
-        assert api("sessions/" + other)["selection"] == []
-        assert not any(t.get("capability_ref") == instance["ref"] for t in preview(other))
-        selected = [t for t in preview(sid) if t.get("capability_ref") == instance["ref"]]
+        assert "selection" not in api("sessions/" + other)
+        selected = [t for t in tools() if t.get("capability_ref") == instance["ref"]]
         assert selected and {t["binding"]["member"] for t in selected} == set(selection["actions"])
         assert {t["model_name"] for t in selected} == {t["name"] for t in receipt["tools"]}
         assert all(t["binding"]["expected_revision"] == receipt["instance_revision"] for t in selected)
         print("PASS Agent", "approved" if review_required else "delegated",
-              APP, version, "same Run refresh; other Session unselected", flush=True)
+              APP, version, "same Run refresh and Agent defaults", flush=True)
 
     assert not installed() and not apps()
     for version, reviewed in [(versions[0], False), (versions[-1], True)]:

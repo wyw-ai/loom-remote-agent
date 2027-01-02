@@ -66,8 +66,8 @@ class OperationFollowUp(unittest.TestCase):
             api("POST", "agents", {"id": "example"})
             rows = eventually(lambda: api("GET", "agents/example/capabilities?all=true", token="admin-token"))
             choice = [{"ref": next(r["ref"] for r in rows if r["app"] == "sample")}]
-            api("PATCH", "agents/example", {"allowed_selection": choice}, token="admin-token")
-            first, other = [api("POST", "sessions", {"agent_id": "example", "selection": choice})["id"]
+            api("PATCH", "agents/example", {"allowed_selection": choice, "default_selection": choice}, token="admin-token")
+            first, other = [api("POST", "sessions", {"agent_id": "example"})["id"]
                             for _ in range(2)]
             original = ra.send(first, "install and verify")["run_id"]
             run = ra.wait(original, timeout=10)
@@ -84,9 +84,7 @@ class OperationFollowUp(unittest.TestCase):
             forged.exception.close()
 
             def select(tools):
-                session = api("GET", f"sessions/{first}")
-                api("PATCH", f"sessions/{first}", {
-                    "selection": tools, "expected_revision": session["revision"]})
+                api("PATCH", "agents/example", {"default_selection": tools}, token="admin-token")
 
             # A temporary revocation must suspend polls, including when the
             # original action remains in the Agent's allowed selection.

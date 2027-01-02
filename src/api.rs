@@ -48,41 +48,6 @@ fn bad(msg: impl Into<String>) -> ApiError {
 fn deny() -> ApiError {
     ApiError(StatusCode::FORBIDDEN, "permission denied".into())
 }
-fn prepare_choices(
-    app: &App,
-    owner: &str,
-    previous: Option<&Value>,
-    body: &mut Value,
-) -> Result<(), ApiError> {
-    let agent_id = body["agent_id"]
-        .as_str()
-        .or_else(|| previous.and_then(|s| s["agent_id"].as_str()));
-    let Some(id) = agent_id else {
-        if ["selection", "workspace", "workspaces", "services"]
-            .iter()
-            .any(|k| body.get(*k).is_some())
-        {
-            return Err(bad("selecting resources requires a Session Agent"));
-        }
-        return Ok(());
-    };
-    let agent = app
-        .catalog
-        .get_agent(owner, false, id)
-        .map_err(catalog_err)?;
-    let previous = previous.filter(|s| s["agent_id"] == id);
-    let selection = app
-        .catalog
-        .prepare_selection(&agent, previous, body)
-        .map_err(catalog_err)?;
-    let target = body
-        .as_object_mut()
-        .ok_or_else(|| bad("expected Session options"))?;
-    for (key, value) in selection.as_object().unwrap() {
-        target.insert(key.clone(), value.clone());
-    }
-    Ok(())
-}
 fn catalog_err(s: String) -> ApiError {
     let v = s.to_lowercase();
     let code = if v.contains("forbidden") || v.contains("permission") || v.contains("authorized") {
@@ -622,30 +587,21 @@ async fn route(
                         .elevated(a, &format!("remote_agent.{action}"))
                         .map_err(catalog_err)?
                 };
-                let allowed = if local {
-                    app.catalog.tools(o, false, id).ok().is_some_and(|tools| {
-                        tools.as_array().is_some_and(|rows| {
-                            rows.iter().any(|tool| {
+                let allowed = app.catalog.tools(o, false, id).ok().is_some_and(|tools| {
+                    tools.as_array().is_some_and(|rows| {
+                        rows.iter().any(|tool| {
+                            if local {
                                 tool["source"] == "builtin"
                                     && tool["id"] == format!("remote_agent.{action}")
-                            })
+                            } else {
+                                tool["source"] == "oi"
+                                    && db.can_manage(
+                                        o, id, action, resource, operation, target, field, tool,
+                                    )
+                            }
                         })
                     })
-                } else {
-                    app.catalog
-                        .preview_selection(a, None, &json!({}))
-                        .ok()
-                        .is_some_and(|tools| {
-                            tools.as_array().is_some_and(|rows| {
-                                rows.iter().any(|tool| {
-                                    tool["source"] == "oi"
-                                        && db.can_manage(
-                                            o, id, action, resource, operation, target, field, tool,
-                                        )
-                                })
-                            })
-                        })
-                };
+                });
                 if allowed {
                     matches.push(json!({"id":id,"name":a["name"]}));
                 }
@@ -679,9 +635,7 @@ async fn route(
             .map_err(catalog_err),
         ("GET", ["agents", id, "tools"]) => {
             if !q.is_empty() {
-                return Err(bad(
-                    "use POST tools/preview with selection to preview a Session",
-                ));
+                return Err(bad("Agent tools take no query parameters"));
             }
             app.catalog.tools(o, who.admin, id).map_err(catalog_err)
         }
@@ -693,34 +647,12 @@ async fn route(
             .catalog
             .capabilities_for(o, who.admin, id, q.get("all").is_some_and(|s| s == "true"))
             .map_err(catalog_err),
-        ("POST", ["agents", id, "tools", "preview"]) => {
-            let agent = app
-                .catalog
-                .get_agent(o, who.admin, id)
-                .map_err(catalog_err)?;
-            let previous = if let Some(sid) = body.get("session_id") {
-                let session = db.get(
-                    o,
-                    "session",
-                    sid.as_str().ok_or_else(|| bad("invalid Session ID"))?,
-                )?;
-                if session["agent_id"] != *id {
-                    return Err(deny());
-                }
-                Some(session)
-            } else {
-                None
-            };
-            app.catalog
-                .preview_selection(&agent, previous.as_ref(), &body)
-                .map_err(catalog_err)
-        }
         ("GET", ["workspace-managers"]) => {
             if !who.admin {
                 return Err(deny());
             }
             app.catalog
-                .workspace_managers(o, &db.list(o, "session", None)?)
+                .workspace_managers(o, &db.workspace_sessions(o)?)
                 .map_err(catalog_err)
         }
         ("POST", ["workspace-managers", instance, instance_ref, action]) => {
@@ -738,7 +670,7 @@ async fn route(
                 crate::catalog::Catalog::link_sessions(
                     instance,
                     &mut result,
-                    &db.list(o, "session", None)?,
+                    &db.workspace_sessions(o)?,
                 );
             }
             Ok(result)
@@ -750,33 +682,34 @@ async fn route(
             {
                 return Err(bad("Session ancestry is assigned by the host"));
             }
-            let explicit = body.get("selection").is_some();
-            prepare_choices(app, o, None, &mut body)?;
-            if explicit {
-                body["_selection_version"] = json!("explicit");
+            if let Some(id) = body["agent_id"].as_str() {
+                app.catalog.get_agent(o, false, id).map_err(catalog_err)?;
             }
             Ok(crate::store::native::session_doc(
                 &db.create_session(o, body)?,
             ))
         }
         ("PATCH", ["sessions", sid]) => {
-            let session = db.get(o, "session", sid)?;
             if !body.as_object().is_some_and(|b| {
-                !b.is_empty()
-                    && b.keys()
-                        .all(|k| matches!(k.as_str(), "selection" | "title" | "expected_revision"))
+                b.keys()
+                    .all(|k| matches!(k.as_str(), "title" | "expected_revision"))
             }) {
-                return Err(bad("Session PATCH expects title or selection"));
+                return Err(bad(
+                    "Session PATCH only accepts title and expected_revision",
+                ));
             }
-            if body.get("selection").is_some() && !body["expected_revision"].is_string() {
-                return Err(bad("Session selection requires expected_revision"));
-            }
-            // A title-only edit must not pin the inherited Chat selection.
-            if body.get("selection").is_some() {
-                prepare_choices(app, o, Some(&session), &mut body)?;
-            }
+            let title = body["title"]
+                .as_str()
+                .ok_or_else(|| bad("expected title text"))?;
+            let revision = body
+                .get("expected_revision")
+                .map(|v| {
+                    v.as_str()
+                        .ok_or_else(|| bad("expected_revision must be a string"))
+                })
+                .transpose()?;
             Ok(crate::store::native::session_doc(
-                &db.select_resources(o, sid, &session, &body)?,
+                &db.rename_session(o, sid, title, revision)?,
             ))
         }
         ("GET", ["context", "joins", jid]) if !who.source || who.admin => {
@@ -1144,13 +1077,6 @@ async fn route(
         ("GET", ["sessions", s, "operation-state"]) => Ok(db.operation_state(o, s)?),
         ("GET", ["sessions", s, "context", "items"]) => Ok(db.history(o, s)?),
         ("POST", ["sessions", s, "branches"]) => {
-            let source = db.get(o, "session", s)?;
-            let explicit =
-                body.get("selection").is_some() || source.get("_selection_version").is_some();
-            prepare_choices(app, o, Some(&source), &mut body)?;
-            if explicit {
-                body["_selection_version"] = json!("explicit");
-            }
             let at = body["at"]
                 .as_u64()
                 .or_else(|| body["at"].as_str()?.parse().ok())
@@ -1158,6 +1084,7 @@ async fn route(
             Ok(db.branch(o, s, at as usize, body)?)
         }
         ("POST", ["sessions", s, "context", "previews"]) => {
+            crate::store::validate_session_options(&body)?;
             db.ensure_independent_session(o, s)?;
             let session = db.get(o, "session", s)?;
             crate::engine::preview(

@@ -8,7 +8,6 @@ const SESSION_FIELDS: &[&str] = &[
     "agent_id",
     "title",
     "created_at",
-    "selection",
     "revision",
 ];
 fn project(doc: &Value, fields: &[&str]) -> Value {
@@ -22,21 +21,19 @@ fn project(doc: &Value, fields: &[&str]) -> Value {
     out
 }
 
-pub(crate) fn session_doc(doc: &Value) -> Value {
-    let mut result = doc.clone();
+fn session_revision(doc: &Value) -> String {
     let identity = json!([
         doc["id"],
         doc["agent_id"],
         doc["owner"],
         doc["created_at"],
-        doc["title"],
-        doc["selection"],
-        doc["_selection_version"]
+        doc["title"]
     ]);
-    result["revision"] = format!("s-{:x}", Sha256::digest(identity.to_string())).into();
-    if let Some(obj) = result.as_object_mut() {
-        obj.remove("_selection_version");
-    }
+    format!("s-{:x}", Sha256::digest(identity.to_string()))
+}
+pub(crate) fn session_doc(doc: &Value) -> Value {
+    let mut result = doc.clone();
+    result["revision"] = session_revision(doc).into();
     result
 }
 
@@ -71,51 +68,22 @@ fn run_in(c: &Connection, entry: &Value, id: &str) -> Result<Value> {
     Ok(run)
 }
 impl Store {
-    pub(crate) fn select_resources_in(
+    pub(crate) fn rename_session_in(
         c: &Connection,
         owner: &str,
         sid: &str,
-        before: &Value,
-        next: &Value,
+        title: &str,
+        expected_revision: Option<&str>,
     ) -> Result<Value> {
         crate::store::matter::forks::ensure_independent(c, owner, sid)?;
         let mut session = load(c, owner, "session", sid)?;
-        let revision = session_doc(&session)["revision"].clone();
-        if next
-            .get("expected_revision")
-            .is_some_and(|r| r != &revision)
-            || before
-                .get("revision")
-                .is_some_and(|r| r.as_str().is_some_and(|s| s.starts_with("s-")) && r != &revision)
-        {
+        if expected_revision.is_some_and(|r| r != session_revision(&session)) {
             return Err(StoreError::Conflict(
                 "Session revision changed; reload and retry".into(),
             ));
         }
-        // Explicitly selecting the current defaults (including []) fixes the
-        // Chat Session's scope even when the values happen to match today.
-        let selecting = next.get("selection").is_some();
-        let mut changed = selecting && session.get("_selection_version").is_none();
-        for key in ["selection", "title"] {
-            if session[key] != before[key] {
-                return Err(StoreError::Conflict(
-                    "Session selection changed; reload and retry".into(),
-                ));
-            }
-            if let Some(v) = next.get(key)
-                && session.get(key) != Some(v)
-            {
-                if key == "title" && !v.is_string() {
-                    return Err(invalid("expected title text"));
-                }
-                changed = true;
-                session[key] = v.clone();
-            }
-        }
-        if changed {
-            if selecting {
-                session["_selection_version"] = id("selection").into();
-            }
+        if session["title"] != title {
+            session["title"] = title.into();
             save(c, "session", &session)?;
         }
         Ok(session)
@@ -220,63 +188,39 @@ impl Store {
                 SESSION_FIELDS,
             )),
             "session.create" | "session.update" => {
-                let (before, patch, agent) = if action == "session.create" {
+                let (before, agent) = if action == "session.create" {
                     check_target(entry, field(args, "agent_id")?)?;
-                    (
-                        None,
-                        args.get("desired").unwrap_or(&Value::Null),
-                        args["agent_id"].clone(),
-                    )
+                    (None, args["agent_id"].clone())
                 } else {
                     let old = session_in(c, entry, field(args, "session_id")?)?;
-                    let patch = &args["desired"];
-                    if !patch.as_object().is_some_and(|map| {
-                        !map.is_empty()
-                            && map
-                                .keys()
-                                .all(|k| matches!(k.as_str(), "title" | "selection"))
-                    }) {
-                        return Err(invalid("unexpected session patch"));
-                    }
                     let aid = old["agent_id"].clone();
-                    (Some(old), patch, aid)
+                    (Some(old), aid)
                 };
-                if patch.as_object().is_some_and(|map| {
-                    map.keys()
-                        .any(|k| !matches!(k.as_str(), "title" | "selection"))
+                let mut next = args.get("desired").cloned().unwrap_or_else(|| json!({}));
+                if !next.as_object().is_some_and(|map| {
+                    map.iter().all(|(k, v)| k == "title" && v.is_string())
+                        && (before.is_none() || map.contains_key("title"))
                 }) {
-                    return Err(invalid("unexpected session option"));
+                    return Err(invalid("Session changes only accept a text title"));
                 }
                 let catalog = self.catalog.as_ref().ok_or(StoreError::NotFound)?;
                 let snapshot = catalog
                     .get_agent(owner, false, agent.as_str().ok_or(StoreError::NotFound)?)
                     .map_err(from_catalog)?;
-                let mut next = if before.is_some() && patch.get("selection").is_none() {
-                    json!({})
-                } else {
-                    catalog
-                        .prepare_selection(&snapshot, before.as_ref(), patch)
-                        .map_err(from_catalog)?
-                };
-                if let Some(title) = patch.get("title") {
-                    if !title.is_string() {
-                        return Err(invalid("expected title text"));
-                    }
-                    next["title"] = title.clone();
-                }
-                let current = before.as_ref().map(session_doc);
                 if preview {
                     return Ok(
-                        json!({"agent_id":agent, "revision":current.map(|s|s["revision"].clone()), "changes":next,"agent_revision":snapshot["revision"]}),
+                        json!({"agent_id":agent, "revision":before.as_ref().map(session_revision), "changes":next,"agent_revision":snapshot["revision"]}),
                     );
                 }
-                let session = if let Some(before) = before {
-                    next["expected_revision"] = args["expected_revision"].clone();
-                    Self::select_resources_in(c, owner, field(args, "session_id")?, &before, &next)?
+                let session = if before.is_some() {
+                    Self::rename_session_in(
+                        c,
+                        owner,
+                        field(args, "session_id")?,
+                        next["title"].as_str().unwrap(),
+                        Some(field(args, "expected_revision")?),
+                    )?
                 } else {
-                    if patch.get("selection").is_some() {
-                        next["_selection_version"] = id("selection").into();
-                    }
                     next["agent_id"] = agent;
                     create_session_in(c, owner, next)?
                 };

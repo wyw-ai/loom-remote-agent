@@ -183,7 +183,6 @@ impl Catalog {
     pub(crate) fn document_index(
         &self,
         run: &Value,
-        session: &Value,
         directory: &[Value],
         host: Option<&str>,
     ) -> R<Index> {
@@ -191,13 +190,12 @@ impl Catalog {
             .iter()
             .find(|t| t["source"] == "builtin" && t["id"] == NAME)
             .ok_or("forbidden: documentation unavailable")?;
-        let scoped = Self::effective_session(run, session)?;
         let access::Visibility {
             agent,
             members,
             public_guides,
             ..
-        } = self.document_members(run, &scoped)?;
+        } = self.document_members(run)?;
         let mut sources = self.documentation_sources(&agent)?;
         if sources.is_empty() || pinned["revision"] != revision(&sources) {
             return Err("conflict: documentation directory changed".into());
@@ -207,7 +205,7 @@ impl Catalog {
             .filter(|t| t["source"] == "oi")
             .filter_map(|t| Some((t["id"].as_str()?, t)))
             .collect();
-        let decisions=self.tool_overrides(&agent)?;
+        let decisions = self.tool_overrides(&agent)?;
         for t in members {
             let b = &t["binding"];
             if host.is_some_and(|h| b["host"] != h) {
@@ -227,7 +225,7 @@ impl Catalog {
                 ]
                 .iter()
                 .all(|k| old[*k] == t[*k])
-            }) && array(&scoped["selection"]).any(|choice| {
+            }) && array(&run["selection"]).any(|choice| {
                 choice["ref"] == t["capability_ref"]
                     && choice.get("actions").is_none_or(|a| includes(a, member))
             });
@@ -242,7 +240,9 @@ impl Catalog {
                 .or_default();
             allowed.visible.insert(member.to_owned());
             if !active
-                || decisions.get(&(string(&t,"capability_ref")?.to_owned(),member.to_owned())).is_some_and(|s|s!="allow")
+                || decisions
+                    .get(&(string(&t, "capability_ref")?.to_owned(), member.to_owned()))
+                    .is_some_and(|s| s != "allow")
                 || t["requires_approval"] == true
                 || t["approval"] == "required"
                 || Self::check_access_binding(run, &t).is_err()

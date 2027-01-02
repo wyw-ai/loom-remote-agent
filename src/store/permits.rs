@@ -409,10 +409,6 @@ impl Store {
                 return Ok(serde_json::from_str(&v)?);
             }
             let o = origin(c, run)?.ok_or_else(|| conflict("no trusted original message"))?;
-            // Check the actual pending tool before consuming the reply, including
-            // requests made before the external selection became fixed.
-            let session = load(c, owner, "session", field(run, "session_id")?)?;
-            let fixed = crate::catalog::Catalog::fixed_access(run, &session);
             let mut row = if let Some(rid) = rid {
                 let entries = rows(c, owner, agent)?;
                 let mut matching = entries
@@ -428,9 +424,6 @@ impl Store {
                     return Err(conflict(
                         "ambiguous reply; review the pending tools in settings",
                     ));
-                }
-                if v["ref"] != BEHAVIOR && fixed && !crate::catalog::Catalog::local_access(v) {
-                    return Err(conflict("fixed external selection"));
                 }
                 claim_evidence(c, owner, &o, Some(&v["proposal"]), cid)?;
                 v.clone()
@@ -450,9 +443,6 @@ impl Store {
                             && r["actions"] == args["actions"]
                     })
                     .ok_or(StoreError::NotFound)?;
-                if fixed && !crate::catalog::Catalog::local_access(tool) {
-                    return Err(conflict("fixed external selection"));
-                }
                 claim_evidence(c, owner, &o, None, cid)?;
                 current(
                     c,

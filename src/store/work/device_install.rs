@@ -92,7 +92,7 @@ impl Store {
             check_review(&call, &run, selection, &receipt)?;
             let current = load(c, owner, "session", sid)?;
             if current["agent_id"] != agent
-                || ["id", "agent_id", "selection", "_selection_version"]
+                || ["id", "agent_id"]
                     .iter()
                     .any(|k| current[*k] != session[*k])
             {
@@ -121,12 +121,6 @@ impl Store {
                 .device_toolset_id(field(review, "instance")?, field(review, "instance_ref")?)
                 .map_err(StoreError::Conflict)?;
             check_publication(c, &key, selection)?;
-            // Automatic activation must not turn a following Session into a
-            // user-pinned selection. The preview already rejected fixed Sessions.
-            let mut next = current.clone();
-            next["selection"] = selection["selection"].clone();
-            save(c, "session", &next)?;
-            run["selection"] = selection["selection"].clone();
             refresh_tools(c, &mut run, cid, selection, &mut receipt["refresh"])?;
             catalog
                 .save_install_agent(c, &updated, review)

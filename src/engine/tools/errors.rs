@@ -167,7 +167,7 @@ pub(in crate::engine) fn model_result(error: &Value) -> Value {
         "DELEGATE_DENIED" => "Stop retrying this delegation. Check the current authorization and available operations. If the result is optional, continue with the evidence already obtained. Otherwise report what is missing.".into(),
         "BUSY" => "Another operation is in progress. Check its status first. Serialize requests for the same resource and avoid repeating a submitted change.".into(),
         "TOOL_NOT_IN_DIRECTORY" => {
-            "Do not retry this call in Lua. For direct=true, call the exact name as a top-level function on the next request. If unsure, use top-level search_tools when offered. For Lua tools, check the exact name with tools.search or tools.describe before using tools.call or tools.parallel. Check the Session selection if needed.".into()
+            "Do not retry this call in Lua. For direct=true, call the exact name as a top-level function on the next request. If unsure, use top-level search_tools when offered. For Lua tools, check the exact name with tools.search or tools.describe before using tools.call or tools.parallel. Check the Agent tool settings if needed.".into()
         }
         "INVALID_ARGUMENT" | "INVALID_ARGUMENTS" if error["code"] == "PROGRAM_ERROR" => {
             "Check tools.describe(name).input_schema and supply all required fields before calling again. If arguments is required, use {arguments={key='value'}} with all app fields inside, even for {arguments={}}. Only the routing target goes outside.".into()
@@ -362,7 +362,7 @@ mod tests {
                 out["error"]["message"]
                     .as_str()
                     .unwrap()
-                    .contains("Session selection")
+                    .contains("Agent tool settings")
             );
             assert!(!out.to_string().contains("secret"));
         }
@@ -370,7 +370,7 @@ mod tests {
             &json!({"code":"PROGRAM_ERROR","message":"request failed: \"FORBIDDEN\""}),
         );
         assert!(denied.to_string().contains("FORBIDDEN"));
-        assert!(!denied.to_string().contains("Session selection"));
+        assert!(!denied.to_string().contains("Agent tool settings"));
     }
 
     #[test]

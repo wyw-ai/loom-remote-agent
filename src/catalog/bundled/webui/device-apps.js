@@ -765,7 +765,7 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
         if (result.restarted?.length) message += '。已重启 ' + result.restarted.join('、');
       }
       if (result.retained_packages?.length) message += '。保留 ' + result.retained_packages.join('、');
-      if (result.refresh === 'ready') message += '。「' + context.agentName + '」已获授权，已有会话保留原选择。';
+      if (result.refresh === 'ready') message += '。「' + context.agentName + '」已获授权，已有和新建的会话、事项都可使用。';
       else if (result.refresh === 'available') message += '。已发布到当前账号。「' + context.agentName + '」尚未获授权，可按需申请，也可在「行为规则」中放行。';
       else if (result.refresh === 'pending') message += '。设备操作已完成，等待应用目录同步，请稍后刷新。';
       await context.loadDevice(message);
@@ -813,7 +813,7 @@ window.createLoomDeviceApps = function createLoomDeviceApps({
     if (!pkg && row.kind === 'app') {
       const label = node('label','da-run');
       label.append(run,node('span','','安装后启动实例'));
-      details.append(label, consent, node('p','da-caption','放行后该 Agent 可在所有会话中选用。其他 Agent 可按需申请。'));
+      details.append(label, consent, node('p','da-caption','放行后该 Agent 可在所有会话和事项中使用。其他 Agent 可按需申请。'));
     }
     details.append(receipt);
     let generation = 0, plan;

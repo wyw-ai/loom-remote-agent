@@ -147,12 +147,6 @@ async fn child(app: &App, w: &Work, call: &Value, e: &Envelope) -> Result<Value>
             .authorize_scoped(owner, false, agent, id, &call["directory"], &w.run)
             .map_err(anyhow::Error::msg)?;
         if tool["source"] == "oi" {
-            let current = app.db.get(owner, "session", s(&w.run, "session_id")?)?;
-            let current = crate::catalog::Catalog::effective_session(&w.run, &current)
-                .map_err(anyhow::Error::msg)?;
-            if !super::selected_in_session(&tool, &current) {
-                bail!("forbidden: capability no longer selected in this session")
-            }
             if tool["binding"]["source"]["app"] == "code-mode"
                 && tool["binding"]["source"]["action"] == "execute"
             {
@@ -274,14 +268,10 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
                 // leaves RA. Never pass the Run directory or execution bindings.
                 let agent = s(&w.run, "agent_id")?;
                 let mut local_by_id = std::collections::BTreeMap::new();
-                let mut live = app
+                let live = app
                     .catalog
                     .delegation_directory(owner, agent, &call["directory"], &w.run)
                     .map_err(anyhow::Error::msg)?;
-                let current = app.db.get(owner, "session", s(&w.run, "session_id")?)?;
-                let current = crate::catalog::Catalog::effective_session(&w.run, &current)
-                    .map_err(anyhow::Error::msg)?;
-                super::retain_session_choices(&mut live, &current);
                 let mut routes = ProgramRoutes::new(&app.catalog, &instance, &config);
                 let mut available = Vec::new();
                 for t in &live {

@@ -100,10 +100,9 @@ def run(bundle, folder, stack, browser=False):
     both = [{"ref": options[alias]["ref"]} for alias in ("loom-one", "loom-oi")]
     assert both[0] != both[1]
     ra.api("PATCH", "agents/primary", {"allowed_selection": both, "default_selection": both}, token=admin)
-    sessions = [ra.api("POST", "sessions", {"agent_id": "primary", "selection": [p]})["id"] for p in both]
+    sessions = [ra.api("POST", "sessions", {"agent_id": "primary"})["id"] for _ in both]
     multi = ra.api("POST", "sessions", {"agent_id": "primary"})
-    assert multi["selection"] == both
-    assert not ra.api("POST", "sessions", {"agent_id": "primary", "selection": []})["selection"]
+    assert "selection" not in multi
     print("Two independent projects, one package installation, three sessions", flush=True)
 
     def invoke(sid, name, args):
@@ -122,8 +121,10 @@ def run(bundle, folder, stack, browser=False):
     for sid, alias, tag in zip(sessions, ("loom-one", "loom-oi"), ("ONE-A", "OI-B")):
         cmd = (f"[IO.File]::WriteAllText((Join-Path $PWD 'result.txt'), \"{tag}`n\")" if os.name == "nt"
                else f"printf '{tag}\\n' > result.txt")
+        ra.api("PATCH", "agents/primary", {"default_selection": [{"ref": options[alias]["ref"]}]}, token=admin)
         result = invoke(sid, "exec_command", {"cmd": cmd})
         assert result["exit_code"] == 0, result
+    ra.api("PATCH", "agents/primary", {"default_selection": both}, token=admin)
     for sid, alias, tag in [(sessions[1], "loom-oi", "OI-B"), (sessions[0], "loom-one", "ONE-A")]:
         for active in (sid, multi["id"]):
             assert invoke(active, "read_file", {"target": targets[alias], "path": "result.txt"})["text"] == tag + "\n"
@@ -187,9 +188,10 @@ def run(bundle, folder, stack, browser=False):
         rows = manage("list_workspaces")["workspaces"]
         created = next(p for p in rows if p["name"] == "loom-browser-updated")
         assert sorted(created["apps"]) == sorted(apps) and created["directory"] == "browser"
-        expected = {created["workspace_id"], options["loom-oi"]["workspace_ref"]}
-        assert any({w["ref"].rsplit(":", 1)[-1] for w in s["selection"]} == expected
-                   for s in ra.api("GET", "sessions"))
+        defaults = ra.api("GET", "agents/primary")["default_selection"]
+        created_ref = next(row["ref"] for row in directory() if row["workspace_ref"] == created["workspace_id"])
+        assert {w["ref"] for w in defaults} == {created_ref, both[0]["ref"], both[1]["ref"]}
+        ra.api("PATCH", "agents/primary", {"allowed_selection": both, "default_selection": both}, token=admin)
         manage("delete_workspace", workspace_id=created["workspace_id"])
     # A third workspace is published independently, then enabled a few actions at a time.
     shared = manage("create_workspace", name="Shared", alias="shared", apps=["filesystem", "skills"],
@@ -201,9 +203,8 @@ def run(bundle, folder, stack, browser=False):
     ra.api("PATCH", "agents/primary", {"allowed_selection": both + [limited]}, token=admin)
 
     def select(items):
-        path = "sessions/" + multi["id"]
-        ra.api("PATCH", path, {"selection": items, "expected_revision": ra.api("GET", path)["revision"]})
-        preview = ra.api("POST", "agents/primary/tools/preview", {"session_id": multi["id"]})
+        ra.api("PATCH", "agents/primary", {"default_selection": items}, token=admin)
+        preview = ra.api("GET", "agents/primary/tools")
         return {t["binding"]["member"] for t in preview if t["source"] == "oi" and t["target"] == extra["target"]}
 
     assert select(both + [{"ref": extra["ref"], "actions": ["list_directory"]}]) == {"list_directory"}
@@ -226,13 +227,13 @@ def run(bundle, folder, stack, browser=False):
     manage("stop_workspace", workspace_id=first)
     eventually(lambda: len(ra.api("GET", "agents/primary/workspaces")) == 1)
     stopped = next(p for p in manage("list_workspaces")["workspaces"] if p["workspace_id"] == first)
-    assert {s["id"] for s in stopped["sessions"]} == {sessions[0], multi["id"]}
+    assert {s["id"] for s in stopped["sessions"]} == {*sessions, multi["id"]}
     assert invoke(multi["id"], "read_file", {"target": targets["loom-oi"], "path": "result.txt"})["text"] == "OI-B\n"
     manage("start_workspace", workspace_id=first)
     eventually(lambda: len(ra.api("GET", "agents/primary/workspaces")) == 2)
     manage("delete_workspace", workspace_id=first)
     assert (projects / "one/result.txt").is_file()
-    assert ra.api("GET", "sessions/" + multi["id"])["selection"] == both
+    assert ra.api("GET", "agents/primary")["default_selection"] == both
     print("Verified update, stop, start, delete and unaffected sibling", flush=True)
 
 

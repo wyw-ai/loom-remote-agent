@@ -26,7 +26,7 @@ use super::*;
 impl Store {
     /// at is a one-based inclusive cursor in the stored session history.
     pub fn branch(&self, owner: &str, sid: &str, at: usize, body: Value) -> Result<Value> {
-        expect_object(&body)?;
+        validate_session_options(&body)?;
         self.tx(|c|{
             let source=load(c,owner,"session",sid)?;
             matter::forks::ensure_independent(c,owner,sid)?;
@@ -43,9 +43,6 @@ impl Store {
             let mut doc=body.clone();
             doc.as_object_mut().unwrap().remove("idempotency_key");
             if doc["agent_id"].is_null(){doc["agent_id"]=source["agent_id"].clone()}
-            if doc["agent_id"]==source["agent_id"] && doc.get("selection").is_none() {
-                doc["selection"]=source["selection"].clone();
-            }
             doc["parent_session_id"]=json!(sid);
             let (cut_seq,hash)=matter::forks::manual_cut(c,owner,sid,at)?;
             doc["cut_seq"]=json!(cut_seq);

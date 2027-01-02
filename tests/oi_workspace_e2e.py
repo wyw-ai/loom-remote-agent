@@ -370,7 +370,7 @@ def run(cli, folder, stack):
             LOOM_BROWSER_OI_CALL=trace["oi"],
         )
     admin("PATCH", "agents/reader", {"allowed_selection": [], "default_selection": []})
-    preview = app.api("POST", "agents/reader/tools/preview", {"session_id": reader})
+    preview = app.api("GET", "agents/reader/tools")
     assert not any(t["source"] == "oi" for t in preview)
     assert (
         app.api("GET", "tool-calls/" + image_trace["call"])["oi_call_id"]

@@ -470,7 +470,8 @@ async function check(page) {
   await page.locator('#work-nav.native-root').waitFor();
   assert.equal(await prompt.inputValue(),'切换时保留的工作草稿');
   await page.locator('.agent-row[data-agent-id=old]').click();
-  await page.locator('#workspace-picker').waitFor();
+  await page.locator('#prompt:enabled').waitFor();
+  assert.equal(await page.locator('#workspace-select, #new-session-dialog').count(),0);
   assert.equal(await page.locator('#work-nav').isVisible(),false);
   assert.deepEqual(errors,[]);
 }

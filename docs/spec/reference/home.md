@@ -168,7 +168,7 @@ spec:
 | 配置目标 | 维护入口 | 校验依据 |
 | --- | --- | --- |
 | RA 自身资源、上下文和运行 | [内置工具](contracts.md#builtin-tools)与 [Agent 管理](agent-management.md) | 当前身份、获准操作、资源修订与审计记录 |
-| 外部工作区、Skill 和其他 App | [OI 目录与会话选择](oi-http-workspaces.md) | OIS 当前授权、Agent 范围、Session 选择和来源修订 |
+| 外部工作区、Skill 和其他 App | [OI 目录与 Agent 配置](oi-http-workspaces.md) | OIS 当前授权、Agent 配置、运行绑定和来源修订 |
 | 运行模型提交的 Lua 程序 | [Code Mode 执行器](../architecture/oi-integration.md#code-mode) | 执行器授权与子调用委托分别复核 |
 
 首轮候选分包和 MCP 实例示例仅用于[历史追溯](../../design-review.md#packages)。

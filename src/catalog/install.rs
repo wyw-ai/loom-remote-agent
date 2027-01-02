@@ -67,21 +67,15 @@ impl Catalog {
             "instances":[{"name":string(app,"instance_id")?, "package":string(pkg,"name")?, "exports":app["exports"]}]
         });
         let mut updated = agent.clone();
-        self.admit_members(&mut updated, &review, true, None)?;
+        self.admit_members(&mut updated, &review, true)?;
         self.patch_agent(owner,true,agent_id,json!({
-            "expected_revision":agent["revision"], "allowed_selection":updated["allowed_selection"]
+            "expected_revision":agent["revision"], "allowed_selection":updated["allowed_selection"], "default_selection":updated["default_selection"]
         }))?;
         Ok(())
     }
 
     // UI and Run grants must validate exactly the same published members.
-    fn admit_members(
-        &self,
-        a: &mut Value,
-        review: &Value,
-        device: bool,
-        mut selected: Option<&mut Value>,
-    ) -> R<BTreeSet<String>> {
+    fn admit_members(&self, a: &mut Value, review: &Value, device: bool) -> R<BTreeSet<String>> {
         let instance = string(review, "instance")?;
         let settings = self.get("settings", instance)?;
         let subject = if device {
@@ -92,6 +86,9 @@ impl Catalog {
         let mut added = BTreeSet::new();
         let decisions = self.tool_overrides(a)?;
         a["allowed_selection"] = self.allowed_before_install(a)?;
+        if a.get("default_selection").is_none() {
+            a["default_selection"] = json!([]);
+        }
         for app in array(&review["instances"]).filter(|app| app["exports"].is_object()) {
             let app_name = string(app, "name")?;
             let exports = &app["exports"];
@@ -143,9 +140,7 @@ impl Catalog {
                     ));
                 }
                 extend(&mut a["allowed_selection"], &cap, action)?;
-                if let Some(choices) = selected.as_deref_mut() {
-                    extend(choices, &cap, action)?;
-                }
+                extend(&mut a["default_selection"], &cap, action)?;
             }
         }
         if added.is_empty() {
@@ -218,7 +213,7 @@ impl Catalog {
         }
         if !device {
             let settings = self.get("settings", string(review, "instance")?)?;
-            if !array(&session["selection"]).any(|i| {
+            if !array(&self.default_choices(&a)?).any(|i| {
                 i["ref"].is_string()
                     && i["ref"] == review["management_ref"]
                     && i.get("actions")
@@ -235,15 +230,10 @@ impl Catalog {
                 return Err("conflict: installation scope changed".into());
             }
         }
-        let fixed = Self::fixed_access(&Value::Null, session);
-        if device && fixed {
-            return Err("fixed Session: install from a Session following Agent defaults".into());
-        }
         let old = a.clone();
-        let mut selected = session["selection"].clone();
-        let added = self.admit_members(&mut a, review, device, Some(&mut selected))?;
+        let added = self.admit_members(&mut a, review, device)?;
         self.validate_agent(&a, Some(&old))?;
-        let resolved = self.prepare_selection(&a, Some(session), &json!({"selection":selected}))?;
+        let resolved = json!({"selection": self.default_choices(&a)?});
         let visible = self.project_selection(&a, &resolved, false)?.0;
         if added
             .iter()
@@ -251,9 +241,7 @@ impl Catalog {
         {
             return Err("forbidden: publication outside the current effective scope".into());
         }
-        let mut next = session.clone();
-        next["selection"] = resolved["selection"].clone();
-        Ok((a, next, added.into_iter().collect()))
+        Ok((a, resolved, added.into_iter().collect()))
     }
 
     pub(crate) fn save_install_agent(&self, db: &Connection, a: &Value, review: &Value) -> R<()> {
@@ -275,16 +263,11 @@ impl Catalog {
         &self,
         db: &Connection,
         owner: &str,
-        session: &mut Value,
+        session: &Value,
         review: &Value,
     ) -> R<Value> {
-        let (agent, next, added) = self.admitted_install(owner, session, review, false)?;
+        let (agent, _, added) = self.admitted_install(owner, session, review, false)?;
         self.save_install_agent(db, &agent, review)?;
-        if Self::fixed_access(&Value::Null, session) && next["selection"] != session["selection"] {
-            return Ok(json!({"state":"not_selected","members":added,
-                "next":"Installed for this Agent. This Session has a fixed selection. Select the new actions manually before using them."}));
-        }
-        *session = next;
         Ok(json!({"state":"selected","members":added,"next":"refresh_context"}))
     }
 

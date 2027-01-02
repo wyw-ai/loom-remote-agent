@@ -125,9 +125,10 @@ def run(args, folder, stack):
     assert "hello.txt" in json.dumps(invoke("list_directory", {"path": "."}))
     expanded = scope("list_directory", "read_file")
     admin("PATCH", "agents/reader", {"allowed_selection": expanded})
-    assert ra.api("GET", "sessions/" + sid)["selection"] == limited
-    ra.api("PATCH", "sessions/" + sid, {"selection": expanded,
-        "expected_revision": ra.api("GET", "sessions/" + sid)["revision"]})
+    assert ra.api("GET", "agents/reader")["default_selection"] == limited
+    tools = ra.api("GET", "agents/reader/tools")
+    assert {t["binding"]["member"] for t in tools if t["source"] == "oi"} == {"list_directory"}
+    admin("PATCH", "agents/reader", {"default_selection": expanded})
     assert invoke("read_file", {"path": "hello.txt"})["text"] == marker
     ra.stop()
     ra.start()

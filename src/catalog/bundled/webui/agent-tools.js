@@ -99,8 +99,8 @@ window.LoomAgentTools = async function({agent, admin, read, goToWorkspaces}) {
     const checking = filter === 'live';
     for (const b of filters.children) b.setAttribute('aria-pressed', String(b.dataset.filter === filter));
     explanation.textContent = checking ?
-      '这里显示已保存配置下实际可用的工具。具体会话还会受外部能力选择影响。' :
-      '这里管理额外绑定。默认继承的工具在「基础能力」中开关，关闭后单独绑定也不生效。工具和 Skill 变更从下次运行生效，Agent 可调用 refresh_context 刷新当前运行。';
+      '这里显示此 Agent 在所有会话和事项中可用的工具。' :
+      '这里管理额外绑定。默认继承的工具在「基础能力」中开关，关闭后单独绑定也不生效。工具和 Skill 的更改从下次运行起对所有会话和事项生效。Agent 可调用 refresh_context 刷新当前运行。';
     extra.hidden = checking;
     const sections = new Map();
     for (const row of rows) {

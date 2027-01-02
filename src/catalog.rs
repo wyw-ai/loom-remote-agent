@@ -853,7 +853,7 @@ impl Catalog {
         let a = self.get_agent(owner, admin, agent_id)?;
         self.selected_tools(&a)
     }
-    fn selected_tools(&self, a: &Value) -> R<Value> {
+    pub(crate) fn selected_tools(&self, a: &Value) -> R<Value> {
         let defaults = self.default_choices(a)?;
         let (mut tools, _) = self.project_selection(a, &json!({"selection":defaults}), false)?;
         self.filter_policy(

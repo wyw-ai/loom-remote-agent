@@ -6,7 +6,7 @@ matching official Browser + Code Mode packages. Set LOOM_TEST_BIN and run:
 Use an isolated LOOM_TEST_REDIS_URL, or Go and a sibling loom-oi checkout
 (--oi overrides it) for an ephemeral loopback miniRedis server.
 Add --ui to drive the App/Host pickers with Playwright in an admin browser.
-Set LOOM_PICKER_SCREENSHOTS to save the four selection views locally.
+Set LOOM_PICKER_SCREENSHOTS to save the Agent selection views locally.
 Add --live for DeepSeek (DEEPSEEK_API_KEY required). Only synthetic data is
 sent to the model. No existing OI or RA installation or account is used.
 """
@@ -252,24 +252,24 @@ def selection_checks(ra, rows):
         }, token="admin-token")
     save(scope, scope)
     sid = ra.api("POST", "sessions", {"agent_id": agent})["id"]
-    preview = "agents/" + agent + "/tools/preview"
-    empty = ra.api("POST", "sessions", {"agent_id": agent, "selection": []})
-    assert not any(t["source"] == "oi" for t in ra.api("POST", preview, {"session_id": empty["id"]}))
+    tools = "agents/" + agent + "/tools"
+    assert {t["target"] for t in ra.api("GET", tools) if t["source"] == "oi"} == {"desk-a/loom", "desk-b/browser"}
     for extra in ({"ref": files["ref"]}, {"ref": files["ref"], "actions": ["write_file"]},
                   {"ref": by_target["desk-b/loom"]}, {"ref": by_target["desk-a/browser"]}):
         try:
-            ra.api("POST", "sessions", {"agent_id": agent, "selection": [browser, extra]})
+            save(scope, [browser, extra])
         except HTTPError as e:
             assert e.code in (400, 403, 409, 422), e.code
             e.close()
         else:
             raise AssertionError("accepted an unauthorized choice")
     save(scope, [])
-    assert ra.api("GET", "sessions/" + sid)["selection"] == scope
-    save([browser], [])
-    visible = ra.api("POST", preview, {"session_id": sid})
+    assert "selection" not in ra.api("GET", "sessions/" + sid)
+    assert not any(t["source"] == "oi" for t in ra.api("GET", tools))
+    save([browser], [browser])
+    visible = ra.api("GET", tools)
     assert {t["target"] for t in visible if t["source"] == "oi"} == {"desk-b/browser"}
-    print("PASS explicit empty, grant ceiling, pinned defaults, revocation without substitution", flush=True)
+    print("PASS empty defaults, grant ceiling and revocation without substitution", flush=True)
 
 
 def ui_session(ra, agent, rows):
@@ -281,18 +281,17 @@ def ui_session(ra, agent, rows):
     result = subprocess.run(command, input=json.dumps(args), encoding="utf-8",
                             env={k: v for k, v in os.environ.items() if k != "DEEPSEEK_API_KEY"},
                             stdout=subprocess.PIPE, check=True, timeout=150)
-    sid = json.loads(result.stdout)["session"]
-    session = ra.api("GET", f"sessions/{sid}")
-    assert {x["ref"] for x in session["selection"]} == {r["ref"] for r in rows}
-    inherited = ra.api("POST", "sessions", {"agent_id": agent})
+    updated = json.loads(result.stdout)
+    sid = updated["session"]
+    assert "selection" not in ra.api("GET", f"sessions/{sid}")
     defaults = ra.api("GET", "agents/" + agent)["default_selection"]
-    assert inherited["selection"] == defaults
-    tools = ra.api("POST", "agents/" + agent + "/tools/preview", {"session_id": inherited["id"]})
+    assert defaults == updated["default_selection"]
+    assert {x["ref"] for x in defaults} == {r["ref"] for r in rows}
+    tools = ra.api("GET", "agents/" + agent + "/tools")
     external = [t for t in tools if t["source"] == "oi"]
-    assert {t["target"] for t in external} == {"desk-a/browser", "desk-b/loom"}
-    assert [t["binding"]["member"] for t in external if t["target"] == "desk-b/loom"] == ["read_file"]
+    assert {t["target"] for t in external} == {r["target"] for r in rows}
     assert any(t["binding"]["member"] == "navigate" for t in external)
-    print("PASS App and Host views in Agent and Session, effective default scope verified", flush=True)
+    print("PASS App and Host views and effective Agent defaults verified", flush=True)
     return sid
 
 
@@ -418,11 +417,9 @@ def deepseek(ra, peer, base, proofs, sid=None):
         assert proofs[src] in output and proofs[dst] not in output and title in output, "proofs not reported"
         print(f"PASS DeepSeek {src} read, {dst} browse, both random proofs confirmed", flush=True)
 
-    # The UI default deliberately selects just one file source. Ask the
-    # ambiguous question in a fresh Session with BOTH projects and no history.
-    current = ra.api("GET", "agents/live")
-    session = ra.api("POST", "sessions", {"agent_id": "live", "selection": current["allowed_selection"]})
-    assert len(session["selection"]) == 4
+    # Both projects are enabled. Use a fresh conversation with no prior context.
+    assert len(ra.api("GET", "agents/live")["default_selection"]) == 4
+    session = ra.api("POST", "sessions", {"agent_id": "live"})
     result, calls = run(ra, "live", "帮我读一下 loom 工作区中的 README.md，把里面的编号告诉我。", session["id"])
     assert not any(source(c) for c in calls), "chose a device without clarification"
     assert (result["status"] == "waiting" and any(c["tool_id"] == "ask_user" for c in calls)

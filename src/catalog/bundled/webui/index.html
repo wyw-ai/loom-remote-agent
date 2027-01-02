@@ -184,19 +184,7 @@
             </button>
           </div>
         </form>
-        <div id="workspace-picker" hidden>
-          <button id="workspace-select" type="button" aria-haspopup="dialog" aria-controls="new-session-dialog">
-            <span id="workspace-scope"></span>
-            <span class="resource-item" id="workspace-projects" hidden>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h5l2.5 3H19a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 3h18"/></svg>
-              <span class="resource-label">能力</span>
-              <span id="workspace-names"></span>
-              <span id="workspace-extra" hidden></span>
-            </span>
-            <span id="workspace-warning" hidden></span>
-            <span class="resource-change"><span id="workspace-action">更改</span></span>
-          </button>
-        </div>
+        <div id="agent-workspaces" hidden></div>
         <details id="run-directory" hidden>
           <summary>本轮生效工具</summary>
           <div id="run-tools"></div>
@@ -221,29 +209,6 @@
     </main>
   </div>
   <dialog id="desk-dialog"><form id="desk-form"></form></dialog>
-  <dialog id="new-session-dialog" aria-labelledby="new-session-title">
-    <form method="dialog">
-      <div class="dialog-heading">
-        <h2 id="new-session-title">新建会话</h2>
-        <button id="new-session-close" class="icon-button" type="button" aria-label="关闭"><span class="icon icon-close" aria-hidden="true"></span></button>
-      </div>
-      <div class="session-setup">
-        <div class="session-agent-row">
-          <div id="new-session-agent"></div>
-          <button id="session-agent-access" type="button" class="desk-link" aria-haspopup="dialog" aria-controls="desk-dialog">设置 Agent 范围与默认项</button>
-        </div>
-        <p id="session-scope-note">在 Agent 允许范围内，选择本会话使用的应用和工作区。</p>
-        <div id="new-session-workspace" aria-describedby="new-session-hint"></div>
-        <div id="new-session-hint" role="status"></div>
-        <button id="new-session-retry" type="button" class="desk-link" hidden>重新加载</button>
-        <button id="new-session-manage" type="button" class="desk-link" hidden>管理设备与工作区</button>
-      </div>
-      <div class="dialog-actions">
-        <button id="new-session-cancel" class="desk-button" type="button">取消</button>
-        <button id="new-session-create" class="desk-button primary" type="submit" value="create" disabled>创建</button>
-      </div>
-    </form>
-  </dialog>
   <dialog id="new-agent-dialog" aria-labelledby="new-agent-title">
     <form id="new-agent-form">
       <div class="dialog-heading">
@@ -269,7 +234,7 @@
             <input id="new-agent-rounds" name="max_rounds" value="-1" placeholder="-1" inputmode="numeric" autocomplete="off" aria-describedby="new-agent-rounds-hint">
           </div>
           <div class="new-agent-capabilities">
-            <p>默认使用标准能力。基础工具和自己接入的应用可直接使用，其他工具按需申请。放行后所有会话通用。</p>
+            <p>默认使用标准能力。基础工具和自己接入的应用可直接使用，其他工具按需申请。放行后所有会话和事项通用。</p>
             <label id="new-agent-access"><input type="checkbox" name="configureAccess">创建后设置能力模式</label>
           </div>
           <p id="new-agent-error" role="alert" hidden></p>

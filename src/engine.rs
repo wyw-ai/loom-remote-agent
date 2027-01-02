@@ -745,21 +745,28 @@ fn preview_change(
         .catalog
         .get_agent(owner, false, agent_id)
         .map_err(anyhow::Error::msg)?;
-    let session = app.db.get(owner, "session", sid)?;
+    let mut selection = app
+        .catalog
+        .freeze_selection(&agent)
+        .map_err(anyhow::Error::msg)?;
     let mut diff = None;
     let (directory, diagnostic) = if let Some(patch) = patch {
         let (before, _) = app
             .catalog
-            .run_tools(owner, false, agent_id, &session)
+            .run_tools(owner, false, agent_id, &selection)
             .map_err(anyhow::Error::msg)?;
         let old_instructions = agent["instructions"].clone();
         agent = app
             .catalog
             .proposed_self(&agent, patch)
             .map_err(anyhow::Error::msg)?;
+        selection = app
+            .catalog
+            .freeze_selection(&agent)
+            .map_err(anyhow::Error::msg)?;
         let after = app
             .catalog
-            .preview_selection(&agent, Some(&session), &json!({}))
+            .selected_tools(&agent)
             .map_err(anyhow::Error::msg)?;
         let ids = |dir: &Value| {
             objects(dir)
@@ -774,7 +781,7 @@ fn preview_change(
         (after, None)
     } else {
         app.catalog
-            .run_tools(owner, false, agent_id, &session)
+            .run_tools(owner, false, agent_id, &selection)
             .map_err(anyhow::Error::msg)?
     };
     let mut directory = objects(&directory);
@@ -793,7 +800,7 @@ fn preview_change(
         owner,
         agent_id,
         &directory,
-        &session["workspace"],
+        &selection["workspace"],
         false,
     )?;
     let mut preview = json!({"messages":context::build_messages(agent["system_prompt"].as_str().unwrap_or(crate::store::DEFAULT_SYSTEM_PROMPT),&sections,&conversation,None,false),"tools":executable_schemas(code,&directory,false,&Value::Null)});
@@ -982,9 +989,8 @@ async fn step(app: &App, w: &Work) -> Result<()> {
     }
     let mut pending_hint = None;
     if !branch && directory.iter().any(crate::catalog::Catalog::access_tool) {
-        let session = app.db.get(owner, "session", sid)?;
         app.catalog
-            .describe_hosts(run, &session, &mut directory, baseline.is_none());
+            .describe_hosts(run, &mut directory, baseline.is_none());
         let reply = app.db.reply_context(run)?;
         if reply.waiting_for_reply {
             pending_hint = Some("A permission question is pending. This input is not a user reply. Do not resolve or repeat the request, or schedule another attempt. Leave the decision to the original conversation.".into());
@@ -992,11 +998,7 @@ async fn step(app: &App, w: &Work) -> Result<()> {
         if reply.external || !reply.pending.is_empty() || reply.waiting_for_reply {
             directory.retain(|t| t["id"] != "ask_user");
         }
-        if let [row] = reply.pending.as_slice()
-            && (row["kind"] == "behavior"
-                || !crate::catalog::Catalog::fixed_access(run, &session)
-                || crate::catalog::Catalog::local_access(row))
-        {
+        if let [row] = reply.pending.as_slice() {
             pending_hint = Some(format!(
                 "Pending {} {} in this conversation. When first requested, ask one brief question here explaining the purpose and ongoing permission, then end this turn. Use the appropriate messaging tool in chat. Never send the user to settings or use ask_user to obtain this decision. If the current user reply clearly accepts, declines or prohibits, first call remote_agent_access with only request_id={} and operation=allow, deny or ban respectively. Never resolve an unrelated reply. Do not act before allow.",
                 row["kind"], row["actions"], row["request_id"]

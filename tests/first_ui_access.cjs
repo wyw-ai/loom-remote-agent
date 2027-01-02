@@ -82,7 +82,7 @@ async function test(page) {
   assert.equal(await cards.locator('.lc-request').count(),1);
   assert.equal(queries[0],'dm-1');
   assert.match(await cards.innerText(),/Windows · device-66 · write_file/);
-  assert.match(await cards.innerText(),/所有会话.*拒绝仅限本次/);
+  assert.match(await cards.innerText(),/所有会话和事项.*拒绝仅限本次/);
   assert.doesNotMatch(await page.locator('.lc-room').innerText(),/小组汇总|工作会话专属|非本会话/);
   await page.locator('#chat-message').fill('未发送的草稿');
   await snap('first-ui-dm');
@@ -98,7 +98,7 @@ async function test(page) {
   assert.equal(queries.at(-1),'group-1');
   assert.equal(await cards.locator('.lc-request').count(),1);
   assert.match(await cards.innerText(),/write_file/);
-  assert.match(await cards.innerText(),/所有会话.*拒绝仅限本次/);
+  assert.match(await cards.innerText(),/所有会话和事项.*拒绝仅限本次/);
   await page.setViewportSize({width:390,height:800});
   await assertFitsHorizontally(page,'.lc-requests','.lc-request','.lc-request-body','.lc-composer');
   await snap('first-ui-group');
@@ -116,11 +116,11 @@ async function test(page) {
   await details.getByText('工作会话专属').waitFor();
   await details.getByText('agent-0').waitFor();
   await details.getByText('write_file',{exact:true}).waitFor();
-  assert.match(await details.innerText(),/所有会话.*拒绝仅限本次/);
+  assert.match(await details.innerText(),/所有会话和事项.*拒绝仅限本次/);
   await button(page,'放行').click();
   const dialog=page.locator('#desk-form');
   await dialog.getByText('工作区 · 桌面').waitFor();
-  await dialog.getByText(/所有会话.*拒绝仅限本次/).waitFor();
+  await dialog.getByText(/所有会话和事项.*拒绝仅限本次/).waitFor();
   assert.equal(await dialog.locator('textarea').first().isDisabled(),true);
   await button(dialog,'确认批准').click();
   await dialog.waitFor({state:'hidden'});
@@ -137,7 +137,7 @@ async function test(page) {
   await page.locator('#new-agent').click();
   await page.locator('#create-person').click();
   await page.locator('.new-agent-capabilities').waitFor();
-  assert.match(await page.locator('.new-agent-capabilities').innerText(),/基础工具.*按需申请.*所有会话/);
+  assert.match(await page.locator('.new-agent-capabilities').innerText(),/基础工具.*按需申请.*所有会话和事项/);
   assert.equal(await page.locator('#new-agent-access input').isChecked(),false);
   await snap('first-ui-onboarding');
   await page.goto('about:blank');

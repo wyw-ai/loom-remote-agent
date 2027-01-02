@@ -1,6 +1,6 @@
 # OI Service 首轮 MCP 接入（历史验收）
 
-仅保留初版实跑依据。现行 [OIC SDK 与 Core](../architecture/oi-integration.md) 负责原生调用，工作区由 OI 发布，RA 按 Agent 和 Session 两层授权选择。[多选与 Mac 双项目验收](oi-http-workspaces.md) · [接入契约](../reference/oi-http-workspaces.md)
+仅保留初版实跑依据。现行 [OIC SDK 与 Core](../architecture/oi-integration.md) 负责原生调用，工作区由 OI 发布，RA 按 Agent 配置统一装配。[多选与 Mac 双项目验收](oi-http-workspaces.md) · [接入契约](../reference/oi-http-workspaces.md)
 
 **该版本已在 Windows 通过双仓联合验收。** 基线为 harness `main@39de0f9` 与 OI 的 Service beta `212b970`。当时建设对接 OI 的官方内部工具插件，通过 MCP 接入 OI 发布的工具，提供与传输方式无关的工具身份。已有通用 MCP 客户端、Toolset 装配和 OI 的 Service 发布接口构成实现基础。[当前目标](../../goal-shaping/current/oi-workspace-tools/design.md) · [封板快照](../../goal-shaping/archive/oi-workspace-tools/2026-11-24-service-toolsets/design.md) · [配置与同步契约](../reference/oi-workspace-tools.md)
 

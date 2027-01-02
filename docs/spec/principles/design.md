@@ -16,7 +16,7 @@ RA 通过 OIC SDK 实现 OIS 标准协议。消费 App 成员与登记自身能�
 
 ## 同一份能力选择，多种查看方式
 
-[目标设计](../reference/oi-http-workspaces.md#app-selection)中，OI 决定哪些真实实例可以登记、谁能使用哪些成员。RA 只在这些权限内保存选择。安装、自动发布、消费授权、会话启用和当前可用性分别核对。按应用或设备分组、搜索、切换账号及刷新均不得扩大权限。项目关联由 Workspace App 负责，跨应用执行逻辑由具体 App 或 Code Mode 承担。无需另建可授权的 Env 或能力组合对象。
+[目标设计](../reference/oi-http-workspaces.md#app-selection)中，OI 决定哪些真实实例可以登记、谁能使用哪些成员。RA 只在这些权限内保存选择。安装、自动发布、消费授权、Agent 配置和当前可用性分别核对。按应用或设备分组、搜索、切换账号及刷新均不得扩大权限。项目关联由 Workspace App 负责，跨应用执行逻辑由具体 App 或 Code Mode 承担。无需另建可授权的 Env 或能力组合对象。
 
 ## 保留材料的来源，让上下文按需组装
 

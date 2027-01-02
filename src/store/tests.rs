@@ -44,85 +44,214 @@ pub(super) fn setup(store: &Store) -> (String, String, Work) {
 }
 
 #[test]
-fn identical_agent_defaults_and_session_switches_are_pinned_on_run_admission() {
-    let store = Store::open(":memory:").unwrap();
+fn sessions_and_branches_use_current_agent_tools_at_run_admission() -> Result<()> {
+    let store = Store::open(":memory:")?;
     let a = json!([{"ref":"office:x:project-a"}]);
     let b = json!([{"ref":"office:y:project-b"}]);
-    store.tx(|c| {
-        let agent = json!({"id":"reader","owner":"u","revision":"1","default_selection":a});
-        c.execute("INSERT INTO catalog_versions VALUES('agent','reader','1',?)", [agent.to_string()])?;
-        c.execute("INSERT INTO catalog_current VALUES('agent','reader','1'),('settings','office','rev1')", [])?;
-        record_agent_prompt(c, &agent)
-    }).unwrap();
-    let explicit = store
-        .create_session("u", json!({"agent_id":"reader"}))
-        .unwrap();
-    assert_eq!(explicit["selection"], a);
-    let empty = store
-        .create_session("u", json!({"agent_id":"reader","selection":[]}))
-        .unwrap();
-    assert!(empty["selection"] == json!([]));
-    let event = store
-        .post_event("u", json!({"type":"message","text":"work"}), None)
-        .unwrap();
-    let eid = event["id"].as_str().unwrap();
-    let start = |target: Value| {
-        let delivery = store
-            .deliver(
-                "u",
-                eid,
-                json!({"action":"start_run","target":target}),
-                None,
-            )
-            .unwrap();
-        store
-            .get("u", "run", delivery["run_id"].as_str().unwrap())
-            .unwrap()
+    let configure = |revision: &str, defaults: &Value| {
+        store.tx(|c| {
+            let agent =
+                json!({"id":"reader","owner":"u","revision":revision,"default_selection":defaults});
+            c.execute(
+                "INSERT INTO catalog_versions VALUES('agent','reader',?,?)",
+                params![revision, agent.to_string()],
+            )?;
+            c.execute(
+                "INSERT INTO catalog_current VALUES('agent','reader',?)
+                 ON CONFLICT(kind,id) DO UPDATE SET rev=excluded.rev",
+                [revision],
+            )?;
+            record_agent_prompt(c, &agent)
+        })
     };
-    let first = start(json!({"agent_id":"reader"}));
-    let sid = first["session_id"].as_str().unwrap();
-    assert_eq!(store.get("u", "session", sid).unwrap()["selection"], a);
+    configure("1", &a)?;
+    store.tx(|c| {
+        c.execute(
+            "INSERT INTO catalog_current VALUES('settings','office','rev1')",
+            [],
+        )?;
+        Ok(())
+    })?;
+    let explicit = store.create_session(
+        "u",
+        json!({"agent_id":"reader","metadata":{"client":"test"}}),
+    )?;
+    assert_eq!(explicit["metadata"]["client"], "test");
+    let event = store.post_event("u", json!({"type":"message","text":"work"}), None)?;
+    let start = |target: Value| -> Result<Value> {
+        let delivery = store.deliver(
+            "u",
+            field(&event, "id")?,
+            json!({"action":"start_run","target":target}),
+            None,
+        )?;
+        store.get("u", "run", field(&delivery, "run_id")?)
+    };
+    let first = start(json!({"agent_id":"reader"}))?;
+    let sid = field(&first, "session_id")?;
+    assert_eq!(first["selection"], a);
     assert_eq!(first["workspace"]["settings_revision"], "rev1");
     assert_eq!(first["workspace"]["workspace_ref"], "project-a");
-    let branched = store.branch("u", sid, 1, json!({})).unwrap();
-    assert_eq!(branched["selection"], a);
-    store.select_workspace("u", sid, &b).unwrap();
-    store
-        .tx(|c| {
-            c.execute(
-                "UPDATE catalog_current SET rev='rev2' WHERE kind='settings' AND id='office'",
-                [],
-            )?;
-            Ok(())
-        })
-        .unwrap();
-    let next = start(json!({"session_id":sid}));
-    assert_eq!(next["workspace"]["settings_revision"], "rev2");
-    assert_eq!(next["workspace"]["workspace_ref"], "project-b");
-    assert_eq!(
-        store
-            .get("u", "run", first["id"].as_str().unwrap())
-            .unwrap()["workspace"],
-        first["workspace"]
-    );
-    assert!(store.select_workspace("other", sid, &Value::Null).is_err());
-    store
-        .tx(|c| {
-            c.execute(
-                "DELETE FROM catalog_current WHERE kind='settings' AND id='office'",
-                [],
-            )?;
-            Ok(())
-        })
-        .unwrap();
-    let offline = start(json!({"session_id":sid}));
+    let branched = store.branch("u", sid, 1, json!({}))?;
+    let automatic = store.get("u", "session", sid)?;
+    for session in [&explicit, &automatic, &branched] {
+        assert!(session.get("selection").is_none());
+        assert!(session.get("_selection_version").is_none());
+    }
+    configure("2", &b)?;
+    store.tx(|c| {
+        c.execute(
+            "UPDATE catalog_current SET rev='rev2' WHERE kind='settings' AND id='office'",
+            [],
+        )?;
+        Ok(())
+    })?;
+    for session in [&explicit, &automatic, &branched] {
+        let next = start(json!({"session_id":session["id"]}))?;
+        assert_eq!(next["selection"], b);
+        assert_eq!(next["workspace"]["settings_revision"], "rev2");
+        assert_eq!(next["workspace"]["workspace_ref"], "project-b");
+        assert_eq!(store.get("u", "session", field(session, "id")?)?, *session);
+    }
+    assert_eq!(store.get("u", "run", field(&first, "id")?)?, first);
+    assert!(store.rename_session("other", sid, "foreign", None).is_err());
+    store.tx(|c| {
+        c.execute(
+            "DELETE FROM catalog_current WHERE kind='settings' AND id='office'",
+            [],
+        )?;
+        Ok(())
+    })?;
+    let offline = start(json!({"session_id":sid}))?;
     assert_eq!(offline["workspace"]["workspace_ref"], "project-b");
     assert_eq!(
         offline["workspace"].get("settings_revision"),
         Some(&Value::Null)
     );
-    store.select_workspace("u", sid, &json!([])).unwrap();
-    assert!(start(json!({"session_id":sid}))["workspace"].is_null());
+    configure("3", &json!([]))?;
+    assert!(start(json!({"session_id":sid}))?["workspace"].is_null());
+    // Workspace deletion still needs to show past usage. Repeated Runs on
+    // the same project, even at different settings revisions, count once.
+    let sessions = store.workspace_sessions("u")?;
+    assert_eq!(sessions.as_array().unwrap().len(), 3);
+    let used = sessions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == sid)
+        .unwrap();
+    let projects = used["workspaces"].as_array().unwrap();
+    assert_eq!(projects.len(), 2);
+    for project in ["project-a", "project-b"] {
+        assert!(
+            projects
+                .iter()
+                .any(|p| p["instance"] == "office" && p["workspace_ref"] == project)
+        );
+    }
+    assert_eq!(store.workspace_sessions("other")?, json!([]));
+    Ok(())
+}
+
+#[test]
+fn migrating_session_scope_preserves_history_without_granting_agent_access() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("loom.db");
+    let store = Store::open(&path)?;
+    let (sid, rid, _) = setup(&store);
+    let selection = json!([{"ref":"office:x:legacy"}]);
+    let original = store.rename_session("u", &sid, "Imported", None)?;
+    let history = store.history("u", &sid)?;
+    let run = store.tx(|c| {
+        let mut old = original.clone();
+        old["selection"] = selection.clone();
+        old["_selection_version"] = "explicit".into();
+        old["workspace"] = json!({"workspace_ref":"legacy"});
+        old["workspaces"] = json!([old["workspace"]]);
+        old["services"] = json!(["office"]);
+        save(c, "session", &old)?;
+        let mut run = load(c, "u", "run", &rid)?;
+        run["selection"] = selection;
+        run["workspaces"] = old["workspaces"].clone();
+        save(c, "run", &run)?;
+        c.execute(
+            "DELETE FROM instance_settings WHERE name='agent_tool_scope_v1'",
+            [],
+        )?;
+        Ok(run)
+    })?;
+    drop(store);
+    for _ in 0..2 {
+        let upgraded = Store::open(&path)?;
+        assert_eq!(upgraded.get("u", "session", &sid)?, original);
+        assert_eq!(upgraded.get("u", "run", &rid)?, run);
+        assert_eq!(upgraded.history("u", &sid)?, history);
+        upgraded.read(|c| {
+            let (agent, _) = prompt::agent_for_run(c, "u", "reader", None)?;
+            assert!(agent.get("allowed_selection").is_none());
+            assert!(agent.get("default_selection").is_none());
+            let version: String = c.query_row(
+                "SELECT value FROM instance_settings WHERE name='agent_tool_scope_v1'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(version, "1");
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn renaming_a_session_only_changes_its_title_and_checks_the_revision() -> Result<()> {
+    let store = Store::open(":memory:")?;
+    let mut original =
+        store.create_session("u", json!({"title":"Old","metadata":{"client":"ui"}}))?;
+    let sid = field(&original, "id")?.to_owned();
+    let doc = native::session_doc(&original);
+    let revision = field(&doc, "revision")?;
+    let updated = store.rename_session("u", &sid, "New", Some(revision))?;
+    original["title"] = "New".into();
+    assert_eq!(updated, original);
+    assert!(matches!(
+        store.rename_session("u", &sid, "Stale", Some(revision)),
+        Err(StoreError::Conflict(_))
+    ));
+    assert_eq!(store.get("u", "session", &sid)?, updated);
+    Ok(())
+}
+
+#[test]
+fn session_creation_and_branches_reject_tool_overrides() -> Result<()> {
+    let store = Store::open(":memory:")?;
+    let (sid, _, _) = setup(&store);
+    for body in [
+        json!({"selection":[]}),
+        json!({"selection":null}),
+        json!({"_selection_version":"explicit"}),
+        json!({"default_selection":[]}),
+        json!({"allowed_selection":[]}),
+        json!({"capability_access":{}}),
+        json!({"workspace":null}),
+        json!({"workspaces":[]}),
+        json!({"services":[]}),
+        json!({"tools":[]}),
+        json!({"grants":{}}),
+    ] {
+        assert!(matches!(
+            store.create_session("u", body.clone()),
+            Err(StoreError::Invalid(_))
+        ));
+        assert!(matches!(
+            store.branch("u", &sid, 1, body),
+            Err(StoreError::Invalid(_))
+        ));
+    }
+    assert_eq!(
+        store.list("u", "session", None)?.as_array().unwrap().len(),
+        1
+    );
+    Ok(())
 }
 
 #[test]

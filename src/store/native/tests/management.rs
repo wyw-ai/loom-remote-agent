@@ -199,7 +199,8 @@ async fn session_revision_retries_and_runtime_controls_across_replicas() {
     let a = initial(dir.path());
     let b = replica(dir.path());
     let ep = peers();
-    let new = call(&a, &ep, "preview", json!({"resource":"session","target":"research","operation":"create", "desired":{"title":"check","selection":[]}})).await;
+    let new = call(&a, &ep, "preview", json!({"resource":"session","target":"research","operation":"create", "desired":{"title":"check"}})).await;
+    assert_eq!(new["changes"], json!({"title":"check"}));
     let packet = command(
         &a,
         &ep,
@@ -210,7 +211,8 @@ async fn session_revision_retries_and_runtime_controls_across_replicas() {
     let out = deliver(&a, &ep, &packet).await;
     assert!(out["result"]["revision"].is_string(), "{out}");
     let session = &out["result"];
-    assert_eq!(session["selection"], json!([]));
+    assert!(session.get("selection").is_none());
+    assert!(session.get("_selection_version").is_none());
     assert_eq!(out, deliver(&b, &ep, &packet).await);
     let duplicate = command(
         &a,
@@ -234,6 +236,17 @@ async fn session_revision_retries_and_runtime_controls_across_replicas() {
     )
     .await;
     assert_eq!(current["revision"], session["revision"]);
+    let rejected = command(
+        &a,
+        &ep,
+        "preview",
+        json!({"resource":"session","operation":"update","target":sid,"desired":{"title":"wrong","selection":[]}}),
+        "no-session-scope",
+    );
+    assert_eq!(
+        deliver(&a, &ep, &rejected).await["error"]["code"],
+        "INVALID_ARGUMENT"
+    );
     let patch = json!({"resource":"session","operation":"update","target":sid,"desired":{"title":"renamed"}});
     let stale = call(&b, &ep, "preview", patch.clone()).await;
     let current = call(&a, &ep, "preview", patch).await;

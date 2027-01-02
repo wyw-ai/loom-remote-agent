@@ -1,4 +1,4 @@
-# 接入 OIS、管理工作区与装配会话工具
+# 接入 OIS、管理工作区与配置 Agent 工具
 
 <a id="standard-oi"></a>
 ## 首次装配
@@ -9,11 +9,11 @@
 
 标准连接可带 `workspace_id`。安装程序在同一 OIS 消费目录中核验当前主机、通道、管理实例、项目执行实例、绑定修订及已发布成员，用 RA 的项目引用和具体操作生成该所有者的 `discover` 规则。项目缺失、身份冲突或必要能力未就绪时停止装配，不猜项目。省略该字段时维持原有发现范围。共享项目不加入 `personal_workspace`、默认或允许选择，也不为整个连接开启发现。
 
-验收时只向 `POST /api/agents` 提交 `id` 和 `name`。在跟随默认选择的空白会话中，`remote_agent_inspect` 在 `resource=capability, view=discover` 下应将未获准且可申请的共享工作区文件、技能和 Shell 操作标为 `ask`。`remote_agent_access` 申请获批后，核对该 Agent 跨会话保留 `allow`，其他普通 Agent 仍需自行申请。由 Agent 发现 DevOps、预览、应用并核对安装，重启后核对实例、业务数据和已有设备无变化。再验证显式空选择、其他账户、无效实例和操作减少均不会意外获得授权。
+验收时只向 `POST /api/agents` 提交 `id` 和 `name`。在新建会话中，`remote_agent_inspect` 在 `resource=capability, view=discover` 下应将未获准且可申请的共享工作区文件、技能和 Shell 操作标为 `ask`。`remote_agent_access` 申请获批后，核对该 Agent 跨会话保留 `allow`，其他普通 Agent 仍需自行申请。由 Agent 发现 DevOps、预览、应用并核对安装，重启后核对实例、业务数据和已有设备无变化。再验证 Agent 显式空配置、其他账户、无效实例和操作减少均不会意外获得授权。
 
 ## Agent 操作应用商店
 
-应用商店由 DevOps OIApp 经现有工具发现与目标路由提供。先用当前会话选定的实例查询 `inspect(view="store")`，按 `cursor` 翻页。根据用户用途和环境选择条目，使用完整的源和条目标识。出现同名设备、不同来源或多个可能改变的环境时先明确范围。
+应用商店由 DevOps OIApp 经现有工具发现与目标路由提供。先用当前 Run 已加载的实例查询 `inspect(view="store")`，按 `cursor` 翻页。根据用户用途和环境选择条目，使用完整的源和条目标识。出现同名设备、不同来源或多个可能改变的环境时先明确范围。
 
 通过 `options(intent="install")` 取得候选，在同一实例预览并核对步骤。只有套件且用户同意跳过缺项时才提交 `changes.allow_partial=true`。提交后保留操作号，继续查询到终态。遇到 `no_change` 直接说明复用，遇到 `partial` 列出跳过项。终态不明先回查，避免重复安装。详见 DevOps 的 `docs(doc="store")`。
 
@@ -21,7 +21,7 @@
 
 Code Mode 的 Lua 通过 `return` 返回值或表。运行时没有 `print`，工具说明和对应的程序错误都应给出返回方式。若先前的子调用可能已经产生变更，先查回执再决定是否重试。
 
-> **实例目录协议。** 按 [OI 实例发布](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/service.md#instance-publication)发现能力。RA 用[同一选择](#app-selection)生成本轮 Env，去掉 Service。下文按此目标说明装配流程。现有部署仍依赖 Service，差异及存量字段见[上线版核对](#service-baseline)。
+> **实例目录协议。** 按 [OI 实例发布](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/service.md#instance-publication)发现能力。RA 按 [Agent 工具配置](#app-selection)生成本轮 Env，去掉 Service。下文按此目标说明装配流程。现有部署仍依赖 Service，差异及存量字段见[上线版核对](#service-baseline)。
 
 对 `per_subject` 目录，Workspace 插件将用户和 Agent 映射到通用的 `actor1.<owner>.<actor>`，双方使用同一版本的身份契约。RA 从已绑定的 Run 取得用户、Agent 和会话，生成 Core 的 `invocation.caller` 与并列的 `session_id`。会话作用域与 Agent 身份分开。模型输入、Code Mode 子调用均不能指定调用者。提交重试仍逐项比较原始命令。跨版本要排空受影响的请求、同时更新 RA 和 OIS，再恢复工作区流量。签发域和编码见 [OI 目录身份契约](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/workspace-directories.md)。该约定适用于工作区，管理 SDK 和其他应用的调用身份需分开核验。
 
@@ -50,14 +50,14 @@ Code Mode 的 Lua 通过 `return` 返回值或表。运行时没有 `print`，�
 
 `discover_connections` 默认为空。该配置允许指定连接上已认证、可供该账户使用的普通应用进入发现目录。原来没有权限的操作默认待询问。其他连接、设备管理、工作区、Code Mode 及单独凭据的转发目标不因此可见。已明确指定 `discover` 的 ref 只新增其列出的 action。发现本身不选入工具。管理台或可信原入口同意后，将对应 Agent 和具体操作记为放行。派发时复查当前授权，不因同一工具的参数变化再次提问。连接收窄后不得继续使用上游已撤销的操作。
 
-**一次推理。** 跟随 Agent 默认选择的 Session 首轮在 `remote_agent_inspect` 的描述中给出至多 12 个可见设备的名称和系统。只读本地已同步目录，不在用户发言时轮询设备，不把所有操作签名装入模型。基础工具继续由宿主、模板、插件和账户工具上限共同决定。模板本身不授予管理员、发布和设备安装权限。标准 OI 中 DevOps 可执行的操作取决于安装时提供的实例授权。
+**一次推理。** 每次 Run 首轮在 `remote_agent_inspect` 的描述中给出至多 12 个可见设备的名称和系统。只读本地已同步目录，不在用户发言时轮询设备，不把所有操作签名装入模型。基础工具继续由宿主、模板、插件和账户工具上限共同决定。模板本身不授予管理员、发布和设备安装权限。标准 OI 中 DevOps 可执行的操作取决于安装时提供的实例授权。
 
 | 阶段 | 约束 |
 | --- | --- |
 | `remote_agent_inspect({resource:"capability",view:"discover",query?,connection?,host?})` | 查看同一账户可发现的设备、项目和应用。按 `ref` 和动作 ID 核对工具，区分 `allow`、`ask`、`ban` 与当前装配标记 `active`。不返回本地路径、令牌或执行绑定。 |
 | `remote_agent_access({ref,actions})` | 单独调用，可装配已放行的工具。禁止的工具不能使用或再次申请。 |
 | `remote_agent_access({ref,actions,reason})` | 对待询问工具说明申请用途。管理台能处理挂起的申请。助手从原会话收到明确回复后，使用 `request_id` 和 `operation` 办理同意、拒绝或禁止，见[工具权限](agent-access.md)。 |
-| 继续 | 核对 Agent、会话、目标、目录版本和动作绑定。在目标已装入后使用 `target`，避免混用同名工具。显式会话选择、上游授权和执行审批继续生效。Code Mode 遵守相同范围。刷新不增加授权。 |
+| 继续 | 核对 Agent、会话、目标、目录版本和动作绑定。在目标已装入后使用 `target`，避免混用同名工具。上游授权、Agent 权限和执行审批继续生效。Code Mode 遵守相同范围。刷新不增加授权。 |
 
 使用管理台[工具权限](agent-access.md)查看每件工具的状态。对于等待管理台审批的工具调用，用 `GET /api/access-requests` 查询未完成的申请，支持 `agent_id`、`chat_scope`。通过 `POST /api/tool-calls/{id}/approval` 提交原始 arguments、allow 和幂等键。Chat 由可信收件记录定位，只展示当前对话中可管理 Agent 的申请。
 
@@ -72,7 +72,7 @@ Code Mode 的 Lua 通过 `return` 返回值或表。运行时没有 `print`，�
 2. 返回 `host_id`、`instance_id`、`expires_at` 和一条 Windows PowerShell 命令。邀请仅用于此次设备接入，禁止记录到聊天、日志和长期配置。安装包按签发时指定的 SHA-256 校验。设备通过 HTTPS/WSS 对接 OIS，回环开发允许 HTTP。
 3. 设备在本地确认范围后，OIS 发布获授的项目执行能力，后台发现任务更新账号目录。RA 对紧凑 JSON 数组 `["workspace-device-owner-v2",owner]` 的 UTF-8 字节计算 SHA-256，取小写十六进制作为站点内不透明的受托对象。OIS 通过认证的签发通道核对它。工作区的实际调用身份、按主体隔离的文件目录不变。
 4. `GET /api/oi/device-invitations/{host_id}` 仅在本站账号、连接、Host 和工作区目录均匹配时返回 `ready` 与 `workspace`。签发和查询不修改 Agent，不创建会话，不调用模型。
-5. 管理员可选择账号内任意 Agent「授权并新建会话」。网页读取原有允许范围，在带修订号的 PATCH 中新增这个项目，再打开会话选择器。保留已有的部分授权和默认项。其他 Agent 也可在「外部能力」中按设备或应用找到它。管理端 `capabilities?all=true` 列出候选，普通目录与模型只取得已授权范围。设备接入和自动同步本身不为任何 Agent 增授权限。
+5. 管理员可在账号内选择 Agent 并点击「授权并新建会话」。网页按该 Agent 的当前修订补充工作区允许范围和默认加载项，保留已有的部分授权及其他默认项，保存后直接打开会话。该 Agent 的已有会话和事项也从下次 Run 起使用新配置。其他 Agent 须在「外部能力」中分别配置。管理端 `capabilities?all=true` 列出候选。设备接入和自动同步本身不增加 Agent 权限。
 
 [部署条件和手工验收](../../../deploy/README.md) · [Windows 隔离验收](../../../tests/device_join_windows.py) · [网页操作断言](../../../tests/device_join_windows.cjs)
 
@@ -88,9 +88,9 @@ Code Mode 的 Lua 通过 `return` 返回值或表。运行时没有 `print`，�
 
 `GET /api/agents/{id}/device-apps` 读取设备清单。操作使用 `POST /api/agents/{id}/device-apps/{channel}/{action}`，正文为操作参数。只接受查询、安装计划与提交、升级、回滚、更新策略、卸载、启动、停止、移除这组操作。RA 依据认证身份生成受托对象并核对 OIS 实例。网页不能提交 OIS 地址、连接、凭据或受托对象。RA 只投影展示所需的返回字段。安装及升级预览均指定版本和 SHA-256，安装按原计划提交。切换设备会丢弃旧响应，不自动重放变更请求。
 
-单包启动预览列明实例、拟自动发布的成员和授权影响。勾选授权时，`plan_install` 请求 OIS 签发消费计划，`install_app` 提交原始 `plan_id` 和 `grant:true`。RA 只把计划交给 OIS 执行。收到成功回执后核对本站目录、账号、Host、通道、应用实例、发布者、包名、操作与修订，再按本次提交时选中 Agent 的修订号写入精确的操作范围。并发修改冲突时保留安装结果，不覆盖 Agent、不重放安装。其他 Agent 可在后台另行授权。网页管理 API 仅允许管理员调用。Agent 发起的受托安装沿用下述单次 Run 提交机制。
+单包启动预览列明实例、拟自动发布的成员和授权影响。勾选授权时，`plan_install` 请求 OIS 签发消费计划，`install_app` 提交原始 `plan_id` 和 `grant:true`。RA 只把计划交给 OIS 执行。收到成功回执后核对本站目录、账号、Host、通道、应用实例、发布者、包名、操作与修订，再按选中 Agent 的修订号将核准的操作写入允许范围和默认加载项。并发修改冲突时保留安装结果，不覆盖 Agent、不重放安装。其他 Agent 可在后台另行授权。网页管理 API 仅允许管理员调用。Agent 发起的受托安装沿用下述单次 Run 提交机制。
 
-变更后立即刷新这个连接的共享目录。返回 `refresh` 为 `ready` 表示已在所选 Agent 的可用能力中核对实例，`available` 表示账号目录已可选、尚未确认给该 Agent 的授权，`synced` 表示目录已同步，`pending` 表示设备操作已提交但尚未核实目录，后续沿用周期同步。列表中的 `agent_available` 只反映当前 Agent 可选范围。新会话按默认选择装配，显式限定的会话不自动扩权。已运行的回合保留快照，旧授权撤销后拒绝调用。
+变更后立即刷新这个连接的共享目录。返回 `refresh` 为 `ready` 表示已在所选 Agent 的可用能力中核对实例，`available` 表示账号目录已可选、尚未确认给该 Agent 的授权，`synced` 表示目录已同步，`pending` 表示设备操作已提交但尚未核实目录，后续沿用周期同步。列表中的 `agent_available` 只反映当前 Agent 可选范围。同一 Agent 的新旧会话和 Matter 都按最新配置开始下一次 Run。运行中的目录保留快照，撤权后立即拒绝新的派发。
 
 升级已有站点先执行[存量设备迁移](../../device-subject-migration.md)，再按[发布与就绪检查](../goals/webui.md#webui-release)更新 RA。WebUI 资源清单不变，保留现有插件版本、启用状态与访问范围。
 
@@ -127,7 +127,7 @@ Code Mode 的 Lua 通过 `return` 返回值或表。运行时没有 `print`，�
 
 ## 工作区管理
 
-「设备与工作区」与「Agent」「OI 连接」同级。连接页负责连接和授权，工作区页按 OIS 和 Host 汇总获准查看的项目。页面显示名称、稳定别名、环境、所选 App、实例状态、可用成员、执行绑定和故障原因，并以 RA 持有的选择列出当前账号有权查看的关联 Session。管理数据来自 OI，RA 只保存连接配置、选择、别名和可刷新的视图。
+「设备与工作区」与「Agent」「OI 连接」同级。连接页负责连接和授权，工作区页按 OIS 和 Host 汇总获准查看的项目。页面显示名称、稳定别名、环境、所选 App、实例状态、可用成员、执行绑定和故障原因，并按当前账号的历史 Run 快照列出关联 Session。同一会话多次加载同一项目只列一次。这份关联用于删除前核对，不能据此判断当前工具权限。管理数据来自 OI。
 
 | 管理意图 | Workspace 管理 Action | RA 处理 |
 | --- | --- | --- |
@@ -138,42 +138,42 @@ Code Mode 的 Lua 通过 `return` 返回值或表。运行时没有 `print`，�
 
 管理操作交给 Host 上的官方 `workspace` OIApp。[管理调用](../../../src/catalog/workspace_manager.rs)与工具调用共用[来源和传输选择](#oi-events)，回执按管理请求归位。管理 App 保存项目定义和期望状态，按项目请求 OIC 配置、启动和登记独立实例。管理 App 维护项目与实际成员的关联。OIS 核验登记、成员绑定和发布范围，管理与执行分别授权。改名、启停和增减 App 沿用原工作区 ID，删除后同名重建取得新 ID。RA 不持有可独立改写的第二份定义。
 
-管理页可见准备中、部分可用、已停止、离线和失败的项目。新 Session 只能选具有获授权可用成员的工作区。部分可用时仅装配有效成员，标出其余成员的状态。已有 Session 保留失效选择和原因，其他项目及历史仍可访问。即使全部工作区离线，也能继续纯对话。关闭页面、取消选择或停用 RA 插件不停止 Host 实例。
+管理页可见准备中、部分可用、已停止、离线和失败的项目。为 Agent 新增工作区时须有获授权的可用成员。部分可用时只装配有效成员，显示其余成员的状态。已有配置保留失效项和原因，其他项目及历史仍可访问。即使全部工作区离线，也能继续纯对话。关闭页面、取消默认加载或停用 RA 插件不停止 Host 实例。
 
 <a id="package-manager"></a>
 
 ## 通过设备管理 App 安装并使用应用
 
-独立 OIC 由宿主和内置 `oic` 管理 App 组成。配对时确认可远程管理的范围，OIS 核验登记并自动发布受保护的管理成员。只批准上线不开放安装权。设备管理、项目管理与项目执行分别授权，仅会话已选且获准的成员可供 Agent 使用。RA 不下载包或执行安装。
+独立 OIC 由宿主和内置 `oic` 管理 App 组成。配对时确认可远程管理的范围，OIS 核验登记并自动发布受保护的管理成员。只批准上线不开放安装权。设备管理、项目管理与项目执行分别授权，仅本轮已加载且仍获准的成员可供 Agent 使用。RA 不下载包或执行安装。
 
-**首次接入后的选择。** 设备配对批准的管理调用方可以是 RA 的受限消费身份。RA 另按本地授权，核对 OIS、Host 身份和宿主内置成员。设备邀请只指定账号。接入完成后，管理员可为同一账号下的多个 Agent 分别选择管理成员及适用会话，也可以暂不分配。已有的显式授权和选择继续生效。普通 App 与设备同名不会自动选中。若仅授予 RA 连接权限，Agent 仍不可管理。若只批准 Agent 可用但未选择会话，应提示在目标会话启用，刷新不能补此项。
+**首次接入后的选择。** 设备配对批准的管理调用方可以是 RA 的受限消费身份。RA 另按本地授权，核对 OIS、Host 身份和宿主内置成员。设备邀请只指定账号。接入后，管理员可为同一账号下的多个 Agent 分别配置获准的管理成员，也可以暂不分配。普通 App 与设备同名不会自动选中。仅授予 RA 连接权限时，Agent 仍不可管理。需要在每次 Run 自动加载管理操作时，在目标 Agent 的允许范围内设置默认项。刷新不能代替授权。
 
 | 步骤 | 调用与判据 |
 | --- | --- |
 | 定位 | Agent 用 `search_tools` 找到已选 Host 的管理成员，通过 `code_exec` 调用 `get_host`、`list_apps`、`list_instances`，核对主机、包和已有实例。此处和下文列的是 OI Action，模型按返回的工具名和目标调用，例如 `oic_get_host`。 |
 | 预览 | 对可信 HTTPS 发布地址直接调用 `plan_install`。无需 Registry。需要按名称检索时，才按授权使用 `add_registry`、`search_packages`。 |
-| 确认 | 计划列明目标 Host、来源、平台、版本、产物摘要、实例、待发布成员及拟授权的调用身份。RA 同时展示受影响的 Agent、Session 和工具别名。已有授权覆盖时直接执行。否则由有权者一次确认本次所需变更，各方仍独立核验。缺少授权时报告未满足的条件。 |
+| 确认 | 计划列明目标 Host、来源、平台、版本、产物摘要、实例、待发布成员及拟授权的调用身份。RA 同时展示目标 Agent、对其全部会话和事项的影响及工具别名。已有授权覆盖时直接执行。否则由有权者一次确认本次所需变更，各方仍独立核验。缺少授权时报告未满足的条件。 |
 | 安装与启动 | 调用 `install_app(plan_id)`。安装并使用的计划已包含创建或复用实例、启动与登记，逐项核对结果即可。只装包时不启动，后续可按需调用 `create_instance`、`start_instance`。计划、产物或授权范围改变时重新核对，旧批准不能用于不同内容。结果不明时按原请求查进度，重试复用已完成步骤。 |
 | 自动发布 | OIC 上报真实实例、成员与就绪状态。OIS 核对可信来源、声明和允许发布范围后更新目录。安装成功不证明已发布，发布不授予消费权。断线或停用时撤下可用状态，不改指其他实例。 |
-| 在当前会话使用 | 针对“安装并使用”的明确请求，按预授权或本次确认，OIS 授予相应消费范围，RA 将获准成员加入该 Agent 的允许范围，仅自动选入发起 Session。不得改变默认选择或其他 Session。单纯安装、发布或发现不会自动选中。随后由 Agent 调用 [`refresh_context({"scopes":["tools"]})`](#refresh-tools)。 |
+| 安装并使用 | 由预授权或本次确认覆盖具体操作。OIS 授予相应消费范围，RA 核对实际发布后将获准操作加入目标 Agent 的允许范围和默认加载项。发起 Run 用 [`refresh_context({"scopes":["tools"]})`](#refresh-tools) 载入更新。所有会话与事项从下次 Run 起使用新配置。单纯安装、发布或发现不会授予使用权。 |
 
 安装和实例契约由 `loom-oi/docs/spec/reference/packages.md` 维护。[Windows 安装 Browser 验收](../goals/oi-http-workspaces.md#windows-bundle)
 
 <a id="app-selection"></a>
 <a id="selection"></a>
 
-## Agent 和 Session 共用一份选择语义
+## 在 Agent 上配置工具
 
 ### 选择接口
 
 1. 读 `GET /api/agents/{id}/capabilities`。管理员编辑允许范围时用 `?all=true` 读取上游已授予的候选。列表把工作区项目和普通实例分成 `kind=workspace` 与 `kind=app`。切换分组无需再发现或保存。
 2. 将每行的 `ref` 和所选 `actions[].id` 原样提交。整项写作 `{"ref":"…"}`，逐项写作 `{"ref":"…","actions":["…"]}`。不要用名称、Host 或 `target` 拼接 ID。`whole=false` 表示仅能选指定成员。
-3. 编辑 Agent 的 `allowed_selection` 与 `default_selection`。编辑 Session 只提交 `selection` 与并发校验字段。对指定会话用 `POST /api/agents/{id}/tools/preview` 和 `session_id` 检查可用工具。没有单独的 Env 配置和 Service 名单。
+3. 用 `PATCH /api/agents/{id}` 更新 `allowed_selection` 与 `default_selection`。用 `GET /api/agents/{id}` 核对保存值和只读的 `effective_default_selection`，用 `GET /api/agents/{id}/tools` 检查当前工具。`GET /api/runs/{id}/tools` 用于核对具体 Run 的工具目录。
 4. 设备管理员选择启动单包实例时，预览中的 `grant` 由独立勾选决定，默认关闭。受托安装工具按已核验的设备及包授权请求使用权。模型和网页都不能改写受托主体。
 
 ### 用户选择什么
 
-一个 Agent 可用多套 OIS 上的多个实例和项目。Agent 编辑页分别设置**允许范围**和**新会话默认启用**，新建与编辑 Session 使用同一选择器，仅展示可选范围以及已失效的原选择。三个位置使用同一种选择格式，各自保存自己的值。
+一个 Agent 可同时使用多个 OIS 和设备上的实例与项目。Agent 编辑页的「允许」限定可选范围，「默认」指定每次 Run 自动加载的操作。配置对该 Agent 的所有 Matter 和新旧 Session 生效。会话创建、改名和分支都不提供工具选择器。
 
 | 浏览方式 | 分组顺序 | 例子 |
 | --- | --- | --- |
@@ -187,38 +187,40 @@ Code Mode 的 Lua 通过 `return` 返回值或表。运行时没有 `print`，�
 
 ### 保存和生效
 
-逻辑字段 `selection` 是一组稳定对象引用与操作范围。实例引用限定 OIS、Host、通道和实例，项目引用限定 OIS、受信管理来源和工作区 ID。操作范围取整项或明确的成员引用集合。工作区成员还要核对其绑定的执行实例、资源范围与操作。显示名、列表位置、包版本、`target` 和 worker 进程号均不能充当引用。绑定修订用于校验，不能以修订名替代主体或身份。
+`allowed_selection` 和 `default_selection` 都由稳定对象引用与操作范围组成。实例引用限定 OIS、Host、通道和实例，项目引用限定 OIS、受信管理来源和工作区 ID。操作范围取整项或明确的成员引用集合。工作区成员还要核对其绑定的执行实例、资源范围与操作。显示名、列表位置、包版本、`target` 和 worker 进程号均不能充当引用。绑定修订用于校验，不能以修订名替代主体或身份。
 
 | 时机 | 保存什么 | 影响范围 |
 | --- | --- | --- |
-| 编辑 Agent | 允许范围、默认选择 | 默认必须在允许范围内。默认值用于新工作会话和[自动管理的聊天](chat.md)的下一次运行。收紧范围立即阻断被移除的操作。 |
-| 创建 Session | 省略 `selection` 时复制当时默认值，显式 `[]` 为空，非空时核对每一项 | 会话没有外部能力时仍可对话并使用另获准的 RA 工具。 |
-| 修改 Session | 省略时保持原值，提交时带预期修订并替换完整选择 | 版本冲突先重读。新增项越权、不可用或身份不明时拒绝整次变更。失效旧项可移除，不自动替换。 |
-| 开始 Run | 固定本次选择、实际获授成员、资源范围及绑定修订 | 后续增授、安装和改选等到下一 Run 或[显式刷新](#refresh-tools)。撤权和失效对下一次派发立即生效。 |
+| 编辑 Agent | `allowed_selection` 限定可配置的上限，`default_selection` 是其中每次自动加载的子集 | 只加入允许范围的操作可按需加载。修改默认项影响下一次 Run 或显式刷新。收紧授权立即阻断失去权限的操作。 |
+| 单项放行 | 按 Agent、具体实例和操作保存 `allow` 决定 | 工具仍满足发现策略、来源和上游授权时，后续 Run 自动加载该操作。不会扩大为整实例，也不改写已保存的默认项。 |
+| 创建、改名或分支 | Session 保存所属 Agent、标题及历史关联等信息 | `POST /api/sessions`、`PATCH /api/sessions/{id}` 与 `POST /api/sessions/{id}/branches` 都拒绝工具配置。PATCH 仅接受 `title` 和可选的 `expected_revision`。 |
+| 开始 Run | 固定本次 `selection`、实际可用成员、资源范围及绑定修订 | [Chat 接待](chat.md)、普通会话、手动指定和交接后的事项都按承办 Agent 的当前配置装配。已开始的 Run 保留快照，撤权和失效对下一次派发立即生效。 |
 
-例如，Windows 上两个 Browser 的包相同、实例不同。Agent 只允许第一个实例的导航，Session 对它只能选导航，无法设为整实例或选用第二个实例。若权限后来扩大，原来的单项选择保持不变。
+会话接口传入 `selection` 会返回 HTTP 400，即使值是 `[]`。`POST /api/sessions/{id}/context/previews` 也遵守此规则，按所属 Agent 的配置预览上下文。
 
-一次选择可以跨设备和 OIS。计算交集时先在同一受信连接和身份下展开每一项，再合并可用结果，不能把不同凭据的授权拼成更大权限。保存时检查范围包含关系，有限成员列表不能被改写成可随未来扩展的整项授权。已有额外的安装委托只按[安装并使用](#package-manager)的明确批准变更发起会话。
+标准和自定义 Agent 的有效默认项包括已配置的默认值和仍有效的显式放行操作。清空 `default_selection` 不会撤销单独放行的工具。全量模式按授权目录动态装配，管理入口、Code Mode、远端 Agent 和共享工作区等受限项仍须符合各自的配置与授权条件。临时上下文分支继续执行只读或模拟限制。
+
+一次配置可以跨设备和 OIS。先在同一受信连接和身份下展开每一项，再合并可用结果，不能拼接不同凭据的授权。例如，Windows 上有两个同包 Browser，Agent 只获准第一个实例的导航。它的所有会话都只能在这个实例使用导航，不能据此启用其他操作或第二个实例。安装委托只按[安装并使用](#package-manager)的明确批准更新对应 Agent。
 
 ### 用同一个选择核对两种视图
 
-按应用只勾 Windows 上的 Browser，再按设备只勾 Linux 上 Loom 项目的 `read_file`。切回应用视图，Browser 仍选中 Windows 实例，Workspace 下 Linux 的 Loom 显示部分选中。Windows 的同名 Loom 和 Linux 的 Browser 都未选中。新建会话复制此默认值后，Agent 改默认不改变该会话。撤掉 Linux 读取权，该操作不能转给 Windows。完整[验收](../goals/oi-http-workspaces.md#app-selection)还要覆盖过滤、分页、审批与重连。
+按应用只勾 Windows 上的 Browser，再按设备只勾 Linux 上 Loom 项目的 `read_file`。切回应用视图，Browser 仍选中 Windows 实例，Workspace 下 Linux 的 Loom 显示部分选中。Windows 的同名 Loom 和 Linux 的 Browser 都未选中。保存后分别在一个已有会话和一个新事项中启动 Run，核对两处加载相同的实例和操作。撤掉 Linux 读取权，该操作不能转给 Windows。完整[验收](../goals/oi-http-workspaces.md#app-selection)还要覆盖过滤、分页、审批与重连。
 
 <a id="environment"></a>
 
 ## 当前环境中可核对的入口
 
-1. **来源。** 用同一目录修订下的 OI 授权 ∩ Agent 允许范围 ∩ Session 选择 ∩ 当前可用成员，按实际执行范围得到可用操作，再按目标汇总。本轮 Env 只描述 OI 入口，不分配独立 ID，不建表，也不提供 Env 增删改或授权接口。每项含 `target`、`kind`（`workspace` 或 `app`），可附 `host`、`host_name`、`host_os` 以及项目别名或实例提示。设备标签只作辨认。项目可说明目录共享范围与绑定修订。没有有效项时省略摘要。保存 ModelCall 输入和工具绑定便于追溯，不能将旧快照当作新授权。
+1. **来源。** 根据 Agent 的有效默认项和当前 Run 经核验加载的操作，逐项核对 OI 消费授权、Agent 权限、成员可用性与实际执行范围，再按目标汇总。本轮 Env 只描述 OI 入口，不分配独立 ID，不建表，也不提供 Env 增删改或授权接口。每项含 `target`、`kind`（`workspace` 或 `app`），可附 `host`、`host_name`、`host_os` 以及项目别名或实例提示。设备标签只作辨认。项目可说明目录共享范围与绑定修订。没有有效项时省略摘要。保存 ModelCall 输入和工具绑定便于追溯，不能将旧快照当作新授权。
 2. **首轮提示。** [默认指令](agent-management.md#self)与环境摘要合计最多 500 个 UTF-8 字节。目录放不下时先省略展示信息、只列目标，仍超限时只给目标总数。保留按需查询入口。预算不裁剪工具签名或授权范围。摘要不带主机路径、凭据、内部工具 ID、文件清单或正文。生成摘要不触发设备扫描、项目读取或目录分配。
-3. **查详情。** 调用 `search_tools({"query":"environment"})` 查看环境，按 `next_offset` 传入 `offset` 翻页。再按目标或名称查具体签名，例如 `search_tools({"query":"desk-b/browser"})`。已知可用操作时可直接调用。查询只返回本轮目录与实时授权、选择和绑定仍一致的成员。获准[刷新](#refresh-tools)后按新目录查询，保留此前的提示和回执。发现入口、列出文件和读到正文是三种不同的证据。分支私下推演沿用自己的只读边界。
+3. **查详情。** 调用 `search_tools({"query":"environment"})` 查看环境，按 `next_offset` 传入 `offset` 翻页。再按目标或名称查具体签名，例如 `search_tools({"query":"desk-b/browser"})`。已知可用操作时可直接调用。查询只返回本轮目录与实时授权和绑定仍一致的成员。获准[刷新](#refresh-tools)后按新目录查询，保留此前的提示和回执。发现入口、列出文件和读到正文是三种不同的证据。分支私下推演沿用自己的只读边界。
 
-One 可以从经历、当前认知和 Matter 提出待确认的问题。RA 不给具体经历预设查询或动作。若有几个项目都可能相关，需要再核对当前证据。未选、操作受限或找不到材料时保留未知，回忆中的来源不能替代本次权限与读取。
+One 可以从经历、当前认知和 Matter 提出待确认的问题。RA 不给具体经历预设查询或动作。若有几个项目都可能相关，需要再核对当前证据。未加载、操作受限或找不到材料时保留未知，回忆中的来源不能替代本次权限与读取。
 
 <a id="directory-binding"></a>
 
 ## 项目目录与身份绑定（目标，待实现与联验）
 
-工作区管理页按官方 `workspace` App 的声明展示共享或按主体分配的策略、当前可用成员和可选 WebDAV 状态。默认共享，按主体分配时可以选择 Session、Agent 或用户。管理员修改策略须预览受影响的绑定和资料，旧审批与在途操作不能改指新目录。OIC 上的工作区维护实际目录，RA 只保存选择、调用依据和回执。分配新目录不增加项目、实例或工具集。
+工作区管理页按官方 `workspace` App 的声明展示共享或按主体分配的策略、当前可用成员和可选 WebDAV 状态。默认共享，按主体分配时可以选择 Session、Agent 或用户。按 Session 隔离文件的策略不改变 Agent 的工具权限。管理员修改策略须预览受影响的绑定和资料，旧审批与在途操作不能改指新目录。OIC 上的工作区维护实际目录，RA 只保存选择、调用依据和回执。分配新目录不增加项目、实例或工具集。
 
 **Agent 如何工作。** 在工具说明和预览里用“项目共享”“本会话专用”“该 Agent 共用”或“该用户共用”提示文件可见范围，并列出可用别名。举例说，用 `read_file` 选择 `target="desk/dev"` 读共享代码，用 `write_file` 选择 `target="desk/office"` 并以相对路径 `report.md` 保存本会话的结果。模型无需先调用分配工具、选择物理路径或填写身份。浏览候选、刷新、搜索工具或检查目录状态都不建目录。实际需要目录的获准操作由 OI 按策略解析或分配，成功回执给出项目别名、相对路径与实际结果。缺少权限、主体不可核实或已归档时说明原因和允许的下一步，不写到其他项目、共享根或 RA 本机。
 
@@ -233,13 +235,13 @@ One 可以从经历、当前认知和 Matter 提出待确认的问题。RA 不�
 
 标准 Agent 保留日常工具集。连接插件启用或配置了账号发现策略时，可通过 `remote_agent_inspect({resource:"capability",view:"discover",query?,connection?,host?})` 查询。`connection` 和 `host` 按发现结果中的标识精确匹配。`host_name` 是显示名，不能用于路由。主机 ID 未命中时，若当前连接和授权范围中恰有一个主机显示名完全匹配，则 `no_visible_target` 回执会附 `retry_with`，列出可用于重新查询的 `connection` 与 `host`。重名时只提示歧义。均不执行安装查询、不自动替换目标。插件已加载但尚未配对时也能获得缺项说明。内置工具上限仍生效。只读发现无须安装 Code Mode 或启用设备管理。独立发布的普通应用可以通过原生工具或 `search_tools` 按需装入，授权规则不变。
 
-**固定选择的会话。** 显式指定过外部工具范围的 Session（包括空选择和与默认值相同的选择）不可自行扩大外部范围。外部工具发现结果、主机提示和未命中摘要只包含当前仍获准、会话仍选中且已装入 Run 的 `active=true` 操作。空结果提示核对该 Session 的选择，不附带安装建议、不查询其他设备。恢复旧目录时也按当前 Session 收窄。刷新只重新装配所选范围。
+**普通 Run。** 同一 Agent 的会话和事项都按其当前权限发现外部工具。用 `remote_agent_inspect` 查询本地内置与管理工具的权限，用 `remote_agent_access` [申请和处理决定](agent-access.md)。普通历史分支按相同规则开始新 Run。
 
-普通会话仍可用 `remote_agent_inspect` 查询本地内置和管理工具的权限，用 `remote_agent_access` [申请和处理决定](agent-access.md)。上下文分支仍不能办理授权。
+**临时上下文分支。** 私下推演仅可按分支模式模拟或查看获准的本地历史，不能办理授权、安装或获取额外操作。
 
-**跟随默认选择的会话。** 优先按原有可见范围返回 `items`。检查工具权限，放行且已加载时直接调用，放行但未加载时自主装配，待询问时按需申请，禁止时停止。整个可见目录为空时返回 `status=no_visible_capabilities`，请管理员核对配对、发布及消费授权。若有可安装候选或需要选择设备，优先按实际候选引导，不再提示重新配对。查询没有匹配项时还给出 `installation.status` 和 `next`。只有满足直接会话调用、已配置管理通道且有当前 Agent 的有效安装委托时，才向设备查询可安装包。该查询最多等待 8 秒，不创建安装计划。
+**判断下一步。** 按可见范围返回 `items`。检查工具权限，放行且已加载时直接调用，放行但未加载时自主装配，待询问时按需申请，禁止时停止。整个可见目录为空时返回 `status=no_visible_capabilities`，请管理员核对配对、发布及消费授权。若有可安装候选或需要选择设备，优先按实际候选引导，不再提示重新配对。查询没有匹配项时还给出 `installation.status` 和 `next`。只有满足直接会话调用、已配置管理通道且有当前 Agent 的有效安装委托时，才向设备查询可安装包。该查询最多等待 8 秒，不创建安装计划。
 
-`status=no_matching_capability` 时查看 `visible.items` 中的同范围授权摘要。摘要最多列出 24 个目标，每组最多 16 个动作。`truncated` 表示仍可通过更精确的查询查看，返回内容仅来自本就可见的目录。`status=no_visible_target` 表示指定目标没有可见操作，不能换到其他设备。已固定选择的 Session 和 Branch 保持原范围。其他会话可在当前 Run 重新发现、选入已获准的操作，或对具体工具发起申请。管理员更新上游授权后，先同步对应连接的目录，再用 [`refresh_context`](#refresh-tools) 复核已选操作。刷新本身不授予新权限。
+`status=no_matching_capability` 时查看 `visible.items` 中的同范围授权摘要。摘要最多列出 24 个目标，每组最多 16 个动作。`truncated` 表示仍可通过更精确的查询查看，返回内容仅来自本就可见的目录。`status=no_visible_target` 表示指定目标没有可见操作，不能换到其他设备。普通 Run 可重新发现、加载已获准的操作，或对具体工具发起申请。管理员更新上游授权后，先同步对应连接的目录，再用 [`refresh_context`](#refresh-tools) 复核本轮应加载的操作。刷新本身不授予新权限。
 
 | 安装状态 | 下一步 |
 | --- | --- |
@@ -253,7 +255,7 @@ One 可以从经历、当前认知和 Matter 提出待确认的问题。RA 不�
 <a id="oi-call-review"></a>
 ### 授权与调用回执
 
-管理员在「行为规则」维护具体工具的放行、待询问和禁止。已放行即可按当前选择调用。升级前移除账户的 `require_approval` 和连接的 `approval_instances`，逐项确认原有工具的状态。旧配置会被拒绝，系统不猜测或放宽原来的权限。设备安装委托、提供方要求和连接可达性分别生效。
+管理员在「行为规则」维护具体工具的放行、待询问和禁止。调用须在当前 Run 目录中，且该操作仍获放行。升级前移除账户的 `require_approval` 和连接的 `approval_instances`，逐项确认原有工具的状态。旧配置会被拒绝，系统不猜测或放宽原来的权限。设备安装委托、提供方要求和连接可达性分别生效。
 
 当 `GET /api/runs/{id}/tool-calls` 返回 `awaiting_approval` 时，核对目标、操作和完整参数。普通调用由具有 `approve` 权限的同账户审批者处理。在管理台等待批准的工具权限申请和需管理员批准的安装由管理员决定。向 `POST /api/tool-calls/{id}/approval` 传入 `Idempotency-Key`，请求体包含布尔值 `allow` 和原样的 `arguments`。审批不跨调用复用，批准前不向目标派发操作。
 
@@ -272,7 +274,7 @@ One 可以从经历、当前认知和 Matter 提出待确认的问题。RA 不�
 
 通过 `upgrade_app` 单独提交 `{"name":"bundle:tools","policy":"notify"}` 设置策略。不能同时提交版本或重启参数。管理员手工更新、回滚都使用已核对的版本、摘要和设备预览。设备只读信息中不传递管理凭据、下载地址和实例配置。
 
-**委托。** 由管理员在「我的设备」选择 Agent，通过带预期修订的 Agent PATCH 保存 `grants.device_updates`。例如 `{"pc":{"publisher":"lab","packages":["viewer","bundle:tools"]}}` 只允许维护这台设备上的两个已安装包。设备键使用真实通道 ID。清单必须非空，不支持通配符、OIC 自身或单独更新受管 Bundle 的成员。移除设备键即撤销。管理员的使用、安装、更新委托互不推导，全量模式也不自动代管。仍须设备本机同意并匹配同一发布者。升级不授予使用权，不改变工作区、会话选项或设备策略。
+**委托。** 由管理员在「我的设备」选择 Agent，通过带预期修订的 Agent PATCH 保存 `grants.device_updates`。例如 `{"pc":{"publisher":"lab","packages":["viewer","bundle:tools"]}}` 只允许维护这台设备上的两个已安装包。设备键使用真实通道 ID。清单必须非空，不支持通配符、OIC 自身或单独更新受管 Bundle 的成员。移除设备键即撤销。管理员的使用、安装、更新委托互不推导，全量模式也不自动代管。仍须设备本机同意并匹配同一发布者。升级不授予使用权，不改变工作区、Agent 工具配置或设备策略。
 
 **Agent。** 直接工具 `device_apps` 根据当前委托展示可选操作。多台受托设备时传 `host`，优先使用准确 ID。授权包名由 `app` 指定。
 
@@ -295,29 +297,29 @@ One 可以从经历、当前认知和 Matter 提出待确认的问题。RA 不�
 - `device_apps` 是按上述委托装配的直接工具。安装参数为 `action`（`search` 或 `install`）、可选的 `host`、`app` 与 `version`。只授权一台设备时可以省略目标。若有多个委托，即使其中仅一台在线也需要准确指定。仅在调用时按实际受托身份查设备和可信来源，不在启动时扫描设备。设备可提供 Registry，未配 Registry 时可使用本机管理员预置并固定摘要的基础源。仅支持本机允许的单个应用或仅含一个普通入口实例、一个成员包的 Bundle。安装委托不允许任意下载地址、凭据、配置、实例来源、升级或卸载。
 - 单个应用选择器为包名，Bundle 选择器为 `bundle:包名`，二者分别授权。搜索按真实目录中的名称、入口和能力提示匹配，缺失 `entry_app` 的 Bundle 不进入受托候选。预览由服务端填入入口名称并取得 OIS 发布计划。安装前后核对发布者、外包版本及摘要、唯一成员及其独立版本、实例标识、预期导出与实际操作。只使用同一份签名计划继续。
 - 查找过滤已弃用和未委托的发布者。安装单独发起，核对精确包名、版本及摘要。未指定版本时选数值最大的稳定三段版本，冲突时停止。设备计划固定目标实例和预期自动发布的操作。在同一 ToolCall 保存原计划和授权范围，不接受模型提供的计划或授权数据。包名逐项匹配，空清单表示每次审批。清单外同一发布者的安装使用原 Run 的管理员审批和接续机制。提交前复查 Agent 修订、有效委托与设备归属。恢复只沿用原计划。
-- OIC 完成安装、OIS 自动发布后，通过刚同步的授权目录复核设备、实例、发布者、包、完整操作集合及修订。只在这次授权下加入发起 Session，复用工具刷新，在同一事务中保存 Session 的新增选择、该 Run 的绑定、修订与回执。若 Agent 或选择并发变化则不提交。设备端成功、目录未就绪或本地事务失败时分开报告，不因未选中而另做一次安装。
-- 安装回执的 `tools[]` 按[同一目录](#tool-exposure)给出 `action`、模型工具名 `name` 和 `target`。从同一个 Run 的下一次推理开始，按该名称和目标查找、调用。新装的 Browser 与已有 Browser 共享操作名时，须明确选择目标。既有的模型请求、其他 Session 的选择和 Agent 默认值不变。普通 `refresh_context` 的权限不变。管理员撤销安装委托只关闭后续的安装入口，已发布应用仍按设备实例的授权和停用流程管理。
+- OIC 完成安装、OIS 自动发布后，通过刚同步的授权目录复核设备、实例、发布者、包、完整操作集合及修订。将此次获准操作加入该 Agent 的允许范围和默认加载项，并在同一事务中保存发起 Run 的工具绑定、目录修订和回执。Agent 修订或实际绑定并发变化时不提交。设备端成功、目录未就绪或本地事务失败时分开报告，不因目录缺项重复安装。
+- 安装回执的 `tools[]` 按[同一目录](#tool-exposure)给出 `action`、模型工具名 `name` 和 `target`。从同一个 Run 的下一次推理开始，按该名称和目标查找、调用。新装的 Browser 与已有 Browser 共享操作名时，须明确选择目标。同一 Agent 的其他会话与事项从下一次 Run 自动加载新增操作。既有模型请求和其他 Agent 的配置保持不变。普通 `refresh_context` 的权限不变。管理员撤销安装委托只关闭后续的安装入口，已发布应用仍按设备实例的授权和停用流程管理。
 
-[Windows 隔离联测](../../../tests/device_apps_windows.py) 加 `--agent` 后使用脚本化模型、真实 Registry、RA、OIS 和独立 OIC。验证免确认与审批、旧会话隔离和原 Run 刷新。真实模型另按[已有 Session 验收](../goals/oi-http-workspaces.md#windows-bundle)核对同一 Run 的实际页面回执。
+[Windows 隔离联测](../../../tests/device_apps_windows.py) 加 `--agent` 后使用脚本化模型、真实 Registry、RA、OIS 和独立 OIC。验证免确认与审批、已有会话加载更新、不同 Agent 隔离和原 Run 刷新。真实模型另按[已有 Session 验收](../goals/oi-http-workspaces.md#windows-bundle)核对同一 Run 的实际页面回执。
 
 <a id="refresh-tools"></a>
 
 ## 在当前 Run 刷新工具
 
-通过[管理计划](agent-management.md#fields)修改默认选择时，已有工作会话和单独选过能力的聊天保留原选择。自动管理的聊天从下一次运行起使用新默认值。管理动作 `control` 的 `refresh_catalog` 只更新 RA 候选目录。项目工作区不包含 RA 配置。
+通过[管理计划](agent-management.md#fields)修改 Agent 默认项后，所有已有和新建的 Session 与 Matter 从下一次 Run 起使用新配置。修改默认项不会改写已开始的 Run。管理动作 `control` 的 `refresh_catalog` 只更新 RA 候选目录。项目工作区不包含 RA 配置。
 
 [`refresh_context`](agent-management.md#refresh-context) 的 `tools` 范围只更新当前 Run 的可用工具目录，不申请授权、不替用户选择实例或工作区，也不提交 HOME 配置。后台自动同步只更新候选目录。
 
-1. **核对范围。** 重新读取已配对 OIS 的有效发布，将当前消费授权、Agent 允许范围、Session 已选项与可用成员取交集。仅有安装权、未获使用权或未选用均不能激活。按下文的来源规则去重，有冲突时报告并保留原名，不把同名成员改指其他实例。
+1. **核对范围。** 同步 Agent 配置和当前 Run 涉及的 OIS 连接。重新计算 Agent 有效默认项，保留本次 Run 已按需取得且复核仍有效的操作。逐项核对消费授权、Agent 权限与实际可用成员。仅有安装权不能激活工具。按下文的来源规则去重，有冲突时报告并保留原名，不把同名成员改指其他实例。
 2. **在模型调用之间切换。** RA 按原调用标识在同一事务保存新目录修订和刷新回执，返回修订及新增、失效和受阻项。重复请求复用原回执，迟到的刷新不得覆盖较新的结果。下一次 ModelCall 起使用新修订，无需开启新 Run。没有变化时复用原修订。读取不全或刷新失败时保留原目录，已知撤权立即生效，无法核实当前权限时拒绝派发。
 3. **同步调用方式。** 下一次 ModelCall 同步更新原生 `tools[]`、`search_tools` 和 Code Mode 的名称、参数签名及可选目标。例如新增第二个提供 `read_file` 的工作区后，该操作仍只有一份签名，`target` 变为必填。刷新回执的 `added` 和 `removed` 汇总变更涉及的名称，`added_routes` 和 `removed_routes` 列出每个变更的 `name` 与 `target`。原有同名目标被替换时拒绝改派，不能把原来省略目标的调用转给另一处。仅限 Code Mode 的工具仍需执行器。
-4. **保留原请求。** 与刷新同一模型响应发出的其他调用、已登记的审批、在途脚本及其子调用、重试和迟到回执都沿用各自的原目录与绑定。换 Pod 也按已保存修订接续。刷新不扩展旧委托或复用旧批准。每次新派发仍复核当前授权、选择和来源，失效则拒绝。
+4. **保留原请求。** 与刷新同一模型响应发出的其他调用、已登记的审批、在途脚本及其子调用、重试和迟到回执都沿用各自的原目录与绑定。换 Pod 也按已保存修订接续。刷新不扩展旧委托或复用旧批准。每次新派发仍复核当前授权、原绑定和来源，失效则拒绝。
 
 <a id="tool-exposure"></a>
 
 ## 工具命名、发现与去重
 
-当 `search_tools` 当前页包含 `direct=true` 的操作时，页级 `direct_call` 提醒模型在下次请求直接调用该 `name` 对应的顶层函数。该提示计入分页预算。遇到 `TOOL_NOT_IN_DIRECTORY`，应先核对入口，避免在 Lua 中重复调用。只有 Code Mode 目录中的成员才通过 `tools.call` 或 `tools.parallel` 执行。提示不改变授权和会话选择。
+当 `search_tools` 当前页包含 `direct=true` 的操作时，页级 `direct_call` 提醒模型在下次请求直接调用该 `name` 对应的顶层函数。该提示计入分页预算。遇到 `TOOL_NOT_IN_DIRECTORY`，应先核对入口，避免在 Lua 中重复调用。只有 Code Mode 目录中的成员才通过 `tools.call` 或 `tools.parallel` 执行。提示不改变 Agent 授权或当前 Run 的工具范围。
 
 RA 在同一份授权目录上生成模型工具名和可选目标。原生函数、`search_tools`、Lua 的 `tools.search`、`tools.describe`、`tools.call`、`tools.parallel` 以及刷新与安装回执共用这套名称和签名。WebUI 和审计可以进一步核对绑定。
 
@@ -426,7 +428,7 @@ OI 可独立运行。RA 发行层可通过脚本手动部署，也可用 Docker 
 
 本机和远端使用相同的本地静态工作区 Bundle。OIC 的通用安装库只按清单安装 `workspace`、`filesystem`、`shell`、`skills` 四个包，首次初始化唯一的 `workspace-manager` 实例。Workspace OIApp 创建默认项目，请求 OIC 为项目启动其余三个实例，并为项目绑定真实成员，管理与执行分别授权。RA 从已配对的 OIS 自动发现获授权的发布。已有工作区管理入口且没有项目的 Host 仍可管理。
 
-多 Pod 部署共享 RA 的连接、授权和选择，按同一规则刷新目录。每台目标 Host 独立安装一次，不随 Pod 创建本机工作区。重复启动、同步或扩容均不重建项目，也不重开已停用或删除的默认项目。
+多 Pod 部署共享 RA 的连接、授权和 Agent 配置，按同一规则刷新目录。每台目标 Host 独立安装一次，不随 Pod 创建本机工作区。重复启动、同步或扩容均不重建项目，也不重开已停用或删除的默认项目。
 
 <a id="service-baseline"></a>
 
@@ -439,10 +441,12 @@ OI 可独立运行。RA 发行层可通过脚本手动部署，也可用 Docker 
 | 来源 | `GET /api/v1/consumer/services` 提供获授成员，按 OIS 实例和 `service_id` 区分，可包含多台 Host 的成员。账号和凭据的权限分别核验。 |
 | 发布 | 安装计划可含 `publish: true`，包清单可声明 `service.name`、`service.actions`。OIC 代申请托管发布，工作区管理入口和各项目执行入口分别发布。 |
 | 插件 | [现行目录](../../../src/catalog/oi_workspace.rs)将工作区管理与执行分开。项目按 OIS 实例与 `workspace_id` 汇合，执行入口不在普通 Service 中重复列出。普通 Service 按一项一个 Toolset 加载。 |
-| 选择 | 新实现按[管理 API](agent-management.md#selection)维护同一份选择。 |
+| 选择 | 新实现按[管理 API](agent-management.md#selection)维护 Agent 允许范围与默认项。 |
 | 模型 | [现行环境目录](../../../src/engine/discovery.rs)按 `target` 聚合，`kind` 为 `workspace` 或 `service`。项目使用 `workspace_aliases`，普通入口使用 `service_aliases`。 |
 
-**目标切换。** 导出原选择、授权、主体、真实成员来源和修订，分别核对每个 Agent 的允许范围、默认项及每个 Session 的实际选择。逐项映射到同一实例或同一项目内的同一执行范围。旧集合只覆盖部分操作时写入固定成员集，不升级为整实例权限。保留显式空集。不能证明等价的项标记待确认并禁用，不按名称、路径或顺序配对。
+**会话数据迁移。** [启动迁移](../../../src/store.rs)在事务内一次性删除旧 Session 的 `selection`、`_selection_version`、`workspace`、`workspaces` 和 `services`。已有会话保留标题和历史，后续 Run 使用所属 Agent 的配置。旧会话中的空集或单项不会写入 Agent，也不能作为授权依据。历史 Run 的工具快照和审批记录保持原样。
+
+**实例目录切换。** 导出原授权、主体、真实成员来源和修订，核对每个 Agent 的允许范围及默认项。逐项映射到同一实例或同一项目内的同一执行范围。旧集合只覆盖部分操作时写入固定成员集，保留 Agent 的显式空集。不能证明等价的项标记待确认并禁用，不按名称、路径或顺序配对。
 
 切换前排空或终止受影响的委托与调用，核对新旧有效范围，无意外新增成员后启用。历史调用和回执保留原始标识用于追溯，不再用旧标识派发。移除 Service 同步、双集合选择和别名回退，不双读双写，不按旧配置授予新权限。
 
@@ -462,7 +466,7 @@ OI 可独立运行。RA 发行层可通过脚本手动部署，也可用 Docker 
 
 既有部署可能使用 `LOOM_WORKSPACE_SERVICE` 和 `session_id` 参数。它们仅供盘点存量。迁入[统一目录策略](#directory-binding)前，由管理员核对原项目、主体、实际资料与授权，显式迁移并验证后撤下旧入口。无法确认的对应关系保留待核对，不凭目录名、会话号或旧权限自动认领，也不在新绑定失败时回退到旧调用。
 
-### 旧版手工配置与单选 API
+### 旧版手工配置与单选记录
 
 旧部署曾在官方 `internal-tools` 实例设置中手工登记。新部署不填写该配置。以下仅用于辨认旧版 `PATCH /api/settings/office` 的增量示例，每个项目在 OI 上已有独立的文件根、Shell 实例和 Skills 项目根。
 
@@ -479,17 +483,17 @@ OI 可独立运行。RA 发行层可通过脚本手动部署，也可用 Docker 
 默认匹配 11 个同名发布成员。发布者用了别名时，可以在工作区条目里写 `"members":{"view_image":"preview","read_file":"read_file"}`，显式列出本项目要提供的映射。RA 核对选定的 Service、Channel、底层 Action 和 Agent 授权，并在派发时核对固定来源。两个项目复用同一固定执行来源会报告冲突。实际文件根、Shell 的执行权限和项目内 Skills 解析由 OI 配置决定。
 
 1. Agent 配置绑定相应 Toolset 或单项并授予权限，可设置 `default_workspace: {"instance":"office","workspace_ref":"loom-one"}`。
-2. `GET /api/agents/{id}/workspaces` 列出该 Agent 可用的选择。`POST /api/sessions` 的 `workspace` 及 `PATCH /api/sessions/{id}` 的同名字段接受这两个标识。显式传 `null` 清除工作区。旧版 WebUI 在对话侧栏切换项目，输入框的工具提示通过 `GET /api/agents/{id}/tools?instance=office&workspace_ref=loom-one` 取得所选项目的实际工具名。新版 WebUI 在聊天输入框下方更改本会话的工作区与服务。
-3. 旧版受理 Run 时固定 Session 的选择。模型请求和上下文预览都带一行受信的 Host 和项目提示。首次常规推理固定本次 Run 的 OI 工具目录，后续推理和重启恢复沿用该映射，搜索和派发继续核对实时授权。其他来源沿用各自的装配规则，例如获授权的 Agent 在 Run 中新安装并获授的 Lua 工具可在下一轮使用。切换 Workspace 从下一次 Run 生效。ToolCall 保存实际使用的成员、来源和回执。
+2. 早期版本曾允许从会话侧栏或输入框选择工作区和服务。现行接口见 [Agent 配置](#app-selection)。
+3. 旧 Run 和 ToolCall 仍可用于追溯当时的实际成员、来源和回执。历史记录不参与新 Run 的授权。
 
 ### 当时的升级行为
 
-- 旧单选迁移为单元素集合，显式清空保持空集，未设置的默认值沿用原语义。保留原 Agent 的 Service 范围和既有 Session 实际可用的选择，不能借升级自动扩权。新旧视图并存时，插件须依据管理 App 提供的明确映射与 OIS 核验的实际来源确认新旧身份，才能合并。
+- 当时的升级把单选改为单元素集合，保留已经清空的值。当前升级按[会话数据迁移](#service-baseline)处理旧记录。
 - 既有项目和服务别名用于区分目标。同一 Host 上的多个实例需能用别名区分。不同 Host 可各有同名项目。无法确定映射时显示待确认，不按名称、路径或列表顺序猜测。手工发布的普通 Service 保留原用途。原有直连 MCP 需在 OI 侧发布，再依真实来源重新核验授权。
 - 在途 Run、已保存的 ModelCall、ToolCall 和 OI 回执保留原来源与名称，旧绑定失效时不能重放到新实例。历史项目 Skill 引用若只包含 `root_id/包名` 且无法验证项目归属，要求从目标项目重新列举。
 
 ## 验收
 
-[双 Host 端到端测试](../../../tests/environment_targets_e2e.py)以两个隔离 OIC、同名 `loom` 项目和两个真实 Browser 实例验收。参考脚本头部准备本分支重新构建的 Worker。加 `--ui` 在[网页选择器](../../../tests/capability_picker_live.cjs)中按应用和按设备分别设置允许范围、整项和单项默认值，再新建、编辑会话。加 `--live` 运行真实模型。双向交换读文件设备与浏览设备，核对真实派发来源、随机文件编号、独立网页请求和标题。两项目都可用且用户没有指定设备时，必须先澄清。缺失目标、错误目标、撤权、越权和空选择另经确定性断言检验。
+[双 Host 端到端测试](../../../tests/environment_targets_e2e.py)以两个隔离 OIC、同名 `loom` 项目和两个真实 Browser 实例验收。参考脚本头部准备本分支重新构建的 Worker。加 `--ui` 在[网页选择器](../../../tests/capability_picker_live.cjs)中按应用和按设备分别设置允许范围、整项和单项默认值，再核对已有会话和新建会话的下一次运行。加 `--live` 运行真实模型。双向交换读文件设备与浏览设备，核对真实派发来源、随机文件编号、独立网页请求和标题。两项目都可用且用户没有指定设备时，必须先澄清。缺失目标、错误目标、撤权、越权和空默认项另经确定性断言检验。
 
-[实例与项目选择](../goals/oi-http-workspaces.md#app-selection) · [双 Host 同名工作区与 Browser](../goals/oi-http-workspaces.md#environment-targets) · [Windows 安装 Browser 与同一 Run 验证](../goals/oi-http-workspaces.md#windows-bundle) · [MAC-WS-01 与跨仓补充检查](../goals/oi-http-workspaces.md#mac-ws-01)覆盖真实 macOS Host 的双项目交错读写、同名 Skill、单会话多选、同源去重、授权变更和恢复。验收分别记录目录快照、对模型实际暴露的工具、ToolCall、OI 调用号、实例与实际目录。历史单选用例保留为回归基线。
+[实例与项目选择](../goals/oi-http-workspaces.md#app-selection) · [双 Host 同名工作区与 Browser](../goals/oi-http-workspaces.md#environment-targets) · [Windows 安装 Browser 与同一 Run 验证](../goals/oi-http-workspaces.md#windows-bundle) · [MAC-WS-01 与跨仓补充检查](../goals/oi-http-workspaces.md#mac-ws-01)覆盖真实 macOS Host 的双项目交错读写、同名 Skill、同一 Agent 多项目配置、同源去重、授权变更和恢复。验收分别记录目录快照、对模型实际暴露的工具、ToolCall、OI 调用号、实例与实际目录。历史单选用例保留为回归基线。

@@ -99,6 +99,13 @@ def invoke(session, name, args):
     return calls
 
 
+def project_session(projects):
+    # Keep the deployed assistant unchanged while testing an explicit scope.
+    agent = "smoke-" + uuid.uuid4().hex[:12]
+    api("agents", {"id": agent, "allowed_selection": projects, "default_selection": projects})
+    return api("sessions", {"agent_id": agent})
+
+
 def check_both_hosts():
     managers = {m["host"]: m for m in api("workspace-managers")}
     assert (
@@ -118,13 +125,8 @@ def check_both_hosts():
         for p in available
     }
     assert {"local", "windows"} <= projects.keys(), list(projects)
-    sid = api(
-        "sessions",
-        {
-            "agent_id": "assistant",
-            "selection": [projects["local"], projects["windows"]],
-        },
-    )["id"]
+    session = project_session([projects["local"], projects["windows"]])
+    sid = session["id"]
     proof = uuid.uuid4().hex
     filename = f"mixed-{proof}.txt"
     args = {"path": filename}
@@ -161,8 +163,7 @@ def check_both_hosts():
     assert targets["windows"] in str(search["result"])
     code = next(x for x in calls if x["tool_id"] == "code_exec")
     assert "win-" + proof in str(code["result"])
-    api("sessions/" + sid, {"selection": [projects["local"]],
-                            "expected_revision": api("sessions/" + sid)["revision"]}, method="PATCH")
+    api("agents/" + session["agent_id"], {"default_selection": [projects["local"]]}, method="PATCH")
     current = invoke(
         sid,
         "steps",
@@ -193,13 +194,7 @@ if __name__ == "__main__":
             p for p in api("agents/assistant/workspaces") if p["alias"] == "local"
         )
         assert set(local["actions"]) == SERVER_ACTIONS, local["actions"]
-        sid = api(
-            "sessions",
-            {
-                "agent_id": "assistant",
-                "selection": [{"ref": local["ref"]}],
-            },
-        )["id"]
+        sid = project_session([{"ref": local["ref"]}])["id"]
         proof = uuid.uuid4().hex
         filename = f"compose-{proof}.txt"
         written = invoke(

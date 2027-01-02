@@ -206,17 +206,10 @@ class InstancePeers(unittest.TestCase):
         instances = self.admin("GET", "agents/reader/capabilities?all=true")
         selected = [{"ref": row["ref"]} for row in instances if row["instance"] == "ra-oi"]
         self.assertEqual(len(selected), 3)
-        self.admin("PATCH", "agents/reader", {"allowed_selection": selected})
+        self.admin("PATCH", "agents/reader", {"allowed_selection": selected, "default_selection": selected})
 
         def dispatch(name, args):
-            sid = self.ra.api(
-                "POST",
-                "sessions",
-                {
-                    "agent_id": "reader",
-                    "selection": selected,
-                },
-            )["id"]
+            sid = self.ra.api("POST", "sessions", {"agent_id": "reader"})["id"]
             self.model.respond = lambda request: tool(name, args)
             run = self.ra.send(sid, name)["run_id"]
             with closing(sqlite3.connect(self.ra.home / "state" / "loom.db")) as db:

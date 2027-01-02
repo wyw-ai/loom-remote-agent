@@ -456,7 +456,7 @@ class CatalogAcceptance(unittest.TestCase):
         self.admin("DELETE", "agents/referenced", expected=409)
         session = self.api("GET", "sessions/" + sid)
         self.assertEqual(session["agent_id"], "referenced")
-        self.assertEqual(session["selection"], [])
+        self.assertNotIn("selection", session)
 
     def test_01_home_templates_and_versions(self):
         ids = {x["id"] for x in self.api("GET", "agent-templates")}

@@ -376,7 +376,9 @@ impl Store {
                 .find_map(|k| run.get(*k))
                 .cloned()
                 .unwrap_or(Value::Null);
-                if !yielding && !(run["matter_yield"]==true && content.as_str().is_none_or(str::is_empty)) {
+                if !yielding
+                    && !(run["matter_yield"] == true && content.as_str().is_none_or(str::is_empty))
+                {
                     append_history(
                         c,
                         &owner,
@@ -394,7 +396,7 @@ impl Store {
                 if run["context_branch"].is_object() || run["context_wait"].is_object() {
                     matter::forks::finished(c, &run)?;
                 } else if status == "completed" {
-                    matter::initiative::finished(c,&run)?;
+                    matter::initiative::finished(c, &run)?;
                     self.publish_completion(c, &run, field(&event, "id")?)?;
                 }
             }
@@ -428,7 +430,7 @@ impl Store {
             let revision = run["tool_directory_revision"].as_u64().unwrap_or(0);
             if (selection.is_some() || receipt.get("skills").is_some())
                 && (revision != call["tool_directory_revision"].as_u64().unwrap_or(0)
-                    || ["id", "agent_id", "selection", "_selection_version"]
+                    || ["id", "agent_id"]
                         .iter()
                         .any(|k| current[*k] != session[*k]))
             {
@@ -713,7 +715,7 @@ impl Store {
                 Some("running" | "waiting" | "queued")
             )
         {
-            let mut session = load(c, owner, "session", field(run, "session_id")?)?;
+            let session = load(c, owner, "session", field(run, "session_id")?)?;
             let review = &call["install_review"];
             if review["needs_admin"] == true && call["approval_decision"]["allow"] != true {
                 return Err(StoreError::Conflict(
@@ -725,14 +727,9 @@ impl Store {
                 .catalog
                 .as_ref()
                 .ok_or("catalog unavailable".to_owned())
-                .and_then(|catalog| catalog.admit_install(c, owner, &mut session, review));
+                .and_then(|catalog| catalog.admit_install(c, owner, &session, review));
             let status = match access {
-                Ok(status) => {
-                    if status["state"] == "selected" {
-                        save(c, "session", &session)?;
-                    }
-                    status
-                }
+                Ok(status) => status,
                 Err(e) => {
                     c.execute_batch("ROLLBACK TO SAVEPOINT grant_install")?;
                     json!({"state":"not_selected","reason":e})

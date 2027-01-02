@@ -240,7 +240,7 @@ impl Catalog {
         Ok(value)
     }
 
-    // A confirmed install and the initiating Session's selection share
+    // A confirmed install and the Agent's tool configuration share
     // the lease holder's transaction, including the Agent revision check.
     pub(super) fn save_locked(
         tx: &Connection,

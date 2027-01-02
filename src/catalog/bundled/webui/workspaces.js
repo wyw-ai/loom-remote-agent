@@ -43,54 +43,47 @@ window.LoomWorkspaces = (() => {
     row.append(input, copy);
     return row;
   }
-  const selected = session => ({selection:session.selection || []});
-  const defaults = agent => ({selection:agent.effective_default_selection ?? agent.default_selection ?? []});
-  const key = value => JSON.stringify(value.selection.map(({ref, actions}) =>
+  const key = items => JSON.stringify(items.map(({ref, actions}) =>
     JSON.stringify([ref, actions ? [...actions].sort() : null])).sort());
   const equal = (a, b) => key(a) === key(b);
-  const changes = (a, b) => equal(a, b) ? {} : b;
   const byRef = items => new Map(items.map(item => [item.ref, item]));
   const appName = row => row.kind === 'workspace' ? 'Workspace' : row.app || '应用';
   const hostName = row => row.host_name || deviceLabel(row.host) || row.host;
   const displayName = row => row.name || row.target || appName(row);
   const label = row => [hostName(row), displayName(row)].filter(Boolean).join(' / ');
   const includes = (item, id) => !!item && (!item.actions || item.actions.includes(id));
-  const subset = (a, b) => !!b && (!b.actions || !!a.actions && a.actions.every(id => b.actions.includes(id)));
 
   // Refresh and filtering can remove individual operations from view. Keep
   // their saved references until the user removes them or updates the grant.
-  function missing(catalog, value) {
-    const rows = byRef(catalog.capabilities);
-    return value.selection.filter(item => {
+  function missing(rows, items) {
+    return items.filter(item => {
       const row = rows.get(item.ref);
       return !row?.ready || (item.actions ?
         item.actions.some(id => !row.actions.some(action => action.id === id)) : !row.whole);
     });
   }
 
-  function capabilityPicker({catalog, initial, preferred, allowed, admin, onChange, viewState = {}, readonly = false}) {
-    const agent = allowed !== undefined;
-    const columns = agent ? [['allow', '允许'], ['default', '默认']] : [['select', '选用']];
-    const primary = byRef(initial.selection);
-    const limits = byRef(allowed || []);
-    const presets = byRef(preferred.selection);
+  function capabilityPicker({capabilities, initial, allowed = [], admin, readonly = false}) {
+    const columns = readonly ? [['default', '已启用']] : [['allow', '允许'], ['default', '默认']];
+    const primary = byRef(initial);
+    const limits = byRef(allowed);
     const element = node('div', 'cap-picker');
-    element.dataset.mode = agent ? 'agent' : 'session';
+    element.classList.toggle('cap-readonly', readonly);
+    const viewState = {view:'app'};
     const button = (text, run, cls = 'desk-link') => {
       const item = node('button', cls, text);
       item.type = 'button';
       item.addEventListener('click', run);
       return item;
     };
-    const explain = node('p', 'cap-guide', readonly ? '已勾选的能力默认用于新会话。共享工作区可在会话中单独选择。' : agent ?
-      '允许决定预设范围，默认决定自动加载的操作。单独选过的会话保留原选择。' +
-      (admin ? '各工具的放行、待询问和禁止状态见「行为规则」。' : '') :
-      '勾选整项会跟随以后获准的操作。展开可只选指定操作。');
+    const explain = node('p', 'cap-guide', readonly ?
+      '已勾选的能力对这个 Agent 已有和新建的会话、事项都生效。' :
+      '「允许」限定可选范围，「默认」指定每次运行加载的操作。已有和新建的会话、事项都从下次运行起使用新设置。' +
+      (admin ? '单独放行或禁止的工具见「行为规则」。' : ''));
     const toolbar = node('div', 'cap-toolbar');
     const views = node('div', 'cap-views');
     views.setAttribute('role', 'group');
     views.setAttribute('aria-label', '能力分组');
-    viewState.view ||= 'app';
     for (const [id, name] of [['app', '按应用'], ['host', '按设备']]) {
       const tab = button(name, () => { viewState.view = id; render(); }, 'cap-view');
       tab.dataset.view = id;
@@ -100,8 +93,7 @@ window.LoomWorkspaces = (() => {
     input.type = 'search';
     input.placeholder = '搜索应用、设备、项目或操作';
     input.setAttribute('aria-label', input.placeholder);
-    input.value = viewState.query || '';
-    input.addEventListener('input', () => { viewState.query = input.value; render(); });
+    input.addEventListener('input', render);
     input.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
     toolbar.append(views, input);
     const bar = node('div', 'cap-bar');
@@ -109,29 +101,15 @@ window.LoomWorkspaces = (() => {
     summary.classList.add('cap-review');
     summary.title = '查看完整已选范围';
     bar.append(summary);
-    if (!agent && !readonly) {
-      for (const [title, items] of [['恢复默认', presets], ['清空', new Map()]]) {
-        bar.append(button(title, () => {
-          viewState.touched = true;
-          primary.clear();
-          items.forEach((item, ref) => primary.set(ref, item));
-          render();
-        }));
-      }
-    }
     const list = node('div', 'cap-list');
-    const legend = node('p', 'cap-guide', agent ?
-      '整项会跟随以后获准的新操作。逐一勾选的操作保持固定。' :
-      '每个项目只开放已授权的操作。');
+    const legend = node('p', 'cap-guide', '整项会跟随以后获准的新操作。逐一勾选的操作保持固定。');
     legend.hidden = readonly;
     element.append(explain, toolbar, bar, list, legend);
-    const expanded = viewState.expanded ||= new Set();
-    const value = () => ({selection:[...primary.values()]});
+    const expanded = new Set();
     const update = (column, row, action, checked, mixed) => {
-      viewState.touched = true;
       const set = column === 'allow' ? limits : primary;
       const item = set.get(row.ref);
-      const scope = agent && column !== 'allow' ? limits.get(row.ref) : null;
+      const scope = column !== 'allow' ? limits.get(row.ref) : null;
       const whole = row.whole && !scope?.actions;
       const valid = row.actions.filter(a => !scope || includes(scope, a.id)).map(a => a.id);
       if (!action) {
@@ -195,10 +173,9 @@ window.LoomWorkspaces = (() => {
       const title = viewState.view === 'app' ? label(row) : [appName(row), displayName(row)]
         .filter((name, i, a) => name && a.indexOf(name) === i).join(' · ');
       const note = [multipleSites && row.instance, row.target || deviceLabel(row.host) || row.host];
-      if (!agent && presets.has(row.ref)) note.push('默认');
       const showState = item => !item ? '' : item.actions ? '指定 ' + item.actions.length + ' 项' : '整项';
-      if (agent && grant) note.push('允许' + showState(grant));
-      if (active) note.push((agent ? '默认' : '已选') + showState(active));
+      if (grant) note.push('允许' + showState(grant));
+      if (active) note.push((readonly ? '已启用' : '默认') + showState(active));
       if (!row.ready || stale.has(row.ref)) {
         note.push(!row.ready ? '已离线或未获授权' : '原操作已不可用');
         area.classList.add('cap-stale');
@@ -235,8 +212,8 @@ window.LoomWorkspaces = (() => {
       area.append(heading, actions);
       group.append(area);
     }
-    const multipleSites = new Set(catalog.capabilities.map(row=>row.instance)).size > 1;
-    const collapsed = viewState.collapsed ||= new Set();
+    const multipleSites = new Set(capabilities.map(row=>row.instance)).size > 1;
+    const collapsed = new Set();
     // Ref order is effectively random between installations. Keep the same
     // device order inside each application, and vice versa.
     const compare = new Intl.Collator('zh-CN', {numeric:true, sensitivity:'base'}).compare;
@@ -248,16 +225,14 @@ window.LoomWorkspaces = (() => {
     let stale;
     function render() {
       const active = document.activeElement?.dataset.focus;
-      const current = value();
-      const unavailable = missing(catalog, current);
-      stale = new Set([...unavailable, ...missing(catalog, {selection:[...limits.values()]})].map(x=>x.ref));
+      const rows = byRef(capabilities);
+      stale = new Set(missing(rows, [...primary.values(), ...limits.values()]).map(x=>x.ref));
       for (const tab of views.children) tab.setAttribute('aria-pressed', String(tab.dataset.view === viewState.view));
       summary.setAttribute('aria-pressed', String(!!viewState.review));
-      const total = agent ? '允许 ' + limits.size + ' · 默认 ' + primary.size : '已选 ' + primary.size + ' 项';
+      const total = readonly ? '已启用 ' + primary.size + ' 项' : '允许 ' + limits.size + ' · 默认 ' + primary.size;
       summary.textContent = viewState.review ? '返回全部 · ' + total : total + ' ›';
       input.disabled = !!viewState.review;
       const query = viewState.review ? '' : input.value.trim().toLowerCase();
-      const rows = byRef(catalog.capabilities);
       for (const ref of [...limits.keys(), ...primary.keys()]) {
         if (!rows.has(ref)) rows.set(ref, {ref, ready:false, actions:[], name:'原选择不可用', app:'已失效', host:'已失效'});
       }
@@ -296,19 +271,14 @@ window.LoomWorkspaces = (() => {
       if (!groups.size) list.append(node('p', 'cap-empty', viewState.review ? '尚未选择能力。' :
         query ? '没有匹配项，试试其他关键词。' : '当前没有可选能力。'));
       if (active) Array.from(list.querySelectorAll('input')).find(n => n.dataset.focus === active)?.focus({preventScroll:true});
-      onChange?.(current, unavailable);
     }
     render();
     return {element, apply(patch) {
-      if (admin && !equal({selection:allowed}, {selection:[...limits.values()]}))
-        patch.allowed_selection = [...limits.values()];
-      if (!equal(initial, value())) patch.default_selection = value().selection;
+      if (admin && !equal(allowed, [...limits.values()])) patch.allowed_selection = [...limits.values()];
+      if (!equal(initial, [...primary.values()])) patch.default_selection = [...primary.values()];
     }};
   }
-  function choices(container, catalog, initial, preferred, onChange, viewState) {
-    const control = capabilityPicker({catalog, initial, preferred, onChange, viewState});
-    container.replaceChildren(control.element);
-  }
+
   function attachDesk({client, activeRead, open, button, edit, field, link, controls, data, getActor, requestFor, rev}) {
     const eid = encodeURIComponent;
     // An omitted policy inherits the current grants. Materialize exactly that
@@ -328,20 +298,15 @@ window.LoomWorkspaces = (() => {
         adminCatalog, full ? read(path + '/capabilities') : null,
       ]);
       const granted = await grantedSelection(agent, read, actor.admin ? undefined : capabilities);
-      // The saved choices are the custom draft. Session pickers instead use
-      // the host's dynamic defaults for full access.
-      const initial = {selection:agent.default_selection || []};
-      const draft = capabilityPicker({
-        catalog:{capabilities}, initial, preferred:initial,
-        allowed:granted, admin:actor.admin,
-      });
+      // The custom draft stays dormant while full mode follows the live grants.
+      const draft = capabilityPicker({capabilities, initial:agent.default_selection || [], allowed:granted, admin:actor.admin});
       const element = node('div');
       element.append(draft.element);
       let actual;
       return {element, apply:draft.apply, review(readonly) {
         if (readonly && !actual) {
-          const chosen = defaults(agent);
-          actual = capabilityPicker({catalog:{capabilities:current}, initial:chosen, preferred:chosen, readonly:true});
+          actual = capabilityPicker({capabilities:current,
+            initial:agent.effective_default_selection ?? agent.default_selection ?? [], readonly:true});
           element.append(actual.element);
         }
         const active = readonly ? actual.element : draft.element;
@@ -465,10 +430,10 @@ window.LoomWorkspaces = (() => {
       const send = mutation(host, action);
       const related = (p.sessions || []).map(s => s.title || s.id);
       const message = action === 'delete_workspace' ?
-        '将停止项目操作并释放项目实例，文件会保留。同名重建无法恢复这些会话的绑定。' :
+        '将停止项目操作并释放项目实例，文件会保留。同名重建后需要重新配置 Agent 权限。' :
         '将停止这个项目的实例，保留工作区定义和文件。';
       edit(title, [field('name', '工作区', host.host + ' / ' + (p.name || p.workspace_id), 'text',
-        {disabled:true, hint:message + (related.length ? ' 涉及当前账号的会话 ' + related.join('、') : '')})],
+        {disabled:true, hint:message + (related.length ? ' 曾使用该工作区的会话 ' + related.join('、') : '')})],
         () => send({workspace_id:p.workspace_id}), title);
     }
 
@@ -492,7 +457,7 @@ window.LoomWorkspaces = (() => {
       if (p.admitted === false && p.workspace_ref) {
         const enable = button('接入工作区', () => admit(host, p), 'desk-button primary');
         enable.disabled = !p.ready;
-        card.append(node('p','ws-explain','自动接入已关闭，此项目尚未进入会话选择器。'), controls(enable));
+        card.append(node('p','ws-explain','自动接入已关闭，接入后可在 Agent 的「外部能力」中配置此工作区。'), controls(enable));
       }
       const apps = node('div', 'ws-instances');
       for (const i of p.instances || []) {
@@ -504,7 +469,7 @@ window.LoomWorkspaces = (() => {
       if (!apps.childElementCount && p.apps?.length) apps.append(node('span', '', p.apps.join(' · ')));
       if (apps.childElementCount) card.append(apps);
       const detail = node('details', 'ws-detail');
-      detail.append(node('summary', '', '来源与会话 · ' + (p.sessions || []).length),
+      detail.append(node('summary', '', '来源与历史会话 · ' + (p.sessions || []).length),
         node('small', '', '工作区 ID  ' + (p.workspace_id || p.workspace_ref)),
         node('small', '', '执行实例  ' + (p.instance_ref || '暂无可用入口')));
       if (p.actions?.length) detail.append(node('small', '', '操作  ' + p.actions.join('、')));
@@ -615,21 +580,28 @@ window.LoomWorkspaces = (() => {
             if (!current()) return;
             if (agent.id !== id || agent.owner !== actor.owner || !agent.revision)
               throw Error('请刷新后核对 Agent 和当前修订。');
-            const granted = agent.capability_mode === 'full' ? await read(path + '/capabilities') :
-              await grantedSelection(agent, read);
-            if (!current()) return;
-            if (agent.capability_mode === 'full' && !granted.some(item => item.ref === workspace.ref && item.ready))
-              throw Error('工作区尚未向当前账号开放，请核对设备连接和发布状态。');
-            // Existing partial access must never turn into a whole-project grant.
-            if (!granted.some(item => item.ref === workspace.ref)) {
-              const saved = await client.request(path, {method:'PATCH', signal:pageSignal,
-                body:{...rev(agent), allowed_selection:[...granted, {ref:workspace.ref}]}});
+            const full = agent.capability_mode === 'full';
+            const matches = item => item.ref === workspace.ref;
+            const active = agent.default_selection || [];
+            const effective = agent.effective_default_selection ?? active;
+            if (!full || !effective.some(matches)) {
+              // A shared workspace still needs an explicit default in full mode.
+              // Do not persist its dynamic catalog or expand a narrower grant.
+              const granted = full ? agent.allowed_selection : await grantedSelection(agent, read);
               if (!current()) return;
-              await client.reloadAgents(saved);
+              const grant = granted?.find(matches);
+              const patch = {};
+              if (granted && !grant) patch.allowed_selection = [...granted, {ref:workspace.ref}];
+              if (!active.some(matches)) patch.default_selection = [...active, grant || {ref:workspace.ref}];
+              if (Object.keys(patch).length) {
+                const saved = await client.request(path, {method:'PATCH', signal:pageSignal, body:{...rev(agent), ...patch}});
+                if (!current()) return;
+                await client.reloadAgents(saved);
+              }
             }
             if (!current()) return;
-            updateStatus('ready', (agent.name || agent.id) + ' 已获授权。新建会话时可勾选 ' + projectLabel(workspace) + '。');
-            await client.newChat(id, {showPicker:true});
+            updateStatus('ready', (agent.name || agent.id) + ' 已启用 ' + projectLabel(workspace) + '。');
+            await client.newChat(id);
           } catch (e) {
             if (current()) updateStatus('error', e.status === 409 ?
               'Agent 已在别处更新，请核对后重试。' : '请核对工作区授权后重试。' + e.message);
@@ -740,7 +712,7 @@ window.LoomWorkspaces = (() => {
             if (state === 'ready') {
               if (!workspace?.ref || workspace.kind !== 'workspace')
                 return finish('error', '未收到有效的工作区信息，请刷新目录。');
-              const prompt = projectLabel(workspace) + ' 已就绪。授权仅限此工作区，保留原有默认选择。';
+              const prompt = projectLabel(workspace) + ' 已就绪。授权后，所选 Agent 已有和新建的会话、事项都可以使用此工作区。';
               finish('ready', prompt, workspaceGrant(workspace, prompt));
               describeDevice(status, workspace);
               refreshHosts(workspace);
@@ -793,5 +765,5 @@ window.LoomWorkspaces = (() => {
     }
     return {manage, access};
   }
-  return {label, byRef, subset, toolLabel, selected, defaults, changes, equal, missing, choices, attachDesk};
+  return {projectLabel, toolLabel, attachDesk};
 })();

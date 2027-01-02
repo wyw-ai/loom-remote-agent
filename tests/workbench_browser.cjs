@@ -30,23 +30,23 @@ async function clickNewChat(p, id) {
   await openRail(p);
   await newChatButton(p, id).click();
 }
-function assertInheritsResources(request, id) {
+function assertSessionRequest(request, id) {
   const body = request.postDataJSON();
   assert.equal(body.agent_id, id);
   assert.ok(!('selection' in body));
   assert.ok(!('workspaces' in body));
   assert.ok(!('services' in body));
 }
-async function newChat(p, id, {chooseWorkspace = false} = {}) {
+async function newChat(p, id) {
   const created = p.waitForResponse(isSessionCreation);
   await clickNewChat(p, id);
-  if (chooseWorkspace) await p.locator('#new-session-create').click();
   const response = await created;
   assert.ok(response.ok());
-  assertInheritsResources(response.request(), id);
-  assert.ok(await p.locator('#new-session-dialog').isHidden());
+  assertSessionRequest(response.request(), id);
+  assert.equal(await p.locator('#new-session-dialog, #workspace-select').count(), 0);
   const session = await response.json();
   assert.equal(session.agent_id, id);
+  assert.ok(!('selection' in session));
   await p.waitForURL(url => new URLSearchParams(url.hash.slice(1)).get('session') === session.id);
   await p.locator('#prompt:enabled').waitFor();
   return session;
@@ -636,7 +636,10 @@ async function keyboardAndRendering(p) {
   await p.locator('#desk-chat').click();
   const created = p.waitForResponse(r => r.request().method()==='POST' && r.url().endsWith('/branches'));
   await button(answer,'从此处分支').click();
-  const branch = await (await created).json();
+  const response = await created;
+  assert.ok(!('selection' in response.request().postDataJSON()));
+  const branch = await response.json();
+  assert.ok(!('selection' in branch));
   assert.equal(branch.parent_session_id, firstRun.session_id);
   assert.deepEqual(await read('sessions/' + branch.id + '/context/items'), initial);
   await p.waitForURL(url => url.hash.includes(branch.id));
@@ -980,103 +983,42 @@ async function approvalAndGoal(p) {
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 }
 
-const projects = ['one', 'two'].map(name => ({
-  instance:'office', host:'mac', name, ref:'office:' + '1'.repeat(64) + ':' + name,
-  kind:'workspace', app:'workspace', target:'mac/' + name, whole:true, ready:true,
-  actions:[{id:'read_file', name:'read_file'}],
-}));
-
-async function firstMessageDefaults(p, id) {
-  // Available projects alone do not require a choice before the first message.
-  const url = base + '/api/agents/' + id + '/capabilities';
-  await p.route(url, route => route.fulfill({json:projects}));
-  try {
-    await p.goto(base + '/webui/#agent=' + id);
-    await p.locator('#prompt:enabled').waitFor();
-    const created = p.waitForResponse(isSessionCreation);
-    const sent = await send(p, '整理本次发布的交接事项');
-    const response = await created;
-    assertInheritsResources(response.request(), id);
-    assert.equal((await response.json()).id, sent.session_id);
-    assert.ok(await p.locator('#new-session-dialog').isHidden());
-    await waitRun(sent.run_id, 'completed');
-    assert.equal((await read('sessions?agent_id=' + id)).length, 1);
-  } finally {
-    await p.unroute(url);
-  }
-}
-
-async function firstMessageWorkspace(p, id) {
-  // The empty Agent can acquire workspaces after its sidebar has already loaded.
-  const url = base + '/api/agents/' + id + '/capabilities';
-  const named = {...projects[0], host:'studio-windows', name:'studio', ref:'office:' + '2'.repeat(64) + ':studio',target:'studio-windows/studio'};
-  let available = [...projects, named];
-  await p.route(url, route => route.fulfill({json:available}));
-  try {
-    const draft = '确认项目二的工作区';
-    const prompt = p.locator('#prompt');
-    const picker = p.locator('#workspace-select');
-    const dialog = p.locator('#new-session-dialog');
-    await prompt.fill(draft);
-    await picker.click();
-    await p.locator('#new-session-create:enabled').waitFor();
-    assert.deepEqual(await p.locator('#new-session-workspace .cap-details strong').allTextContents(),
-      ['mac / one', 'mac / two', 'studio-windows / studio']);
-    await p.keyboard.press('Escape');
-    await dialog.waitFor({state:'hidden'});
-    assert.equal(await prompt.inputValue(), draft);
-    assert.equal((await read('sessions?agent_id=' + id)).length, 0);
-
-    await picker.click();
-    await p.locator('#new-session-workspace').getByLabel(/mac \/ two · 整项/).check();
-    await p.locator('#new-session-create').click();
-    await dialog.waitFor({state:'hidden'});
-    await p.locator('#workspace-names').filter({hasText:'mac / two'}).waitFor();
-    assert.equal((await read('sessions?agent_id=' + id)).length, 0);
-    const created = p.waitForResponse(isSessionCreation);
+async function firstMessage(p, id, retry = false) {
+  await p.goto(base + '/webui/#agent=' + id);
+  await p.locator('#prompt:enabled').waitFor();
+  const draft = '整理本次发布的交接事项';
+  let previous;
+  if (retry) {
+    // Lose the first acknowledgement after the server commits the Session.
+    await p.route(base + '/api/sessions', async route => {
+      const response = await route.fetch();
+      assert.ok(response.ok());
+      previous = await response.json();
+      await route.fulfill({status:504,json:{error:'回执超时'}});
+    }, {times:1});
+    await p.locator('#prompt').fill(draft);
     await p.locator('#send').click();
-    const response = await created;
-    const body = response.request().postDataJSON();
-    assert.equal(body.agent_id, id);
-    assert.deepEqual(body.selection, [{ref:projects[1].ref}]);
-    // Only discovery was mocked. The real API must still reject an ungranted workspace.
-    assert.equal(response.status(), 403);
     await p.locator('#status').filter({hasText:'创建会话失败'}).waitFor();
-    assert.equal((await read('sessions?agent_id=' + id)).length, 0);
-    assert.equal(await prompt.inputValue(), draft);
-
-    // A draft selection must be rechecked on send. Cancelling recovery keeps the draft.
-    available = [projects[0]];
-    await p.locator('#send').click();
-    await dialog.locator('.cap-stale').filter({hasText:'原选择不可用'}).waitFor();
-    assert.ok(await p.locator('#new-session-create').isDisabled());
-    assert.ok(!await dialog.getByLabel(/mac \/ one · 整项/).isChecked());
-    await p.locator('#new-session-cancel').click();
-    await dialog.waitFor({state:'hidden'});
-    assert.equal(await prompt.inputValue(), draft);
-    assert.equal((await read('sessions?agent_id=' + id)).length, 0);
-
-    // Explicitly clearing a draft is different from inheriting the Agent defaults.
-    await picker.click();
-    await button(dialog, '清空').click();
-    await p.locator('#new-session-create').click();
-    await dialog.waitFor({state:'hidden'});
-    await p.locator('#workspace-projects').waitFor({state:'hidden'});
-    const cleared = p.waitForResponse(isSessionCreation);
-    const delivered = p.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/deliveries'));
-    await p.locator('#send').click();
-    const empty = await cleared;
-    assert.ok(empty.ok());
-    assert.deepEqual(empty.request().postDataJSON().selection, []);
-    const receipt = await (await delivered).json();
-    assert.equal(receipt.session_id, (await empty.json()).id);
-    assert.ok(await dialog.isHidden());
-    await waitRun(receipt.run_id, 'completed');
-    await p.locator('#messages .message-user').filter({hasText:draft}).waitFor();
-    assert.equal((await read('sessions?agent_id=' + id)).length, 1);
-  } finally {
-    await p.unroute(url);
+    assert.equal(await p.locator('#prompt').inputValue(), draft);
+    assert.ok(!('selection' in previous));
   }
+  const created = p.waitForResponse(isSessionCreation);
+  const sent = await send(p, draft);
+  const response = await created;
+  assertSessionRequest(response.request(), id);
+  if (retry) {
+    assert.equal(response.status(), 409);
+    assert.equal(previous.id, sent.session_id);
+  } else {
+    assert.ok(response.ok());
+    assert.equal((await response.json()).id, sent.session_id);
+  }
+  assert.equal(await p.locator('#new-session-dialog, #workspace-select').count(), 0);
+  await waitRun(sent.run_id, 'completed');
+  await p.locator('#messages .message-user').filter({hasText:draft}).waitFor();
+  const sessions = await read('sessions?agent_id=' + id);
+  assert.equal(sessions.length, 1);
+  assert.ok(!('selection' in sessions[0]));
 }
 
 async function checkAppearance(scope, animal, style) {
@@ -1145,58 +1087,8 @@ async function sidebarCreation(p) {
   assert.equal(await agentRow(p, 'monitor').getAttribute('aria-current'), null);
   assert.equal(await newChatButton(p, 'monitor').getAttribute('aria-label'), '为 巡检助手 新建会话');
   const priorCount = (await read('sessions?agent_id=monitor')).length;
-  const currentURL = p.url();
-  const optionsURL = base + '/api/agents/monitor/capabilities';
-  const targetURL = base + '/api/agents/monitor';
-  const target = before.find(a => a.id === 'monitor');
-  await p.route(targetURL, route => route.fulfill({json:{
-    ...target, default_selection:[{ref:projects[0].ref}],
-  }}));
-  let attempts = 0;
-  let available = projects;
-  await p.route(optionsURL, route => route.fulfill(++attempts === 1 ? {status:503, json:{}} :
-    {json:available}));
-  try {
-    await clickNewChat(p, 'monitor');
-    await p.locator('#new-session-retry').waitFor();
-    assert.ok(await p.locator('#new-session-create').isDisabled());
-    assert.match(await p.locator('#new-session-agent').innerText(), /巡检助手/);
-    await p.locator('#new-session-retry').click();
-    await p.locator('#new-session-create:enabled').waitFor();
-    assert.ok(await p.locator('#new-session-workspace').getByLabel(/mac \/ one · 整项/).isChecked());
-    assert.match(await p.locator('#new-session-workspace .cap-details').first().innerText(), /默认/);
-    await p.locator('#new-session-workspace').getByLabel(/mac \/ two · 整项/).check();
-    assert.equal(await p.locator('#new-session-workspace .cap-row > .cap-line input:checked').count(), 2);
-    assert.equal(attempts, 2);
-    await capture(p, 'new-session-mobile');
-    await p.locator('#new-session-cancel').click();
-    await p.locator('#new-session-dialog').waitFor({state:'hidden'});
-    assert.equal(p.url(), currentURL);
-    assert.equal(await prompt.inputValue(), draft);
-    assert.equal(await agentRow(p, 'desktop').getAttribute('aria-current'), 'true');
-    assert.equal((await read('sessions?agent_id=monitor')).length, priorCount);
-    // A missing default must not silently bind the only other project.
-    available = [projects[1]];
-    await clickNewChat(p, 'monitor');
-    await p.locator('#new-session-workspace .cap-stale').waitFor();
-    assert.ok(await p.locator('#new-session-workspace .cap-stale input').isChecked());
-    assert.ok(!await p.locator('#new-session-workspace').getByLabel(/mac \/ two · 整项/).isChecked());
-    assert.ok(await p.locator('#new-session-create').isDisabled());
-    await button(p, '清空').click();
-    assert.ok(await p.locator('#new-session-create').isEnabled());
-    await p.locator('#new-session-cancel').click();
-    await p.locator('#new-session-dialog').waitFor({state:'hidden'});
-    assert.equal(p.url(), currentURL);
-    assert.equal(await prompt.inputValue(), draft);
-    assert.equal((await read('sessions?agent_id=monitor')).length, priorCount);
-
-    // Confirming the offered projects without changes still inherits the defaults.
-    available = projects;
-    await newChat(p, 'monitor', {chooseWorkspace:true});
-  } finally {
-    await p.unroute(optionsURL);
-    await p.unroute(targetURL);
-  }
+  await newChat(p, 'monitor');
+  await capture(p, 'new-session-mobile');
   assert.equal((await read('sessions?agent_id=monitor')).length, priorCount + 1);
   assert.equal(await agentRow(p, 'monitor').getAttribute('aria-current'), 'true');
   assert.equal(await p.locator('#sidebar-toggle').getAttribute('aria-expanded'), 'false');
@@ -1213,7 +1105,7 @@ async function sidebarCreation(p) {
   assert.equal(await rounds.inputValue(), '-1');
   const dialog = p.locator('#new-agent-dialog');
   assert.equal(await dialog.locator('[name=work_mode]').inputValue(), 'matter');
-  // This fixture exercises the independent Session composer and its resource picker.
+  // This fixture exercises the independent Session composer.
   await dialog.locator('[name=work_mode]').selectOption('session');
   const portrait = preset => dialog.locator('input[type=radio][name=portrait][value="' + preset + '"]');
   assert.equal(await dialog.locator('input[type=radio][name=portrait]').count(), 8);
@@ -1490,7 +1382,7 @@ async function sidebarCreation(p) {
   await p.reload();
   await checkAvatar('thread-sheep-bean');
   console.log('PASS Agent settings, minimal patch, opt-in/out instruction refresh, tools, prompt history, blank and default prompts');
-  await firstMessageWorkspace(p, agent.id);
+  await firstMessage(p, agent.id, true);
 }
 
 async function matterWorkflow(p) {
@@ -1656,11 +1548,11 @@ async function inaccessibleLinks(p) {
     await sessionControls(p);
     console.log('PASS empty Run, idempotent recovery from a lost acknowledgement and Stop with a preserved draft');
     await sidebarCreation(p);
-    console.log('PASS Agent portraits, mobile workspace selection, retry, cancellation, first send and draft isolation');
+    console.log('PASS Agent portraits, mobile session creation, retry, cancellation, first send and draft isolation');
     await managementAppearance(p);
     console.log('PASS Agent creation from management with a matching full-body portrait');
-    await firstMessageDefaults(p, 'thread-preview');
-    console.log('PASS first message inherits Agent defaults without prompting for available projects');
+    await firstMessage(p, 'thread-preview');
+    console.log('PASS first message creates a Session without storing permissions');
     await matterWorkflow(p);
     console.log('PASS Agent default work feed, claimed Matter, follow-up, status and read-only history after switching');
     await inaccessibleLinks(p);

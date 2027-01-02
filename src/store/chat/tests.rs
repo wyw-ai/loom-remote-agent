@@ -127,54 +127,33 @@ fn contacts_require_a_confirmed_dm_and_active_local_peers() -> Result<()> {
 }
 
 #[test]
-fn chat_defaults_require_host_creation_and_leave_explicit_selections_alone() -> Result<()> {
+fn chat_and_handoff_sessions_store_no_tool_configuration() -> Result<()> {
     let (db, b) = lab()?;
     let receive = |scope| db.tx(|c| routing::reception(c, &b, scope, "v1"));
-    let inherited = receive("dm")?;
-    let handoff = |scope, explicit| -> Result<Value> {
-        let m = receive(scope)?;
-        let mut request = json!({"expected_revision":m["revision"]});
-        if explicit {
-            let empty = db.create_session("u", json!({"agent_id":"reader","selection":[]}))?;
-            request["session_id"] = empty["id"].clone();
-        }
-        db.handoff_matter("u", "reader", field(&m, "matter_id")?, &request)
-    };
-    let auto = handoff("auto", false)?;
-    let explicit = handoff("explicit", true)?;
-    let installed = receive("install")?;
-    let installed_id = field(&installed, "session_id")?;
-    let installed_app = json!([{"ref":"office:editor","actions":["read"]}]);
-    db.select_workspace("u", installed_id, &installed_app)?;
-    let selected = receive("selected")?;
-    let pinned = receive("pinned")?;
-    db.select_workspace("u", field(&pinned, "session_id")?, &json!([]))?;
-    let renamed = receive("renamed")?;
-    let sid = field(&renamed, "session_id")?;
-    let before = db.get("u", "session", sid)?;
-    db.select_resources("u", sid, &before, &json!({"title":"New title"}))?;
-    let selected_id = field(&selected, "session_id")?;
-    db.select_workspace("u", selected_id, &installed_app)?;
-    db.select_workspace("u", selected_id, &json!([]))?;
-    let defaults = json!([{"ref":"office:docs"}]);
-    let sync = |m: &Value, defaults: &Value| {
-        db.tx(|c| {
-            let session = load(c, "u", "session", field(m, "session_id")?)?;
-            let agent = json!({"id":"reader","default_selection":defaults});
-            sync_defaults(c, "u", &session, &agent)?;
-            Ok(load(c, "u", "session", field(m, "session_id")?)?["selection"].clone())
-        })
-    };
-    assert_eq!(sync(&inherited, &defaults)?, defaults);
-    assert_eq!(sync(&auto, &defaults)?, defaults);
-    assert_eq!(sync(&explicit, &defaults)?, json!([]));
-    assert_eq!(sync(&installed, &defaults)?, installed_app);
-    assert_eq!(sync(&selected, &defaults)?, json!([]));
-    assert_eq!(sync(&pinned, &defaults)?, json!([]));
-    assert_eq!(sync(&renamed, &defaults)?, defaults);
-    db.chat_bound(&b, false)?;
-    db.chat_bound(&b, true)?;
-    assert_eq!(sync(&inherited, &installed_app)?, defaults);
+    let original = receive("dm")?;
+    let auto = db.handoff_matter(
+        "u",
+        "reader",
+        field(&original, "matter_id")?,
+        &json!({"expected_revision":original["revision"]}),
+    )?;
+    let target = db.create_session("u", json!({"agent_id":"reader"}))?;
+    let adopted = db.handoff_matter(
+        "u",
+        "reader",
+        field(&auto, "matter_id")?,
+        &json!({"expected_revision":auto["revision"], "session_id":target["id"]}),
+    )?;
+    assert_eq!(adopted["session_id"], target["id"]);
+    for matter in [original, auto, adopted] {
+        let sid = field(&matter, "session_id")?;
+        let renamed = db.rename_session("u", sid, "New title", None)?;
+        assert_eq!(renamed["title"], "New title");
+        let stored = db.get("u", "session", sid)?;
+        assert_eq!(stored["chat_route"], true);
+        assert!(stored.get("selection").is_none());
+        assert!(stored.get("_selection_version").is_none());
+    }
     Ok(())
 }
 

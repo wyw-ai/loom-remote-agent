@@ -1,6 +1,5 @@
 """Exercise multi-project selections through the real RA API and catalog."""
 import json
-import sqlite3
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
@@ -64,6 +63,9 @@ class WorkspaceSelection(unittest.TestCase):
         self.admin("POST", "agents", {"id": "primary"})
         plugins = self.admin("GET", "plugins")
         self.key = next(p["id"] for p in plugins if p["package"] == "internal-tools")
+        # This fixture publishes each directory explicitly. A restart must not
+        # race a background poll against the snapshot under test.
+        self.admin("PATCH", "settings/" + self.key, {"auto_sync_instances": False})
         self.refresh()
         self.a, self.b, self.x, self.y, self.manager = self.refs(
             "project-a", "project-b", "shared", "limited", "manage")
@@ -75,10 +77,8 @@ class WorkspaceSelection(unittest.TestCase):
         by_id = {r["instance_ref"]: {"ref":r["ref"]} for r in rows}
         return [by_id[i] for i in ids]
 
-    def change(self, sid, choices):
-        path = "sessions/" + sid
-        rev = self.app.api("GET", path)["revision"]
-        return self.app.api("PATCH", path, {"selection":choices,"expected_revision":rev})
+    def change(self, choices):
+        return self.admin("PATCH", "agents/primary", {"default_selection": choices})
 
     def admin(self, method, path, body=None):
         return self.app.api(method, path, body, token="admin-token")
@@ -86,15 +86,17 @@ class WorkspaceSelection(unittest.TestCase):
     def refresh(self):
         return self.admin("POST", "plugins/" + self.key + "/refresh", {})
 
-    def preview(self, **selection):
-        tools = self.app.api("POST", "agents/primary/tools/preview", selection)
+    def tools(self):
+        tools = self.app.api("GET", "agents/primary/tools")
         rows = [t for t in tools if t["source"] == "oi"]
         by_route = {(t["target"], t["model_name"]): t for t in rows}
         self.assertEqual(len(rows), len(by_route))
         return by_route
 
-    def session(self, **selection):
-        return self.app.api("POST", "sessions", {"agent_id": "primary", **selection})
+    def session(self):
+        session = self.app.api("POST", "sessions", {"agent_id": "primary"})
+        self.assertNotIn("selection", session)
+        return session
 
     def rejected(self, fn, *args, **kwargs):
         with self.assertRaises(HTTPError) as caught:
@@ -102,63 +104,101 @@ class WorkspaceSelection(unittest.TestCase):
         caught.exception.close()
         self.assertIn(caught.exception.code, (400, 403, 409, 422))
 
-    def test_defaults_independent_selection_and_source_equivalence(self):
+    def test_session_creation_updates_and_branches_reject_permissions(self):
+        session = self.session()
+        path = "sessions/" + session["id"]
+        rid = self.app.send(session["id"], "hello")["run_id"]
+        self.assertEqual(self.app.wait(rid)["status"], "completed")
+        for method, url, body in [
+            ("POST", "sessions", {"agent_id": "primary"}),
+            ("PATCH", path, {"expected_revision": session["revision"]}),
+            ("POST", path + "/branches", {"at": 2}),
+        ]:
+            for choices in ([], [self.a]):
+                with self.subTest(url=url, choices=choices), self.assertRaises(HTTPError) as caught:
+                    self.app.api(method, url, {**body, "selection": choices})
+                self.assertEqual(caught.exception.code, 400)
+                caught.exception.close()
+        self.rejected(self.app.api, "POST", "sessions", {"agent_id": "primary", "services": [self.key]})
+        child = self.app.api("POST", path + "/branches", {"at": 2})
+        self.assertNotIn("selection", child)
+        self.change([self.a])
+        for sid in (session["id"], child["id"]):
+            run = self.app.wait(self.app.send(sid, "hello")["run_id"])
+            self.assertEqual(run["selection"], [self.a])
+            self.assertNotIn("selection", self.app.api("GET", "sessions/" + sid))
+
+    def test_agent_defaults_and_source_equivalence(self):
         choices = [self.a,self.b,self.x,self.y]
         self.admin("PATCH","agents/primary",{"allowed_selection":choices+[self.manager],"default_selection":choices})
         s = self.session()
-        self.assertEqual(s["selection"],choices)
         self.assertNotIn("services",s)
         self.assertNotIn("workspaces",s)
-        tools = self.preview(session_id=s["id"])
+        tools = self.tools()
         self.assertEqual(set(tools), {("mac/alpha", "read_file"), ("mac/beta", "read_file"), ("mac/alpha", "custom_lookup"),
                                       ("mac/beta", "custom_lookup"), ("mac/limited", "files_a_read_file")})
         self.assertEqual([t["instance_ref"] for t in tools[("mac/alpha", "read_file")]["also_available_via"]], ["shared"])
         self.assertTrue(tools[("mac/alpha", "read_file")]["direct"])
         self.assertFalse(tools[("mac/alpha", "custom_lookup")]["direct"])
         self.assertFalse(tools[("mac/limited", "files_a_read_file")]["direct"])
-        self.assertEqual(set(self.preview(selection=[self.x,self.y])), {("mac/shared", "files_a_read_file"), ("mac/limited", "files_a_read_file")})
-        self.assertEqual(self.session(selection=[])["selection"], [])
-        self.rejected(self.session, services=[self.key + ".project-a"])
-        self.rejected(self.admin, "PATCH", "agents/primary", {"default_selection": [self.manager]})
-        self.assertEqual(set(self.preview(selection=[self.manager])), {("mac/workspace-manager", "workspace_list_workspaces")})
-        self.admin("PATCH", "agents/primary", {"default_selection": []})
-        self.assertEqual(self.preview(), {})
-        self.assertEqual(set(self.preview(session_id=s["id"])),set(tools))
-        updated = self.change(s["id"],[self.a,self.b])
-        self.assertEqual(updated["selection"], [self.a,self.b])
-        self.rejected(self.app.api,"PATCH","sessions/"+s["id"],{"expected_revision":s["revision"],"selection":[]})
-        self.admin("PATCH","agents/primary",{"allowed_selection":[self.a],"workspace_code_mode_only":True})
-        self.rejected(self.session, selection=[self.b])
-        active = self.preview(session_id=s["id"])
+        self.change([self.x, self.y])
+        self.assertEqual(set(self.tools()), {("mac/shared", "files_a_read_file"), ("mac/limited", "files_a_read_file")})
+        self.change([self.manager])
+        self.assertEqual(set(self.tools()), {("mac/workspace-manager", "workspace_list_workspaces")})
+        self.change([])
+        self.assertEqual(self.tools(), {})
+        self.admin("PATCH", "agents/primary", {"allowed_selection": [self.a], "default_selection": [self.a],
+                                               "workspace_code_mode_only": True})
+        self.rejected(self.change, [self.b])
+        active = self.tools()
         self.assertEqual(set(active), {("mac/alpha", "read_file"), ("mac/alpha", "custom_lookup")})
         self.assertFalse(any(t["direct"] for t in active.values()))
         self.admin("PATCH", "plugins/workspace", {"enabled": False})
-        self.assertEqual(self.preview(session_id=s["id"]), {})
-        self.rejected(self.session, selection=[self.manager])
+        self.assertEqual(self.tools(), {})
+        self.rejected(self.change, [self.manager])
 
     def test_explicit_admission_and_no_alias_rebinding(self):
-        old = self.session(selection=[self.a])
+        self.change([self.a])
         settings = "settings/" + self.key
         self.admin("PATCH", settings, {"auto_workspaces": False})
         self.peer.catalog.append(project("c", "gamma"))
         self.refresh()
-        self.assertEqual(set(self.preview(session_id=old["id"])), {("mac/alpha", "read_file"), ("mac/alpha", "custom_lookup")})
+        self.assertEqual(set(self.tools()), {("mac/alpha", "read_file"), ("mac/alpha", "custom_lookup")})
         c, = self.refs("project-c")
-        self.rejected(self.session, selection=[c])
+        self.rejected(self.change, [c])
         self.admin("PATCH", settings, {"admitted_workspaces": ["a", "b", "c"]})
         self.refresh()
-        self.session(selection=[c])
+        self.change([c])
+        self.change([self.a])
         replacement = project("new", "alpha")
         self.peer.catalog[0] = replacement
         self.refresh()
-        self.assertEqual(self.preview(session_id=old["id"]), {})
-        self.rejected(self.session,selection=[dict(self.a,host="fake")])
+        self.assertEqual(self.tools(), {})
+        self.rejected(self.change, [dict(self.a, host="fake")])
         self.peer.catalog[1]["metadata"]["alias"] = "alpha"
         self.refresh()
         current, = self.refs("project-new")
-        self.admin("PATCH","agents/primary",{"allowed_selection":[current,self.b]})
-        self.rejected(self.session,selection=[current,self.b])
-        self.assertEqual(self.preview(session_id=old["id"]), {})
+        self.admin("PATCH","agents/primary",{"allowed_selection":[current,self.b], "default_selection":[]})
+        self.rejected(self.change, [current, self.b])
+        self.assertEqual(self.tools(), {})
+
+    def test_existing_matter_and_handoff_follow_agent_defaults(self):
+        self.change([self.a])
+        path = "agents/primary/matters"
+        matter = self.app.api("POST", path, {"matter_id": "report", "title": "Report", "goal": "Read the project"})
+        first = self.app.wait(self.app.send(matter["session_id"], 'use ["read_file", {}]')["run_id"])
+        self.assertEqual(first["selection"], [self.a])
+        self.change([self.b])
+        current = self.app.wait(self.app.send(matter["session_id"], 'use ["read_file", {}]')["run_id"])
+        self.assertEqual(current["selection"], [self.b])
+        moved = self.app.api("POST", path + "/report/handoff", {"expected_revision": matter["revision"]})
+        self.assertNotEqual(moved["session_id"], matter["session_id"])
+        self.change([self.a])
+        resumed = self.app.wait(self.app.send(moved["session_id"], 'use ["read_file", {}]')["run_id"])
+        self.assertEqual(resumed["selection"], [self.a])
+        self.assertEqual([call["instance_ref"] for call in self.peer.calls], ["project-a", "project-b", "project-a"])
+        for binding in (matter, moved):
+            self.assertNotIn("selection", self.app.api("GET", "sessions/" + binding["session_id"]))
 
     def test_agent_only_dispatch_and_history_restart_do_not_widen_selection(self):
         self.admin("PATCH","agents/primary",{"allowed_selection":[self.a,self.x],"default_selection":[self.a,self.x]})
@@ -166,24 +206,21 @@ class WorkspaceSelection(unittest.TestCase):
         event = self.app.api("POST", "events", {"type": "message", "text": 'use ["read_file", {}]'})
         delivery = self.app.api("POST", f"events/{event['id']}/deliveries",
                                 {"target": {"agent_id": "primary"}, "action": "start_run"})
-        self.assertEqual(self.app.wait(delivery["run_id"])["status"], "completed")
-        automatic = self.app.api("GET", "sessions/" + delivery["session_id"])
-        self.assertEqual(automatic["selection"],[self.a,self.x])
+        run = self.app.wait(delivery["run_id"])
+        self.assertEqual(run["status"], "completed")
+        self.assertEqual(run["selection"], [self.a, self.x])
         self.app.stop()
-        db = sqlite3.connect(self.app.home / "state" / "loom.db")
-        try:
-            db.execute("UPDATE objects SET doc=json_remove(doc,'$.selection') WHERE kind='session' AND id=?",
-                       [before["id"]])
-            db.commit()
-        finally:
-            db.close()
         self.app.start()
         self.refresh()
-        self.admin("PATCH","agents/primary",{"allowed_selection":[self.a,self.x,self.y]})
-        self.assertEqual(self.app.api("GET","sessions/"+before["id"])["selection"],[])
-        self.assertEqual(self.app.api("GET","sessions/"+automatic["id"])["selection"],[self.a,self.x])
+        self.admin("PATCH", "agents/primary", {"allowed_selection": [self.a, self.x, self.y],
+                                               "default_selection": [self.y]})
+        for sid in (before["id"], delivery["session_id"]):
+            self.assertNotIn("selection", self.app.api("GET", "sessions/" + sid))
+            current = self.app.wait(self.app.send(sid, "hello")["run_id"])
+            self.assertEqual(current["selection"], [self.y])
+        self.assertEqual(self.app.api("GET", "runs/" + run["id"])["selection"], [self.a, self.x])
 
-    def test_offline_default_survives_restart_but_cannot_be_inherited(self):
+    def test_offline_default_survives_restart_without_blocking_chat(self):
         self.admin("PATCH", "agents/primary", {"default_selection": [self.a]})
         existing = self.session()
         self.peer.catalog.pop(0)
@@ -193,14 +230,14 @@ class WorkspaceSelection(unittest.TestCase):
         self.refresh()
         updated = self.admin("PATCH", "agents/primary", {"description": "offline"})
         self.assertEqual(updated["default_selection"], [self.a])
-        self.assertEqual(self.preview(session_id=existing["id"]), {})
+        self.assertEqual(self.tools(), {})
         run = self.app.send(existing["id"], "hello")
         self.assertEqual(self.app.wait(run["run_id"])["status"], "completed")
-        self.rejected(self.session)
-        self.assertEqual(self.session(selection=[])["selection"], [])
-        self.admin("PATCH", "agents/primary", {"default_selection": [self.b]})
-        self.assertEqual(self.session()["selection"], [self.b])
-        self.assertEqual(self.app.api("GET", "sessions/" + existing["id"])["selection"], [self.a])
+        new = self.session()
+        self.change([self.b])
+        for s in (new, existing):
+            run = self.app.wait(self.app.send(s["id"], "hello")["run_id"])
+            self.assertEqual(run["selection"], [self.b])
 
     def test_same_alias_on_two_hosts_stays_unambiguous_during_selection_and_rename(self):
         self.peer.catalog[1].update(host="desk")
@@ -212,8 +249,8 @@ class WorkspaceSelection(unittest.TestCase):
         self.assertEqual(set(choices), {"mac/alpha", "desk/alpha"})
         self.assertEqual(choices["desk/alpha"]["host_name"], "Windows PC")
         self.b, = self.refs("project-b")
-        session = self.session(selection=[self.a, self.b])
-        tools = self.preview(session_id=session["id"])
+        self.change([self.a, self.b])
+        tools = self.tools()
         mac, desk = [tools[(host + "/alpha", "read_file")] for host in ("mac", "desk")]
         self.assertTrue(mac["target_required"] and desk["target_required"])
         self.assertEqual((desk["host_name"], desk["host_os"]), ("Windows PC", "windows"))
@@ -221,12 +258,12 @@ class WorkspaceSelection(unittest.TestCase):
         for a in self.peer.catalog[1]["actions"]:
             a.update(host_name="My PC")
         self.assertTrue(self.refresh()["healthy"])
-        renamed = self.preview(session_id=session["id"])[("desk/alpha", "read_file")]
+        renamed = self.tools()[("desk/alpha", "read_file")]
         self.assertEqual(renamed["host_name"], "My PC")
         self.assertEqual(desk["revision"], renamed["revision"])
         self.peer.catalog.pop(0)
         self.assertTrue(self.refresh()["healthy"])
-        remaining = self.preview(session_id=session["id"])[("desk/alpha", "read_file")]
+        remaining = self.tools()[("desk/alpha", "read_file")]
         self.assertTrue(remaining["target_required"])
 
     def test_pagination_and_host_restriction(self):
@@ -234,7 +271,8 @@ class WorkspaceSelection(unittest.TestCase):
         self.assertTrue(self.refresh()["healthy"])
         self.assertEqual(len(self.app.api("GET", "agents/primary/workspaces")), 2)
         self.admin("PATCH","agents/primary",{"allowed_selection":[self.x,self.a,self.b]})
-        self.assertEqual(set(self.preview(selection=[self.x])), {("mac/shared", "files_a_read_file")})
+        self.change([self.x])
+        self.assertEqual(set(self.tools()), {("mac/shared", "files_a_read_file")})
         self.peer.second_revision = "r2"
         self.peer.catalog[0]["metadata"]["alias"] = "do_not_commit"
         status = self.refresh()
@@ -243,19 +281,20 @@ class WorkspaceSelection(unittest.TestCase):
         self.assertEqual(self.app.api("GET", "agents/primary/workspaces"), [])
         self.peer.second_revision = "r1"
         self.assertTrue(self.refresh()["healthy"])
-        self.admin("PATCH","agents/primary",{"allowed_selection":[]})
-        self.rejected(self.session,selection=[self.x])
+        self.admin("PATCH","agents/primary",{"allowed_selection":[], "default_selection":[]})
+        self.rejected(self.change, [self.x])
 
     def test_discovery_keeps_initial_hint_and_checks_current_project_before_listing(self):
         source = self.peer.catalog[0]
         source["actions"].append(member("files-a", "find_files"))
         source["metadata"]["directory_policy"]={"mode":"shared"}
         self.assertTrue(self.refresh()["healthy"])
-        sid = self.session(selection=[self.a])["id"]
+        self.change([self.a])
+        sid = self.session()["id"]
         entered, release = threading.Event(), threading.Event()
         self.peer.model_gate = (entered, release)
         try:
-            rid = self.app.send(sid, 'use ["search_tools", {"query":"mac"}]')["run_id"]
+            rid = self.app.send(sid, 'use ["search_tools", {"query":"find_files"}]')["run_id"]
             self.assertTrue(entered.wait(6))
             initial = next(m["content"] for m in self.peer.models[0]["messages"]
                            if m["role"] == "system" and "Environment" in m["content"])
@@ -264,7 +303,7 @@ class WorkspaceSelection(unittest.TestCase):
             offered = next(t["function"] for t in self.peer.models[0]["tools"]
                            if t["function"]["name"] == "find_files")
             self.assertEqual(offered["parameters"]["properties"]["target"]["enum"], ["mac/alpha"])
-            self.change(sid,[self.b])
+            self.admin("PATCH", "agents/primary", {"allowed_selection": [self.b], "default_selection": [self.b]})
         finally:
             release.set()
         self.assertEqual(self.app.wait(rid)["status"], "completed")
@@ -273,14 +312,31 @@ class WorkspaceSelection(unittest.TestCase):
         self.assertEqual(reply["role"], "tool")
         self.assertEqual(json.loads(reply["content"])["items"], [])
 
+    def test_default_switch_preserves_admitted_run_but_changes_next_run(self):
+        self.admin("PATCH", "agents/primary", {"allowed_selection": [self.a, self.b], "default_selection": [self.a]})
+        sid = self.session()["id"]
+        entered, release = threading.Event(), threading.Event()
+        self.peer.model_gate = (entered, release)
+        try:
+            rid = self.app.send(sid, 'use ["read_file", {}]')["run_id"]
+            self.assertTrue(entered.wait(6))
+            self.change([self.b])
+        finally:
+            release.set()
+        self.assertEqual(self.app.wait(rid)["selection"], [self.a])
+        next_run = self.app.wait(self.app.send(sid, 'use ["read_file", {}]')["run_id"])
+        self.assertEqual(next_run["selection"], [self.b])
+        self.assertEqual([call["instance_ref"] for call in self.peer.calls], ["project-a", "project-b"])
+
     def test_removing_a_pinned_project_blocks_dispatch_after_switch(self):
-        s = self.session(selection=[self.a])
+        self.change([self.a])
+        s = self.session()
         entered, release = threading.Event(), threading.Event()
         self.peer.model_gate = (entered, release)
         try:
             rid = self.app.send(s["id"], 'use ["read_file", {}]')["run_id"]
             self.assertTrue(entered.wait(6))
-            self.change(s["id"],[self.b])
+            self.admin("PATCH", "agents/primary", {"allowed_selection": [self.b], "default_selection": [self.b]})
             self.admin("PATCH", "settings/" + self.key, {"auto_sync_instances": False,
                        "workspace_aliases": {"b": "new_beta"}})
             self.refresh()
@@ -289,7 +345,7 @@ class WorkspaceSelection(unittest.TestCase):
         self.assertEqual(self.app.wait(rid)["status"], "completed")
         self.assertEqual(self.peer.calls, [])
         self.assertEqual(self.app.api("GET",f"runs/{rid}/tool-calls")[-1]["status"],"failed")
-        self.assertEqual(set(self.preview(session_id=s["id"])), {("mac/new_beta", "custom_lookup"), ("mac/new_beta", "read_file")})
+        self.assertEqual(set(self.tools()), {("mac/new_beta", "custom_lookup"), ("mac/new_beta", "read_file")})
 
 
 if __name__ == "__main__":

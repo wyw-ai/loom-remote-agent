@@ -70,21 +70,17 @@ async function main() {
     await agent.selectOption('assistant');
     await shot('device-ready');
     const grant = p.waitForRequest(r=>r.url()===base+'/api/agents/assistant' && r.method()==='PATCH');
-    await p.locator('#device-new-session').click();
-    assert.deepEqual(Object.keys((await grant).postDataJSON()).sort(),['allowed_selection','expected_revision']);
-    const dialog=p.locator('#new-session-dialog');
-    const target=dialog.locator('.cap-row[data-kind=workspace]').filter({hasText:'deskone'})
-      .locator(':scope > .cap-line input[data-col=select]');
-    await target.waitFor();
-    assert(!await target.isChecked());
-    await target.check();
-    await shot('device-session');
     const created=p.waitForResponse(r=>r.url()===base+'/api/sessions' && r.request().method()==='POST');
-    await p.locator('#new-session-create').click();
+    await p.locator('#device-new-session').click();
+    assert.deepEqual(Object.keys((await grant).postDataJSON()).sort(),['allowed_selection','default_selection','expected_revision']);
     const res=await created;
     assert(res.ok());
     const session=await res.json();
     assert.equal(session.agent_id,'assistant');
+    assert.ok(!('selection' in res.request().postDataJSON()));
+    assert.ok(!('selection' in session));
+    await p.locator('#agent-workspaces').filter({hasText:'deskone'}).waitFor();
+    await shot('device-session');
     assert.deepEqual(errors,[]);
     console.log('SESSION '+session.id);
   } finally { await browser.close() }

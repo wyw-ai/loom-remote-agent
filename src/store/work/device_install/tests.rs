@@ -154,7 +154,7 @@ fn install_adds_one_instance_and_refreshes_current_run_exactly_once() -> Result<
         updated["allowed_selection"],
         json!([{"ref":candidates[0]["ref"],"actions":["read"]}])
     );
-    assert_eq!(updated["default_selection"], peer["default_selection"]);
+    assert_eq!(updated["default_selection"], updated["allowed_selection"]);
     assert_eq!(updated["grants"], peer["grants"]);
     assert_eq!(
         catalog
@@ -180,13 +180,6 @@ fn install_adds_one_instance_and_refreshes_current_run_exactly_once() -> Result<
             "instance":"office","host":"pc","channel":"pc","packages":[{"name":"editor","publisher":"lab"}],
             "instances":[{"name":"editor","package":"editor","exports":{"instance_ref":"editor","actions":["read"]}}],
             "session_id":sid,"agent_id":agent["id"],"needs_admin":false});
-        let mut fixed = before.clone();
-        fixed["_selection_version"] = "fixed".into();
-        assert!(
-            catalog
-                .preview_device_install(&w.run, &fixed, &review, directory.as_array().unwrap())
-                .is_err()
-        );
         let (_, selection, refresh, _) = catalog
             .preview_device_install(&w.run, &before, &review, directory.as_array().unwrap())
             .unwrap();
@@ -201,7 +194,7 @@ fn install_adds_one_instance_and_refreshes_current_run_exactly_once() -> Result<
         let receipt = json!({"instance_ref":"editor","refresh":refresh});
         let commit = |s: &Value| db.commit_device_install(&w, cid, s, &selection, receipt.clone());
         let mut stale = before.clone();
-        stale["selection"] = json!([{"ref":"stale"}]);
+        stale["agent_id"] = json!("other");
         assert!(commit(&stale).is_err());
         assert_eq!(db.get("u", "session", sid)?, before);
         assert_eq!(db.get("u", "tool_call", cid)?["status"], "pending");
@@ -210,21 +203,14 @@ fn install_adds_one_instance_and_refreshes_current_run_exactly_once() -> Result<
         assert_eq!(saved["result"]["refresh"]["revision"], 1);
         assert_eq!(commit(&before)?, saved);
         assert_eq!(db.history("u", sid)?.as_array().unwrap().len(), 1 + i);
-        assert_eq!(
-            db.get("u", "session", sid)?["selection"],
-            selection["selection"]
-        );
-        assert!(
-            db.get("u", "session", sid)?
-                .get("_selection_version")
-                .is_none()
-        );
+        assert_eq!(db.get("u", "session", sid)?, before);
         let current = catalog.get_agent("u", false, "reader").unwrap();
         assert_eq!(current["allowed_selection"], selection["selection"]);
         assert_eq!(selection["selection"][0]["actions"], json!(["read"]));
+        assert_eq!(current["default_selection"], selection["selection"]);
         assert_eq!(
-            db.create_session("u", json!({"agent_id":"reader"}))?["selection"],
-            json!([])
+            catalog.freeze_selection(&current).unwrap()["selection"],
+            selection["selection"]
         );
         w.run = db.get("u", "run", field(&w.run, "id")?)?;
         assert_eq!(w.run["selection"], selection["selection"]);

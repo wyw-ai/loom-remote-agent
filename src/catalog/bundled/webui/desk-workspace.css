@@ -151,13 +151,13 @@
 .cap-picker, .cap-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
 .cap-picker {
   container-type: inline-size;
-  --cap-columns: 1;
+  --cap-columns: 2;
   --cap-check: 48px;
   color: var(--ink);
   font-size: var(--text-sm);
   font-weight: 400;
 }
-.cap-picker[data-mode=agent] { --cap-columns: 2; }
+.cap-picker.cap-readonly { --cap-columns: 1; }
 .cap-guide, .cap-empty { margin: 0; color: var(--muted); line-height: 1.55; overflow-wrap: anywhere; }
 .cap-empty { border: 1px dashed var(--line); border-radius: var(--radius-md); padding: 20px; text-align: center; }
 .cap-toolbar, .cap-bar { display: flex; align-items: center; gap: 8px; }

@@ -312,8 +312,7 @@ pub(crate) fn receipt(a: &Value, patch: &Value) -> Value {
             when[key] = json!(match key {
                 routing::FIELD => "next_admission",
                 "name" | "avatar" | "description" => "immediate",
-                "default_selection" => "new_session",
-                "tools" | "instructions.self" => "next_run_or_refresh",
+                "default_selection" | "tools" | "instructions.self" => "next_run_or_refresh",
                 _ => "next_run",
             });
         }

@@ -175,11 +175,27 @@ fn save(c: &Connection, kind: &str, doc: &Value) -> Result<()> {
     }
     Ok(())
 }
-fn create_session_in(c: &Connection, owner: &str, mut body: Value) -> Result<Value> {
-    expect_object(&body)?;
-    if body.get("capability_access").is_some() {
+pub(crate) fn validate_session_options(body: &Value) -> Result<()> {
+    expect_object(body)?;
+    if [
+        "selection",
+        "_selection_version",
+        "workspace",
+        "workspaces",
+        "services",
+        "capability_access",
+        "allowed_selection",
+        "default_selection",
+        "capability_mode",
+        "grants",
+        "tools",
+        "toolsets",
+    ]
+    .iter()
+    .any(|k| body.get(*k).is_some())
+    {
         return Err(StoreError::Invalid(
-            "access is issued by the Run only".into(),
+            "configure tool access on the Agent".into(),
         ));
     }
     if body.get("chat_route").is_some() || body.get("work_session").is_some() {
@@ -187,8 +203,11 @@ fn create_session_in(c: &Connection, owner: &str, mut body: Value) -> Result<Val
             "Chat routes are assigned by the host".into(),
         ));
     }
-    // Agent selection can precede this transaction. Fence concurrent retirement
-    // here, including for branches and explicitly supplied resource sets.
+    Ok(())
+}
+fn create_session_in(c: &Connection, owner: &str, body: Value) -> Result<Value> {
+    validate_session_options(&body)?;
+    // The Agent lookup can precede this transaction. Fence concurrent retirement.
     if let Some(agent) = body["agent_id"].as_str()
         && c.query_row(
             "SELECT EXISTS(SELECT 1 FROM agent_retired WHERE agent=?)",
@@ -203,36 +222,6 @@ fn create_session_in(c: &Connection, owner: &str, mut body: Value) -> Result<Val
         .or(body["session_id"].as_str())
         .map(str::to_owned)
         .unwrap_or_else(|| id("ses"));
-    if let Some(agent) = body["agent_id"].as_str()
-        && body.get("selection").is_none()
-    {
-        let default: Option<String> = c
-            .query_row(
-                "SELECT v.document FROM catalog_current a
-             JOIN catalog_versions v USING(kind,id,rev) WHERE a.kind='agent'
-             AND a.id=? AND v.document->>'owner'=?",
-                params![agent, owner],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(value) = default {
-            let agent: Value = serde_json::from_str(&value)?;
-            if agent["default_selection"].is_array() {
-                body["selection"] = agent["default_selection"].clone();
-            }
-        }
-    }
-    if body.get("selection").is_none() {
-        body["selection"] = json!([]);
-    }
-    if ["workspace", "workspaces", "services"]
-        .iter()
-        .any(|k| body.get(*k).is_some())
-    {
-        return Err(StoreError::Invalid(
-            "use selection for Session capabilities".into(),
-        ));
-    }
     create(c, owner, "session", &key, None, body)
 }
 fn fetch_many(c: &Connection, sql: &str, args: impl loom_core::db::Params) -> Result<Vec<Value>> {
@@ -481,6 +470,28 @@ impl Store {
         native::migrate_dispatch_routes(&migration)?;
         matter::workflow::migrate_direct_messages(&migration)?;
         permits::migrate_native_questions(&migration)?;
+        // A Session never grants or narrows tools. Leave historical Run
+        // snapshots and pending reviews intact, without promoting any old choices.
+        if migration.execute(
+            "INSERT INTO instance_settings(name,value) VALUES('agent_tool_scope_v1','1') ON CONFLICT(name) DO NOTHING",
+            [],
+        )? != 0 {
+            for mut session in fetch_many(
+                &migration,
+                "SELECT doc FROM objects WHERE kind='session'",
+                [],
+            )? {
+                let mut changed = false;
+                if let Some(fields) = session.as_object_mut() {
+                    for field in ["selection","_selection_version","workspace","workspaces","services"] {
+                        changed |= fields.remove(field).is_some();
+                    }
+                }
+                if changed {
+                    save(&migration, "session", &session)?;
+                }
+            }
+        }
         migration.commit()?;
         Ok(Self {
             journal,
@@ -490,25 +501,6 @@ impl Store {
         })
     }
     pub fn with_catalog(mut self, catalog: crate::catalog::Catalog) -> Result<Self> {
-        // Do not infer access from retired Service names. Existing histories
-        // remain readable and require an explicit selection before using OI.
-        self.tx(|c| {
-            for mut session in fetch_many(
-                c,
-                "SELECT doc FROM objects WHERE kind='session'
-                AND coalesce(json_type(doc,'$.selection'),'null')='null'",
-                [],
-            )? {
-                if let Some(obj) = session.as_object_mut() {
-                    for field in ["workspace", "workspaces", "services"] {
-                        obj.remove(field);
-                    }
-                    obj.insert("selection".into(), json!([]));
-                }
-                save(c, "session", &session)?;
-            }
-            Ok(())
-        })?;
         self.catalog = Some(catalog);
         Ok(self)
     }
@@ -562,6 +554,37 @@ impl Store {
             }))
         })
     }
+    /// Workspace history is observational. Only a Run snapshot links a
+    /// conversation to a workspace; it never contributes to authorization.
+    pub(crate) fn workspace_sessions(&self, owner: &str) -> Result<Value> {
+        self.read(|c| {
+            let mut sessions = std::collections::BTreeMap::new();
+            let stmt = c.prepare(
+                "SELECT DISTINCT s.id,json_extract(s.doc,'$.agent_id'),json_extract(s.doc,'$.title'),
+                     json_extract(r.doc,'$.workspaces')
+                 FROM objects s JOIN objects r ON r.owner=s.owner AND r.parent=s.id
+                 WHERE s.owner=? AND s.kind='session' AND r.kind='run'
+                   AND json_type(r.doc,'$.workspaces')='array'",
+            )?;
+            let mut rows = stmt.query([owner])?;
+            while let Some(row) = rows.next()? {
+                let sid: String = row.get(0)?;
+                let agent: Option<String> = row.get(1)?;
+                let title: Option<String> = row.get(2)?;
+                let workspaces: Vec<Value> = serde_json::from_str(&row.get::<_, String>(3)?)?;
+                for workspace in workspaces {
+                    let session = sessions.entry(sid.clone()).or_insert_with(||
+                        json!({"id":sid, "agent_id":agent, "title":title, "workspaces":[]}));
+                    let projects = session["workspaces"].as_array_mut().unwrap();
+                    if !projects.iter().any(|p| p["instance"]==workspace["instance"] && p["workspace_ref"]==workspace["workspace_ref"]) {
+                        projects.push(workspace);
+                    }
+                }
+            }
+            Ok(Value::Array(sessions.into_values().collect()))
+        })
+    }
+
     pub fn sessions_with_previews(&self, owner: &str, agent_id: Option<&str>) -> Result<Value> {
         self.read(|c| {
             let mut sessions = fetch_many(
@@ -606,20 +629,14 @@ impl Store {
     pub fn create_session(&self, owner: &str, body: Value) -> Result<Value> {
         self.tx(|c| create_session_in(c, owner, body))
     }
-    #[cfg(test)]
-    pub fn select_workspace(&self, owner: &str, sid: &str, selection: &Value) -> Result<Value> {
-        let previous = self.get(owner, "session", sid)?;
-        let next = json!({"selection":selection});
-        self.select_resources(owner, sid, &previous, &next)
-    }
-    pub fn select_resources(
+    pub fn rename_session(
         &self,
         owner: &str,
         sid: &str,
-        before: &Value,
-        next: &Value,
+        title: &str,
+        expected_revision: Option<&str>,
     ) -> Result<Value> {
-        self.tx(|c| Self::select_resources_in(c, owner, sid, before, next))
+        self.tx(|c| Self::rename_session_in(c, owner, sid, title, expected_revision))
     }
     pub fn post_event(&self, owner: &str, body: Value, key: Option<&str>) -> Result<Value> {
         self.tx(|c| {

@@ -17,27 +17,17 @@ fn route_detail(t: &Value) -> Value {
 }
 
 impl Catalog {
-    pub fn freeze_selection(&self, agent: &Value, session: &Value) -> R<Value> {
-        let mut effective;
-        let session = if modes::full(agent) && !Self::fixed_access(&Value::Null, session) {
-            effective = session.clone();
-            effective["selection"] = self.default_choices(agent)?;
-            &effective
-        } else {
-            session
-        };
-        self.freeze_exact(agent, session)
+    /// Each new Run reads the current Agent, including on an existing Matter.
+    pub fn freeze_selection(&self, agent: &Value) -> R<Value> {
+        self.freeze_exact(agent, &json!({"selection":self.default_choices(agent)?}))
     }
 
-    fn freeze_exact(&self, agent: &Value, session: &Value) -> R<Value> {
-        let mut projects = selectors(session);
+    fn freeze_exact(&self, agent: &Value, scope: &Value) -> R<Value> {
+        let mut projects = selectors(scope);
         let mut pins = Vec::new();
         let mut diagnostic = None;
-        if session["selection"]
-            .as_array()
-            .is_some_and(|s| !s.is_empty())
-        {
-            let (tools, reason) = self.project_selection(agent, session, false)?;
+        if scope["selection"].as_array().is_some_and(|s| !s.is_empty()) {
+            let (tools, reason) = self.project_selection(agent, scope, false)?;
             diagnostic = reason;
             for tool in array(&tools).filter(|t| t["source"] == "oi") {
                 let workspace = &tool["binding"]["workspace"];
@@ -69,14 +59,16 @@ impl Catalog {
             Value::Null
         };
         Ok(
-            json!({"selection":session["selection"],"workspace":single,"workspaces":projects,"oi_bindings":pins,"workspace_diagnostic":diagnostic}),
+            json!({"selection":scope["selection"],"workspace":single,"workspaces":projects,"oi_bindings":pins,"workspace_diagnostic":diagnostic}),
         )
     }
 
-    /// Only contact OIS connections used by the selected Session. A failed
-    /// catalog read must not be mistaken for a successful empty publication.
-    pub async fn sync_selected_oi(&self, session: &Value) -> R<()> {
-        let instances: BTreeSet<_> = array(&session["selection"])
+    /// Only contact OIS connections configured on this Agent or active in this Run.
+    pub async fn sync_selected_oi(&self, run: &Value) -> R<()> {
+        let agent = self.get_agent(string(run, "owner")?, false, string(run, "agent_id")?)?;
+        let defaults = self.default_choices(&agent)?;
+        let instances: BTreeSet<_> = array(&defaults)
+            .chain(array(&run["capability_access"]["grants"]))
             .filter_map(|item| {
                 item["ref"]
                     .as_str()?
@@ -95,32 +87,32 @@ impl Catalog {
 
     /// A refresh may add a target, including for an existing direct tool.
     /// Retire removed routes for this Run and never silently change a default.
-    pub fn reselect_oi(
-        &self,
-        run: &Value,
-        session: &Value,
-        previous: &[Value],
-    ) -> R<(Value, Value)> {
+    pub fn reselect_oi(&self, run: &Value, previous: &[Value]) -> R<(Value, Value)> {
         let mut agent = self.get_agent(string(run, "owner")?, false, string(run, "agent_id")?)?;
         self.apply_run_access(&mut agent, run)?;
-        let mut scoped = Self::effective_session(run, session)?;
-        if modes::full(&agent)
-            && !Self::fixed_access(run, session)
-            && !run["capability_access"].is_object()
-        {
-            scoped["selection"] = self.default_choices(&agent)?;
+        let mut choices = self.default_choices(&agent)?;
+        // A Run may have acquired actions not loaded by default. Preserve only
+        // its verified grants when reloading the Agent, never a Session list.
+        for grant in array(&run["capability_access"]["grants"]) {
+            for action in array(&grant["actions"]) {
+                install::extend(
+                    &mut choices,
+                    string(grant, "ref")?,
+                    action.as_str().ok_or("invalid action")?,
+                )?;
+            }
         }
-        self.reselect_for_agent(&agent, run, &scoped, previous)
+        self.reselect_for_agent(&agent, run, &json!({"selection":choices}), previous)
     }
 
     pub(super) fn reselect_for_agent(
         &self,
         agent: &Value,
         run: &Value,
-        session: &Value,
+        scope: &Value,
         previous: &[Value],
     ) -> R<(Value, Value)> {
-        let mut updated = self.freeze_exact(agent, session)?;
+        let mut updated = self.freeze_exact(agent, scope)?;
         let mut reserved = run["reserved_oi_names"]
             .as_object()
             .cloned()

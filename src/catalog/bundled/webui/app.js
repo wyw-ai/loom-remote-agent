@@ -17,9 +17,6 @@
   const {portraitFor, setAvatar, agentAvatar, avatarOptions} = window.LoomAppearance;
   const sessionList = el('session-list');
   const resources = window.LoomWorkspaces;
-  const projectPicker = el('workspace-select');
-  const sessionDialog = el('new-session-dialog');
-  const sessionProject = el('new-session-workspace');
   const prompt = el('prompt');
   const dialog = el('credential-dialog');
   const remember = el('remember-device');
@@ -108,7 +105,6 @@
           }
           updateControls();
           loadHints(workspace);
-          loadProjects(workspace);
         } else {
           stopWorkspace();
           updateControls();
@@ -142,9 +138,9 @@
     listTools: async () => {
       const w = workspace;
       if (!account || !w) return [];
-      const selection = selectedResources(w);
-      const rows = await preview(w);
-      return workspace === w && resources.equal(selectedResources(w), selection) ? rows : [];
+      const agent = w.agent;
+      const rows = await agentTools(w);
+      return workspace === w && w.agent === agent ? rows : [];
     },
     draft: async (text, agentId) => { await showChat({agentId}); return putDraft(text); },
     newChat,
@@ -347,11 +343,12 @@
     updateAgentSelection();
     el('capability-prompts').replaceChildren();
     el('capability-prompts').hidden = true;
+    el('agent-workspaces').hidden = true;
+    renderRunTools();
   }
 
   function disconnect(keepDrafts = false) {
     ++navigationVersion;
-    sessionDialog.close('');
     agentDialog.close();
     agentForm.reset();
     const chatDrafts=keepDrafts && desk.inbox.saveDrafts();
@@ -385,10 +382,8 @@
     const control = account?.controls.get(thread?.session.id);
     const managed = thread?.session.work_session;
     el('composer').hidden = !!managed && !thread?.active;
-    const ready = (!managed || !!thread?.question) && !workspace?.creating && !workspace?.preparing && !thread?.savingWorkspace &&
+    const ready = (!managed || !!thread?.question) && !workspace?.creating &&
       (thread ? thread.loaded && !pending?.busy && !control?.busy : workspace?.listed);
-    projectPicker.disabled = !ready;
-    if (!workspace) el('workspace-picker').hidden = true;
     el('session-details').hidden=!thread?.loaded;
     el('attach-image').disabled=!ready || !!thread?.active;
     el('goal-toggle').disabled=!ready || !!thread?.active;
@@ -635,28 +630,24 @@
     return Array.from(line.trim().replace(/\s+/g, ' ')).slice(0, 100).join('');
   }
 
-  function selectedResources(w) {
-    return thread ? resources.selected(thread.session) :
-      (w.draftResources || resources.defaults(w.agent));
+  function agentTools(w) {
+    return request(account, 'agents/' + pathId(w.agent.id) + '/tools', {signal:w.controller.signal});
   }
 
-  function preview(w) {
-    const path = 'agents/' + pathId(w.agent.id) + '/tools';
-    const signal = w.controller.signal;
-    // Omission lets the server apply defaults, even before discovery
-    // finishes. Empty arrays are an explicit request to omit all resources.
-    const body = thread ? {session_id:thread.session.id} : w.draftResources || {};
-    return request(account, path + '/preview', {body, signal});
+  // Only list workspace targets actually present in the Agent's directory.
+  function renderWorkspaces(directory) {
+    const targets = new Map();
+    for (const tool of directory) {
+      const project = tool.binding?.workspace;
+      if (project) targets.set(tool.target || project.alias, resources.projectLabel(project));
+    }
+    const output = el('agent-workspaces');
+    output.hidden = !targets.size;
+    output.textContent = targets.size ? 'Agent 工作区 · ' + [...targets.keys()].join('、') : '';
+    output.title = [...targets.values()].join(' · ');
   }
 
-  async function readCatalog(identity, agent, signal) {
-    const path = 'agents/' + pathId(agent.id);
-    const capabilities = await request(identity, path + '/capabilities', {signal});
-    return {capabilities};
-  }
-
-  // Resolve the running directory on demand. A new selection or a catalog
-  // refresh does not retroactively alter tools already offered to the model.
+  // A running tool directory may differ from the Agent's current tools.
   const runDirectory = el('run-directory');
   async function renderRunTools() {
     const active = thread?.active;
@@ -682,99 +673,6 @@
     }
   }
   runDirectory.addEventListener('toggle', renderRunTools);
-
-  function renderProjectPicker(w) {
-    if (work) return;
-    renderRunTools();
-    const selected = selectedResources(w);
-    const rows = resources.byRef(w.capabilities || []);
-    const labels = selected.selection.map(item => rows.get(item.ref)).filter(Boolean).filter(row => row.ready);
-    const names = labels.map(resources.label);
-    const missing = w.capabilities && resources.missing(w, selected).length;
-    const scope = thread?.active ? '下次运行' : thread ? '本会话' : '新会话';
-    const configured = selected.selection.length;
-    const summary = selected.selection.map(item => {
-      const row = rows.get(item.ref);
-      if (!row?.ready) return '原选择已不可用';
-      const count = item.actions ? ' · 指定 ' + item.actions.length + ' 项' : ' · 整项';
-      return (row.target || resources.label(row)) + count;
-    });
-    el('workspace-picker').hidden = false;
-    let caption = scope + '未选外部能力';
-    if (configured) caption = names.length ? scope + '已选' : scope;
-    if (!w.capabilities) caption = w.catalogFailed ? '能力目录加载失败' : '正在读取能力目录…';
-    el('workspace-scope').textContent = caption;
-    el('workspace-projects').hidden = !names.length;
-    el('workspace-names').replaceChildren(names[0] || '');
-    if (names.length > 1) el('workspace-names').append(element('span', 'second-project', '、' + names[1]));
-    el('workspace-extra').hidden = names.length < 2;
-    if (names.length > 1) {
-      el('workspace-extra').replaceChildren(
-        element('span', 'compact-count', '+' + (names.length - 1)),
-        element('span', 'wide-count', names.length > 2 ? '+' + (names.length - 2) : ''));
-    }
-    el('workspace-warning').hidden = !w.capabilities || !missing;
-    el('workspace-warning').textContent = missing + ' 项不可用';
-    const action = w.capabilities ? (configured ? '更改' : '选择') : (w.catalogFailed ? '重试' : '');
-    el('workspace-action').textContent = action;
-    projectPicker.title = w.capabilities ? summary.join(' · ') : '';
-    projectPicker.setAttribute('aria-label', w.capabilities ?
-      [action + scope + '的外部能力', projectPicker.title].filter(Boolean).join('，') : caption + action);
-  }
-
-  async function loadProjects(w) {
-    const current = w.projectRequest = (w.projectRequest || 0) + 1;
-    try {
-      const signal = w.controller.signal;
-      const [catalog, fresh] = await Promise.all([
-        readCatalog(account, w.agent, signal),
-        w.agent.capability_mode === 'full' && !thread ?
-          request(account, 'agents/' + pathId(w.agent.id), {signal}) : null,
-      ]);
-      if (workspace !== w || w.projectRequest !== current) return;
-      if (fresh) w.agent = fresh;
-      Object.assign(w, catalog);
-      renderProjectPicker(w);
-    } catch (e) {
-      if (workspace === w && w.projectRequest === current) {
-        w.catalogFailed = true;
-        renderProjectPicker(w);
-        setStatus('无法读取外部能力。' + e.message, 'error');
-      }
-    }
-  }
-
-  projectPicker.addEventListener('click', async () => {
-    const w = workspace, t = thread;
-    if (!w || projectPicker.disabled || sessionDialog.open) return;
-    const {selection} = await chooseProject(w.agent, {editing:true}) || {};
-    if (!selection || workspace !== w || thread !== t) return;
-    if (!t) {
-      w.draftResources = selection;
-      renderProjectPicker(w);
-      loadHints(w);
-      return;
-    }
-    const patch = resources.changes(selectedResources(w), selection);
-    if (!Object.keys(patch).length) return;
-    t.savingWorkspace = true;
-    updateControls();
-    try {
-      const saved = await request(account, 'sessions/' + pathId(t.session.id), {
-        method:'PATCH', body:{...patch, expected_revision:t.session.revision}, signal:w.controller.signal
-      });
-      Object.assign(t.session, saved);
-      if (thread === t) {
-        loadHints(w);
-        setStatus('外部能力已更新，从下一次运行生效。');
-      }
-    } catch (e) {
-      if (thread === t) setStatus('未能调整会话工具。' + e.message, 'error');
-    } finally {
-      t.savingWorkspace = false;
-      if (workspace === w) { renderProjectPicker(w); updateControls(); }
-    }
-  });
 
   function sessionTitle(s) {
     return s.title || s.first_user_preview || account.titles.get(s.id);
@@ -1172,7 +1070,7 @@
     // Clear any Session-specific actions before enabling the private composer.
     workspace.hints = [];
     ++workspace.hintCheck;
-    for (const id of ['workspace-picker','run-directory','session-details','suggest-next',
+    for (const id of ['agent-workspaces','run-directory','session-details','suggest-next',
       'suggested-draft','run-hint','capability-prompts','empty-action']) el(id).hidden = true;
     el('attach-image').disabled = el('goal-toggle').disabled = true;
     renderAttachment();
@@ -1652,16 +1550,17 @@
 
   async function loadHints(w) {
     const check = ++w.hintCheck;
-    const path = JSON.stringify(selectedResources(w));
-    if (w.hintPath !== path) {
-      w.hintPath = path;
+    if (w.hintAgent !== w.agent) {
+      w.hintAgent = w.agent;
+      renderWorkspaces([]);
       w.hints = [];
       el('capability-prompts').replaceChildren();
       updateControls();
     }
     try {
-      const directory = await preview(w);
+      const directory = await agentTools(w);
       if (w !== workspace || w.hintCheck !== check) return;
+      renderWorkspaces(directory);
       const tools = new Set(directory.filter(t => t.source === 'builtin').map(t => t.id));
       const choices = [
         ['sessions.history', '回顾会话', '请回顾这段会话，总结我们已做的决定和待办事项。'],
@@ -1716,6 +1615,7 @@
       return w.hints;
     } catch {
       if (w === workspace && w.hintCheck === check) {
+        renderWorkspaces([]);
         w.hints = [];
         el('capability-prompts').replaceChildren();
         updateControls();
@@ -1743,11 +1643,9 @@
     }
     const loadingWork = useWork && openWork(view, replaceLocation);
     if (!useWork) {
-      renderProjectPicker(w);
       prompt.value = account.emptyDrafts.get(agent.id) || '';
       updateControls();
       loadHints(w);
-      loadProjects(w);
     }
     try {
       const sessions = await request(account, 'sessions?agent_id=' + pathId(agent.id) + '&include=preview', {signal: w.controller.signal});
@@ -1852,7 +1750,7 @@
     }
   }
 
-  async function createSession({selection, inherit}, sendFirstMessage, replaceLocation) {
+  async function createSession(sendFirstMessage, replaceLocation) {
     if (!account) { drawer(false); showCredentials(); return; }
     const w = workspace;
     if (!w?.listed || w.creating) return;
@@ -1865,23 +1763,14 @@
     try {
       let session;
       try {
-        // Omit selection so the server applies the Agent's defaults at creation.
-        // An explicit draft, including an empty list, always takes precedence.
-        const body = {id, agent_id:w.agent.id};
-        if (!inherit) Object.assign(body, selection);
-        session = await request(identity, 'sessions', {body});
+        session = await request(identity, 'sessions', {body:{id, agent_id:w.agent.id}});
       } catch (e) {
         if (e.status !== 409) throw e;
         session = await request(identity, 'sessions/' + pathId(id));
         if (session.agent_id !== w.agent.id) throw e;
-        if (!resources.equal(resources.selected(session), selection)) {
-          w.newSessionId = null;
-          throw Error('上次创建的会话使用了不同的外部能力。请重新选择后再试。');
-        }
       }
       if (w !== workspace) return;
       w.newSessionId = null;
-      delete w.draftResources;
       w.sessions = [session, ...w.sessions.filter(s => s.id !== session.id)];
       if (previousThread !== thread) { renderSessions(); return; }
       if (draft) {
@@ -1910,7 +1799,6 @@
   }
 
   function openThread(session, replaceLocation = false) {
-    const fromWork = !!work;
     stopThread();
     const reading = account.reading.get(session.id);
     const t = {session, controller: new AbortController(), historyLength: 0, failures: 0, writes: 0,
@@ -1918,9 +1806,8 @@
       following: reading?.following ?? true, restoreTop: reading?.top, work: null};
     thread = t;
     agentList.querySelector('.agent-row[aria-current][aria-expanded]')?.setAttribute('aria-expanded', 'true');
-    renderProjectPicker(workspace);
+    renderRunTools();
     loadHints(workspace);
-    if (fromWork) loadProjects(workspace);
     meter.start();
     if (!session.work_session) account.lastSessions.set(workspace.agent.id,session.id);
     rememberChatLocation(replaceLocation);
@@ -2028,158 +1915,11 @@
     else el('empty-action').focus({preventScroll: true});
   }
 
-  // A new conversation only inherits the destination Agent's current defaults,
-  // or its own unsent draft. Editing an existing one starts from its saved sets.
-  async function chooseProject(agent, {sendFirstMessage, editing, showPicker}) {
-    const identity = account, source = workspace, originalThread = thread, navigation = navigationVersion;
-    const draft = !thread && source?.agent.id === agent.id ? source.draftResources : undefined;
-    const hint = el('new-session-hint'), create = el('new-session-create');
-    const retry = el('new-session-retry'), manage = el('new-session-manage');
-    const access = el('session-agent-access');
-    const controller = new AbortController();
-    const {signal} = controller;
-    const current = () => !signal.aborted && identity === account && navigation === navigationVersion &&
-      (!editing || (originalThread === thread && source === workspace)) &&
-      (!sendFirstMessage || (source === workspace && !thread && el('desk-panel').hidden));
-    let catalog, selected, preferred, poll, previous, catalogVersion = 0;
-    const viewState = {};
-    const render = () => {
-      resources.choices(sessionProject, catalog, selected, preferred, (next, missing) => {
-        selected = next;
-        const saved = resources.byRef(previous?.selection || []);
-        const invalid = missing.some(item => !resources.subset(item, saved.get(item.ref)));
-        create.disabled = invalid;
-        hint.classList.toggle('error', invalid);
-        manage.hidden = !identity.identity.admin;
-        hint.textContent = invalid ? '有选择已失效，请移除后再保存。' :
-          missing.length ? '原选择中有不可用项，可保留或移除。' :
-          catalog.capabilities.length ? (previous ? '仅影响本会话，从下次运行生效。' :
-            '可多选，也可留空。之后可以在对话中调整。') :
-            '暂无可用能力，仍可直接对话。';
-      }, viewState);
-    };
-    async function load({automatic = false} = {}) {
-      const version = ++catalogVersion;
-      // Follow changed Agent defaults only while the new Session is untouched.
-      // Existing Sessions and explicit draft selections keep their own choices.
-      const followDefaults = !viewState.touched && !draft && !(editing && originalThread) && (!selected || resources.equal(selected, preferred));
-      const keep = !followDefaults && selected;
-      catalog = undefined;
-      create.disabled = true;
-      access.disabled = true;
-      manage.hidden = retry.hidden = true;
-      sessionProject.replaceChildren();
-      hint.classList.remove('error');
-      hint.textContent = '正在读取可用外部能力…';
-      try {
-        const [fresh, options] = await Promise.all([
-          request(identity, 'agents/' + pathId(agent.id), {signal}), readCatalog(identity, agent, signal),
-        ]);
-        if (!current() || version !== catalogVersion) return;
-        catalog = options;
-        el('new-session-agent').replaceChildren(agentAvatar(fresh), fresh.name || fresh.id);
-        preferred = resources.defaults(fresh);
-        previous = editing && originalThread ? resources.selected(originalThread.session) : undefined;
-        selected = keep || previous || draft || preferred;
-        // Explicit creation offers the available workspaces before binding a
-        // Session. Sending an existing draft never needs a second confirmation.
-        if (automatic && !showPicker && (sendFirstMessage || !catalog.capabilities.length)) {
-          const missing = resources.missing(catalog, selected);
-          if (!missing.length) {
-            return {selection:selected, inherit:!draft};
-          }
-        }
-        render();
-      } catch (e) {
-        if (!current()) return;
-        hint.classList.add('error');
-        hint.textContent = '读取失败，请重试。' + e.message;
-        retry.hidden = false;
-      } finally {
-        if (current() && version === catalogVersion) access.disabled = false;
-      }
-    }
-    async function editAgentAccess() {
-      access.disabled = true;
-      try {
-        await desk.configureAgent(agent.id, {
-          initial:'workspaces', signal, canOpen: () => current() && sessionDialog.open,
-          onSaved: () => current() && sessionDialog.open && load(),
-        });
-      } catch (e) {
-        if (!current()) return;
-        hint.classList.add('error');
-        hint.textContent = '无法读取 Agent 的外部能力。' + e.message;
-      } finally {
-        if (current()) access.disabled = false;
-      }
-    }
-    async function refreshChoices() {
-      try {
-        if (!catalog || document.hidden) return;
-        const version = catalogVersion;
-        const options = await readCatalog(identity, agent, signal);
-        if (!current() || !sessionDialog.open || version !== catalogVersion || JSON.stringify(options) === JSON.stringify(catalog)) return;
-        catalog = options;
-        render();
-      } catch {
-        // Keep the last good list during brief failures. Saving rechecks access.
-      } finally {
-        if (current() && sessionDialog.open) poll = setTimeout(refreshChoices, 5000);
-      }
-    }
-    try {
-      if (!editing) {
-        if (source) source.preparing = true;
-        updateControls();
-        let choice;
-        try { choice = await load({automatic:true}); }
-        finally {
-          if (source) source.preparing = false;
-          if (workspace === source) updateControls();
-        }
-        if (!current()) return;
-        if (choice) return choice;
-      }
-      el('new-session-title').textContent = editing ?
-        (originalThread ? '本会话的外部能力' : '新会话的外部能力') : '新建会话';
-      el('new-session-agent').replaceChildren(agentAvatar(agent), agent.name || agent.id);
-      create.textContent = editing ? '保存' : !sendFirstMessage ? '创建' : prompt.value.trim() ? '创建并发送' : '创建并运行';
-      sessionDialog.returnValue = '';
-      retry.addEventListener('click', load, {signal});
-      access.addEventListener('click', editAgentAccess, {signal});
-      const closed = new Promise(resolve => sessionDialog.addEventListener('close', resolve, {once:true}));
-      if (editing) load();
-      sessionDialog.showModal();
-      poll = setTimeout(refreshChoices, 5000);
-      await closed;
-      if (!current()) return;
-      if (sessionDialog.returnValue === 'manage' && !manage.hidden)
-        desk.open('workspaces', undefined, {root:true, agentId:agent.id});
-      if (sessionDialog.returnValue === 'create' && !create.disabled)
-        return {selection:selected, inherit:!viewState.touched && !editing && !draft && resources.equal(selected, preferred)};
-    } finally {
-      // Refresh the visible names and availability even if the user cancelled.
-      // Never apply unsaved checkbox changes to the conversation.
-      if (current() && catalog && workspace === source && source?.agent.id === agent.id) {
-        source.projectRequest++;
-        Object.assign(source, catalog);
-        renderProjectPicker(source);
-      }
-      clearTimeout(poll);
-      controller.abort();
-    }
-  }
-
-  async function newChat(agentId = currentAgent(), {sendFirstMessage = false, showPicker = false} = {}) {
+  async function newChat(agentId = currentAgent(), {sendFirstMessage = false} = {}) {
     drawer(false);
     if (!account) return showChat();
     if (!agentId) return showAgentForm();
-    const agent = account.chatAgents.find(a => a.id === agentId);
-    if (!agent || sessionDialog.open || workspace?.preparing || workspace?.creating) return;
-    const before = navigationVersion;
-    const choice = await chooseProject(agent, {sendFirstMessage, showPicker});
-    if (!choice || before !== navigationVersion) return;
+    if (workspace?.creating || !account.chatAgents.some(a => a.id === agentId)) return;
     const version = ++navigationVersion;
     const fromDesk = !el('desk-panel').hidden && location.hash;
     const switching = workspace?.agent.id !== agentId || !workspace.listed;
@@ -2187,11 +1927,10 @@
     if (version !== navigationVersion || !w || w !== workspace || !w.listed || (fromDesk && location.hash !== fromDesk)) return;
     desk.close({ silent: true });
     // Replace the intermediate blank Agent view so Back returns to the previous conversation.
-    await createSession(choice, sendFirstMessage, switching && !fromDesk);
+    await createSession(sendFirstMessage, switching && !fromDesk);
   }
 
   function restoreLocation(params = new URLSearchParams(location.hash.slice(1))) {
-    sessionDialog.close('');
     if (!account) return;
     if (!params.toString()) {
       const recent=storeSelection();
@@ -2709,7 +2448,7 @@
       const sameRunPoll = poll && active && t.active?.id === active.id;
       const activityChanged = t.active?.id !== active?.id || t.active?.tool_directory_revision !== active?.tool_directory_revision;
       t.active = active;
-      if (activityChanged) renderProjectPicker(workspace);
+      if (activityChanged) renderRunTools();
       t.question = calls.find(c => c.tool_id === 'ask_user' && c.status === 'awaiting_input');
       watchRun(t, active);
       updateActivity(t, calls);
@@ -3028,9 +2767,6 @@
   agentDialog.addEventListener('cancel', event => { if (account?.creating) event.preventDefault(); });
   el('new-agent-close').addEventListener('click', () => agentDialog.close());
   el('new-agent-cancel').addEventListener('click', () => agentDialog.close());
-  el('new-session-close').addEventListener('click', () => sessionDialog.close(''));
-  el('new-session-cancel').addEventListener('click', () => sessionDialog.close(''));
-  el('new-session-manage').addEventListener('click', () => sessionDialog.close('manage'));
   el('settings-button').addEventListener('click', () => desk.open('overview', undefined, { root: true }));
   el('empty-action').addEventListener('click', () => {
     if (!account) showCredentials();
@@ -3094,7 +2830,7 @@
   });
   function canSuggest(t) {
     const o = extras();
-    return t && !t.session.work_session && thread === t && t.loaded && t.reply && !t.active && !t.savingWorkspace &&
+    return t && !t.session.work_session && thread === t && t.loaded && t.reply && !t.active &&
       !account.pending.get(t.session.id)?.busy && !account.controls.get(t.session.id)?.busy &&
       !prompt.value && !o?.attachment && !o?.uploading;
   }

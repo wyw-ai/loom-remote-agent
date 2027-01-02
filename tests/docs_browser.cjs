@@ -6,7 +6,7 @@ const {chromium} = require(process.env.LOOM_PLAYWRIGHT_MODULE || 'playwright');
 const {assertFitsHorizontally} = require('./browser_layout.cjs');
 const assets = path.join(__dirname, '../src/catalog/bundled/webui');
 const agent = {owner:'qa', id:'desktop', name:'助手', capability_mode:'standard'};
-const session = {id:'work', owner:agent.owner, agent_id:agent.id, selection:[]};
+const session = {id:'work', owner:agent.owner, agent_id:agent.id};
 const topic = {connection:'office', app:'demo', doc:'intro', target:'office-demo', title:'使用指南'};
 const calls = [];
 const sample = '<img src="no-image">例子';
@@ -33,7 +33,7 @@ async function serve(route) {
     case 'agents/desktop/docs': {
       const body = request.postDataJSON();
       calls.push(body);
-      if (body.session_id) return route.fulfill({status:403, json:{error:'forbidden'}});
+      if (body.query === 'denied') return route.fulfill({status:403, json:{error:'forbidden'}});
       if (!body.connection) return send({items:[topic, {...topic, connection:'home'}], next:'Select a connection'});
       if (body.doc === 'docs') return send({items:[{...topic, title:'实时说明', doc:'live', action:'docs'}]});
       if (body.section) return send({items:[{...topic, text:'章节内容'}]});
@@ -91,10 +91,15 @@ async function serve(route) {
     await panel.getByText('实时说明').waitFor();
     await p.goto(base + 'session&id=work');
     await button('浏览目录').click();
+    await panel.getByText('OI 文档 · Agent 当前范围').waitFor();
+    await panel.getByLabel('文档来源').waitFor();
+    assert.deepEqual(calls.at(-1), {});
+    await search.fill('denied');
+    await search.press('Enter');
     await panel.getByText(/连接与授权/).waitFor();
-    assert.deepEqual(calls.at(-1), {session_id:'work'});
+    assert.deepEqual(calls.at(-1), {query:'denied'});
     assert.deepEqual(errors, []);
-    console.log('PASS OI documentation sources, search, paging, plain text, mobile layout and Session scope');
+    console.log('PASS OI documentation sources, search, paging, plain text, mobile layout and shared Agent scope');
   } finally {
     await browser.close();
   }

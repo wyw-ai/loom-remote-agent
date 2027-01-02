@@ -164,12 +164,8 @@ fn authorized(app: &App, watch: &Value) -> Option<Value> {
     if session["agent_id"] != watch["agent_id"] {
         return None;
     }
-    // Preview with the current Session rather than reusing an expired grant
-    // from the initiating Run. execute_tracked checks authorization again.
-    let tools = app
-        .catalog
-        .preview_selection(&agent, Some(&session), &json!({}))
-        .ok()?;
+    // Re-evaluate the Agent's current tools, not a grant from the initiating Run.
+    let tools = app.catalog.selected_tools(&agent).ok()?;
     let query = tools.as_array()?.iter().find(|t| {
         t["source"] == "oi"
             && t["id"] == watch["query_id"]

@@ -134,7 +134,7 @@ class ManagedWorkspaces(unittest.TestCase):
             self.assertEqual(app.api("GET", "agents/other/workspaces", token="other-token"), [])
             self.assertFalse(any(t["source"] == "oi" for t in app.api("GET", "agents/primary/tools")))
             with self.assertRaises(HTTPError) as denied:
-                app.api("POST", "sessions", {"agent_id": "other", "selection": [home]},
+                app.api("PATCH", "agents/other", {"default_selection": [home]},
                         token="other-token")
             denied.exception.close()
             self.assertEqual(denied.exception.code, 403)
@@ -145,7 +145,11 @@ class ManagedWorkspaces(unittest.TestCase):
             choices = wait_for({"home": 11, "one": 11, "two": 11})
             self.assertEqual(home, choices["home"])
             self.assertEqual(original, app.api("GET", "agents/primary"))
-            selected = app.api("POST", "agents/primary/tools/preview", {"selection": [choices["one"]]})
+            def select(ref):
+                app.api("PATCH", "agents/primary", {"default_selection": [choices[ref]]}, token="admin-token")
+
+            select("one")
+            selected = app.api("GET", "agents/primary/tools")
             direct = [t for t in selected if t["source"] == "oi"]
             self.assertEqual(len(direct), 11)
             self.assertTrue(all(t["direct"] for t in direct))
@@ -154,16 +158,17 @@ class ManagedWorkspaces(unittest.TestCase):
             self.assertEqual({t["target"] for t in direct}, {"mac/one"})
             self.assertTrue(all(t["binding"]["source"]["app"].endswith("-one") for t in direct))
 
-            sessions = [app.api("POST", "sessions", {"agent_id": "primary",
-                                                     "selection": [choices[ref]]})["id"]
-                        for ref in ("one", "two")]
+            sessions = [app.api("POST", "sessions", {"agent_id": "primary"})["id"]
+                        for _ in range(2)]
             for sid, project, request in [
                 (sessions[0], "one", ["read_file", {"path": "result.txt"}]),
                 (sessions[1], "two", ["read_file", {"path": "second.txt"}]),
             ]:
+                select(project)
                 rid = app.send(sid, "use " + json.dumps(request))["run_id"]
                 run = app.wait(rid)
                 self.assertEqual(run["status"], "completed", run.get("error"))
+                self.assertEqual(run["selection"], [choices[project]])
                 self.assertEqual(run["workspace"]["managed_revision"], "r3")
                 body = peer.calls[-1]
                 self.assertEqual(body["instance_ref"], "project-mac-" + project)
@@ -171,6 +176,7 @@ class ManagedWorkspaces(unittest.TestCase):
                 self.assertEqual(body["expected_source"]["app"], "files-" + project)
                 self.assertEqual(body["action"], "read_file")
 
+            select("one")
             # Drop the grant while the model is preparing a previously available action.
             entered, release = threading.Event(), threading.Event()
             peer.model_gate = (entered, release)

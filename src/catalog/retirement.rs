@@ -210,7 +210,7 @@ mod tests {
         }
         assert!(
             store
-                .create_session("qa", json!({"agent_id":"discard","selection":[]}))
+                .create_session("qa", json!({"agent_id":"discard"}))
                 .is_err()
         );
         fs::write(&file, old).unwrap();

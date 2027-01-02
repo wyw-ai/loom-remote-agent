@@ -341,12 +341,7 @@ async fn prepare(app: &App, work: &Work, args: &Value, conn: &str, agent: &Value
         };
         let mut response = json!({"status":status,"device":d,"releases":items,"truncated":rows.len()>30,"next":next});
         if items.is_empty() {
-            let session = app.db.get(
-                s(&work.run, "owner")?,
-                "session",
-                s(&work.run, "session_id")?,
-            )?;
-            if let Ok(visible) = app.catalog.visible_on_host(&work.run, &session, conn, host) {
+            if let Ok(visible) = app.catalog.visible_on_host(&work.run, conn, host) {
                 response["visible"] = visible;
             }
         }
@@ -391,7 +386,7 @@ fn validated_selection(
         instance == review["instances"][0]
             && result["plan_id"] == review["plan_id"]
             && result["installed"] == true
-            // The delegated grant is committed with the Session below.
+            // The grant and the active Run are committed together below.
             && matches!(result["refresh"].as_str(), Some("available" | "ready")),
         "installation returned but the authorized publication has not been verified"
     );
@@ -469,13 +464,6 @@ pub(super) async fn execute(app: &App, work: &Work, call: &Value) -> Result<Valu
         return updates::execute(app, work, call, &conn, &agent).await;
     }
     let session = app.db.get(owner, "session", sid)?;
-    if call["arguments"]["action"] == "install"
-        && crate::catalog::Catalog::fixed_access(run, &session)
-    {
-        bail!(
-            "This Session has a fixed selection. Install in a Session following Agent defaults, then select the new actions here."
-        );
-    }
     let review = if call["install_review"].is_object() {
         call["install_review"].clone()
     } else {

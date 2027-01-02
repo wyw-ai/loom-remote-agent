@@ -14,7 +14,7 @@ impl Store {
         let agent = field(args, "target")?;
         let sid = field(args, "session_id")?;
         let session = load(c, owner, "session", sid)?;
-        if session["agent_id"] != agent || session.get("_selection_version").is_some() {
+        if session["agent_id"] != agent {
             return Err(StoreError::NotFound);
         }
         if field(args, "reason")?.trim().is_empty()

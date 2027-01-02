@@ -56,19 +56,13 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
     let cid = s(call, "id")?;
     if call["tool_id"] == "remote_agent.inspect" {
         if call["arguments"]["view"] == "access" {
-            let session = app
-                .db
-                .get(s(run, "owner")?, "session", s(run, "session_id")?)?;
             if run["context_branch"].is_object() {
                 return Ok(app
                     .catalog
-                    .discover_capabilities(run, &session, &call["arguments"])
+                    .discover_capabilities(run, &call["arguments"])
                     .map_err(anyhow::Error::msg)?);
             }
-            let fixed = crate::catalog::Catalog::fixed_access(run, &session);
-            let mut ledger =
-                app.db
-                    .scoped_access_rows(s(run, "owner")?, s(run, "agent_id")?, fixed)?;
+            let mut ledger = app.db.access_rows(s(run, "owner")?, s(run, "agent_id")?)?;
             let pending = app.db.reply_context(run)?.pending;
             if let Some(items) = ledger["items"].as_array_mut() {
                 let query = call["arguments"]["query"]
@@ -96,12 +90,9 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
             return Ok(ledger);
         }
         let query = call["arguments"]["query"].as_str().unwrap_or("").trim();
-        let session = app
-            .db
-            .get(s(run, "owner")?, "session", s(run, "session_id")?)?;
         let mut result = app
             .catalog
-            .discover_capabilities(run, &session, &call["arguments"])
+            .discover_capabilities(run, &call["arguments"])
             .map_err(anyhow::Error::msg)?;
         if !query.is_empty()
             && let Some(docs) =
@@ -112,10 +103,7 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
             }
             result["documentation"] = docs;
         }
-        if crate::catalog::Catalog::fixed_access(run, &session) {
-            result["scope"] = json!(
-                "This Session has a fixed selection of external actions. Only selected external actions can run here. Refresh can reload selected bindings but cannot expand the selection."
-            );
+        if run["context_branch"].is_object() {
             return Ok(result);
         }
         // A host label is a hint for the next discovery only. Never start a
@@ -152,7 +140,6 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
             && args.get("description").is_none()
             && args.get("request_id").is_none()
             && !crate::catalog::Catalog::local_access(args)
-            && !crate::catalog::Catalog::fixed_access(run, &session)
             && let Ok((_, _, receipt)) = app.catalog.access_plan(run, &session, call)
             && receipt["unchanged"] == true
         {
@@ -162,12 +149,6 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
     }
     if args["description"].is_string() {
         return Ok(behavior_receipt(app.db.behavior_action(run, args, cid)?));
-    }
-    if crate::catalog::Catalog::fixed_access(run, &session)
-        && !args["request_id"].is_string()
-        && !crate::catalog::Catalog::local_access(args)
-    {
-        bail!("fixed external selection: only builtin and admin permissions can change here")
     }
     let op = args["operation"].as_str().unwrap_or("acquire");
     let mut effective = call.clone();

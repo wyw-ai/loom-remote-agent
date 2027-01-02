@@ -410,7 +410,8 @@ def start(root, stack, args):
         deploy.wait(device, "migrated host", timeout=40)
         assert deploy.wait(lambda: project_for("assistant"), "restored grant") == before
         assert project_for("other", True)["ref"] == before["ref"] and not project_for("other")
-        assert api("sessions/" + saved["id"])["selection"] == selection
+        migrated = api("sessions/" + saved["id"])
+        assert migrated["agent_id"] == "assistant" and "selection" not in migrated
         print("PASS old enrollment, explicit migration, preserved access and Session, shared discovery", flush=True)
         return
     endpoint = prefix + "/" + host + "/"

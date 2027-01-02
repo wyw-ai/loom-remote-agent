@@ -104,12 +104,12 @@ def run(bundle, folder, stack):
     assert original == ra.api("GET", "agents/primary")
     assert not any(t["source"] == "oi" for t in ra.api("GET", "agents/primary/tools"))
     selection = [{"ref": row["ref"]} for row in available.values()]
-    ra.api("PATCH", "agents/primary", {"allowed_selection": selection}, token=admin)
-    sessions = {ref: ra.api("POST", "sessions", {"agent_id": "primary", "selection": [{"ref": row["ref"]}]})["id"]
-                for ref, row in available.items()}
+    ra.api("PATCH", "agents/primary", {"allowed_selection": selection, "default_selection": selection}, token=admin)
+    sessions = {ref: ra.api("POST", "sessions", {"agent_id": "primary"})["id"] for ref in available}
 
     def invoke(ref, action, args):
         host, project = ref.split(".")
+        args = {**args, "target": available[ref]["target"]}
         rid = ra.send(sessions[ref], "use " + json.dumps([action, args]))["run_id"]
         finished = ra.wait(rid)
         assert finished["status"] == "completed", (action, finished.get("error"))

@@ -101,7 +101,12 @@ def upgrade(url, old, binary):
                 assert not any(t.get("toolset") == "loom.self" for t in current["tools"])
                 bound = {t["id"] for t in api.api("GET", path + "/tools")}
                 assert {"set_wakeup", "write_note", "remote_agent.access"} <= bound
-            assert api.api("GET", "sessions/" + session["id"])["selection"] == []
+            assert "selection" not in api.api("GET", "sessions/" + session["id"])
+            # Reusing an older HOME must keep the official workspace plugin
+            # recognized, or a Session can follow the Agent but lose its tools.
+            packages = api.api("GET", "catalog/packages", token="admin-token")
+            assert any(p["id"] == "workspace" and p["official"] for p in packages)
+            api.api("GET", "workspace-managers", token="admin-token")
         after = revisions(url, "upgrade")
         assert len(after) == 4
     with replicas(binary, url, "upgrade", count=1):

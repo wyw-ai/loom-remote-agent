@@ -178,7 +178,10 @@ fn read_only_branch_can_only_be_promoted_at_a_safe_point() {
         db.control_session("u", s, &json!({"action":"continue"}), "k", None)
             .is_err()
     );
-    assert!(db.select_workspace("u", s, &Value::Null).is_err());
+    assert!(db.rename_session("u", s, "renamed", None).is_err());
+    let temporary = db.get("u", "session", s).unwrap();
+    assert!(temporary.get("selection").is_none());
+    assert!(temporary.get("_selection_version").is_none());
     for action in ["start_run", "attach", "add_input"] {
         assert!(
             db.deliver(

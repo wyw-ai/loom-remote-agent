@@ -108,8 +108,8 @@ class OiReply(unittest.TestCase):
         self.other = main["instance"] + ".other"
         self.mail_choice = {"ref": main["ref"]}
         chosen = [{"ref": r["ref"]} for r in rows if r == main or both]
-        self.api("PATCH", "agents/agent", {"allowed_selection": chosen}, token="admin-token")
-        self.sid = self.api("POST", "sessions", {"agent_id": "agent", "selection": chosen})["id"]
+        self.api("PATCH", "agents/agent", {"allowed_selection": chosen, "default_selection": chosen}, token="admin-token")
+        self.sid = self.api("POST", "sessions", {"agent_id": "agent"})["id"]
         self.sender = self.mail + ".send"
         self.query = self.mail + ".lookup"
 
@@ -163,7 +163,7 @@ class OiReply(unittest.TestCase):
     def test_revocation_before_retry_prevents_another_send(self):
         calls = self.fixture()
         self.initial_attempt()
-        self.api("PATCH", "agents/agent", {"allowed_selection": []}, token="admin-token")
+        self.api("PATCH", "agents/agent", {"allowed_selection": [], "default_selection": []}, token="admin-token")
         self.retry("failed")
         self.assertEqual(len(calls), 1)
         self.assertEqual(self.ra.wait(self.run_id, timeout=5)["status"], "failed")
@@ -206,11 +206,12 @@ class OiReply(unittest.TestCase):
 
     def test_target_requires_selected_authorized_matching_actions(self):
         calls = self.fixture()
-        empty = self.api("POST", "sessions", {"agent_id": "agent", "selection": []})["id"]
-        self.assertEqual(self.api("GET", f"sessions/{empty}")["selection"], [])
+        self.api("POST", "agents", {"id": "inactive", "allowed_selection": [self.mail_choice],
+                                    "default_selection": []}, token="admin-token")
+        empty = self.api("POST", "sessions", {"agent_id": "inactive"})["id"]
         self.api("POST", "agents", {"id": "unprivileged"})
         with self.assertRaises(HTTPError) as denied_set:
-            self.api("POST", "sessions", {"agent_id": "unprivileged", "selection": [self.mail_choice]})
+            self.api("PATCH", "agents/unprivileged", {"default_selection": [self.mail_choice]}, token="admin-token")
         self.assertEqual(denied_set.exception.code, 403)
         self.assertIn(self.mail_choice["ref"], json.load(denied_set.exception)["error"])
         denied_set.exception.close()

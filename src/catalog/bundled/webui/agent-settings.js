@@ -265,13 +265,13 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
         mode === 'full' ? '保存后将开放管理能力，保留原有选择。' :
         '保存后按自定义范围装配能力。';
     };
-    box.append(group, notice, shortcuts, scope);
+    box.append(node('small', '', '已有和新建的会话、事项都使用此 Agent 的当前权限。更改从下次运行起生效。'), group, notice, shortcuts, scope);
     sync();
     return {element:box, sync};
   }
 
   // Inherited tools have a separate deny list. Editing them never resets an
-  // Agent's mode, its explicit tool bindings, or a Session's OI selection.
+  // Agent's mode, its explicit tool bindings, or its external capabilities.
   function basics() {
     const groups = [
       ['日常与记录', [
@@ -292,7 +292,7 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
     summary.setAttribute('role', 'status');
     const note = actor.admin ? '取消勾选后，单独绑定也无法启用该项。保存时保留原有模式、工具绑定和应用选择。' :
       '管理员可以调整继承范围。';
-    box.append(summary, node('small', '', '实际可用范围仍受站点和会话限制。' + note));
+    box.append(summary, node('small', '', '实际可用范围仍受站点限制。' + note));
     const initial = new Set(agent.basic_tools_disabled || []);
     const disabled = new Set(initial);
     const controls = [];
@@ -389,7 +389,7 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
     const filters = node('div','as-access-filters');
     filters.append(search,kind,filter,notice);
     bar.append(summary, refresh, add);
-    box.append(bar, node('small', '', '行为由模型理解并遵循，工具由系统在调用时检查。更改立即生效，适用于此 Agent 的所有会话。'),
+    box.append(bar, node('small', '', '行为由模型理解并遵循，工具由系统在调用时检查。更改立即生效，适用于此 Agent 的所有会话和事项。'),
       composer, filters, list);
     let busy = false, entries = [];
     function setBusy(value) {
@@ -618,7 +618,7 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
       ['instructions.self', '自写指令', '记录工作方法，可通过 refresh_context 刷新当前运行的指令。'],
       ['description', '描述', '更新自己的用途说明。'],
       ['tools', '工具和工具集', '只能选用已获授权的工具。'],
-      ['default_selection', '默认能力', '用于新工作会话和聊天的下次运行，已单独选择的会话不受影响。'],
+      ['default_selection', '默认能力', '更改从下次运行起生效，适用于已有和新建的会话、事项。'],
       ['extensions', 'Agent 级插件配置', '仅限插件允许此 Agent 修改的配置。'],
     ];
     const extra = [

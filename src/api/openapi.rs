@@ -14,7 +14,6 @@ const PUBLIC: &[(&str, &str)] = &[
     ("agents/{id}/workspaces", "get"),
     ("agents/{id}/capabilities", "get"),
     ("agents/{id}/docs", "post"),
-    ("agents/{id}/tools/preview", "post"),
     ("sessions", "get post"),
     ("sessions/{id}", "get patch"),
     ("sessions/{id}/runs", "get"),
@@ -227,7 +226,7 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                 }
                 if path == "agents/{id}/tools" {
                     op["summary"] = json!(
-                        "List Agent tools with default_selection. Use POST tools/preview for a Session."
+                        "List tools configured for this Agent across all Matters and Sessions"
                     );
                 }
             }
@@ -422,7 +421,9 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
             if path == "sessions/{id}" && method == "get" {
                 op["responses"]["200"]["content"]["application/json"]["schema"] = json!({
                     "type":"object","properties":{
-                        "selection":{"$ref":"#/components/schemas/Selection"}
+                        "id":{"type":"string"},"session_id":{"type":"string"},
+                        "agent_id":{"type":"string"},"title":{"type":"string"},
+                        "revision":{"type":"string"},"version":{"type":"integer"}
                     }
                 });
             }
@@ -485,7 +486,7 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                             "properties":{"tool_id":{"type":"string"},"query_tool_id":{"type":"string"}},
                             "required":["tool_id"],"additionalProperties":false}]},
                         "capability":{"type":"string"},"when":{"type":"string"}},
-                    "description":"HTTP allowlisted URL or an authorized OI Action ID in the Session. OI requires idempotent or query_by_key with a separate query_tool_id from the same App instance."
+                    "description":"HTTP allowlisted URL or an OI Action ID authorized for the Agent. OI requires idempotent or query_by_key with a separate query_tool_id from the same App instance."
                 });
             }
             if path == "oi/pairings/{pairing_id}/complete" {
@@ -494,19 +495,26 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                     json!("pending or connected; the RA retains the token");
                 op["responses"]["410"] = json!({"description":"Pairing expired or rejected"});
             }
-            if matches!(
-                (path, method),
-                ("sessions", "post")
-                    | ("sessions/{id}", "patch")
-                    | ("sessions/{id}/branches", "post")
-                    | ("agents/{id}/tools/preview", "post")
-            ) {
-                let props =
-                    &mut op["requestBody"]["content"]["application/json"]["schema"]["properties"];
-                props["selection"] = json!({"$ref":"#/components/schemas/Selection"});
-                if path == "agents/{id}/tools/preview" {
-                    props["session_id"] = json!({"type":"string","description":"Preview an existing Session, retaining previously selected unavailable resources."});
+            if method == "post" && matches!(path, "sessions" | "sessions/{id}/branches") {
+                let mut schema = json!({
+                    "type":"object","properties":{
+                        "id":{"type":"string"},"agent_id":{"type":"string"},"title":{"type":"string"}
+                    }
+                });
+                if path == "sessions" {
+                    op["summary"] =
+                        json!("Create a Session. Each Run uses its Agent's tool configuration.");
+                    schema["properties"]["session_id"] = json!({"type":"string"});
+                } else {
+                    op["summary"] = json!(
+                        "Branch an existing Session at an inclusive history cursor, keeping the same Agent"
+                    );
+                    op["requestBody"]["required"] = json!(true);
+                    schema["required"] = json!(["at"]);
+                    schema["properties"]["at"] = json!({"oneOf":[{"type":"integer","minimum":1},{"type":"string","pattern":"^[0-9]+$"}]});
+                    schema["properties"]["idempotency_key"] = json!({"type":"string"});
                 }
+                op["requestBody"]["content"]["application/json"]["schema"] = schema;
             }
             if matches!(
                 (path, method),
@@ -528,11 +536,9 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                 op["parameters"] = json!([{"name":"all","in":"query","description":"Admin only. Include assignable candidates.","schema":{"type":"boolean"}}]);
             }
             if path == "agents/{id}/docs" {
-                op["summary"] =
-                    json!("Search or read OI documentation visible to this Agent or Session");
-                let mut schema = crate::catalog::oi_docs::schema();
-                schema["properties"]["session_id"] = json!({"type":"string","minLength":1});
-                op["requestBody"]["content"]["application/json"]["schema"] = schema;
+                op["summary"] = json!("Search or read OI documentation visible to this Agent");
+                op["requestBody"]["content"]["application/json"]["schema"] =
+                    crate::catalog::oi_docs::schema();
             }
             if path == "agents/{id}/workspaces" {
                 op["summary"] = json!(
@@ -540,16 +546,15 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                 );
             }
             if path == "sessions/{id}" && method == "patch" {
-                op["summary"] = json!(
-                    "Replace selection at expected_revision. Omit to keep the current selection or pass [] to clear."
-                );
+                op["summary"] = json!("Rename a Session, optionally checking its current revision");
                 op["requestBody"]["required"] = json!(true);
                 let schema = &mut op["requestBody"]["content"]["application/json"]["schema"];
                 schema["properties"]["expected_revision"] = json!({"type":"string"});
                 schema["properties"]["title"] = json!({"type":"string"});
-                schema["minProperties"] = json!(1);
-                schema["dependentRequired"] = json!({"selection":["expected_revision"]});
+                schema["required"] = json!(["title"]);
                 schema["additionalProperties"] = json!(false);
+                op["responses"]["409"] =
+                    json!({"description":"Session revision changed or Session is read-only"});
             }
             entry[method] = op;
         }
@@ -559,4 +564,42 @@ pub(super) fn document(mut paths: Value, who: &crate::config::Identity) -> Value
                 "type":"object","additionalProperties":false,"required":["ref"],
                 "properties":{"ref":{"type":"string","minLength":1},
                     "actions":{"type":"array","uniqueItems":true,"minItems":1,"items":{"type":"string","minLength":1}}}}}}},"paths":paths})
+}
+
+#[test]
+fn only_agents_expose_tool_configuration() {
+    let who = serde_json::from_value(json!({"owner":"user"})).unwrap();
+    let paths = &document(json!({}), &who)["paths"];
+    assert!(paths.get("/api/agents/{id}/tools/preview").is_none());
+    assert!(paths["/api/agents/{id}/tools"]["get"].is_object());
+    let request = |path: &str, method: &str| {
+        &paths[path][method]["requestBody"]["content"]["application/json"]["schema"]
+    };
+    let agent = &request("/api/agents/{id}", "patch")["properties"];
+    for key in ["allowed_selection", "default_selection"] {
+        assert_eq!(agent[key]["$ref"], "#/components/schemas/Selection");
+    }
+    let docs = request("/api/agents/{id}/docs", "post");
+    assert!(docs["properties"].get("session_id").is_none());
+    for path in [
+        "/api/sessions",
+        "/api/sessions/{id}",
+        "/api/sessions/{id}/branches",
+    ] {
+        assert!(!paths[path].to_string().contains("selection"));
+    }
+    let patch = request("/api/sessions/{id}", "patch");
+    assert!(jsonschema::is_valid(patch, &json!({"title":"renamed"})));
+    assert!(jsonschema::is_valid(
+        patch,
+        &json!({"title":"renamed","expected_revision":"s-1"})
+    ));
+    assert!(!jsonschema::is_valid(
+        patch,
+        &json!({"expected_revision":"s-1"})
+    ));
+    assert!(!jsonschema::is_valid(
+        patch,
+        &json!({"title":"renamed","selection":[]})
+    ));
 }

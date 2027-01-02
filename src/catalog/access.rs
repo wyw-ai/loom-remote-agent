@@ -3,8 +3,6 @@ use super::*;
 
 pub(super) const NAMES: [&str; 2] = ["remote_agent.inspect", "remote_agent.access"];
 
-const FIXED_SCOPE: &str = "This Session has a fixed selection of external actions. Only selected external actions can run here. Use search_tools for their signatures. Refresh can reload selected bindings but cannot expand the selection.";
-
 #[derive(Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Policy {
@@ -314,29 +312,12 @@ impl Catalog {
         tool["source"] == "builtin" && tool["id"].as_str().is_some_and(|id| NAMES.contains(&id))
     }
 
-    pub(crate) fn fixed_access(run: &Value, session: &Value) -> bool {
-        session.get("_selection_version").is_some() || run["context_branch"].is_object()
-    }
-
-    // A restored ModelCall may still carry the unrestricted first-turn
-    // description and host list. Replace it instead of appending a warning.
-    pub(super) fn restrict_access(directory: &mut [Value]) {
-        for tool in directory.iter_mut().filter(|t| Self::access_tool(t)) {
-            let help = if tool["id"] == "remote_agent.inspect" {
-                "Use resource=capability, view=discover for selected external actions or view=access for builtin, admin and behavior rules."
-            } else {
-                "Call alone. For a builtin or admin tool, inspect(resource=capability, view=access), then acquire with ref, actions=[one tool] and reason. For behavior rules use operation=ban|allow|ask with description (a positive action label), or acquire with description and reason. Respect bans and do not repeat a declined request."
-            };
-            tool["description"] = json!(format!("{help} {FIXED_SCOPE}"));
-        }
-    }
-
     pub(crate) fn local_access(item: &Value) -> bool {
         matches!(item["ref"].as_str(), Some("admin" | "builtin"))
     }
 
-    pub(super) fn document_members(&self, run: &Value, session: &Value) -> R<Visibility> {
-        self.visible_members(run, session, true)
+    pub(super) fn document_members(&self, run: &Value) -> R<Visibility> {
+        self.visible_members(run, true)
     }
 
     pub(super) fn discoverable_member(
@@ -385,7 +366,7 @@ impl Catalog {
         )
     }
 
-    fn visible_members(&self, run: &Value, session: &Value, for_docs: bool) -> R<Visibility> {
+    fn visible_members(&self, run: &Value, for_docs: bool) -> R<Visibility> {
         let owner = string(run, "owner")?;
         let mut a = self.get_agent(owner, false, string(run, "agent_id")?)?;
         let discovery = self.access_enabled(&a);
@@ -394,12 +375,9 @@ impl Catalog {
         }
         self.apply_run_access(&mut a, run)?;
         let available = self.allowed_before_install(&a)?;
-        // Fixed Sessions can inspect only current, selected Run pins. Apply
-        // the intersection before building host hints or miss summaries.
-        // Without discovery the only instance documentation in scope is the
-        // intersection of the current selection and live authorized Run pins.
-        let fixed = !discovery || Self::fixed_access(run, session);
-        let allow_public_guides = !fixed
+        // A delegated context branch is confined to the parent Run's pins.
+        let pinned_only = !discovery || run["context_branch"].is_object();
+        let allow_public_guides = !pinned_only
             && a["capability_mode"] == "standard"
             && a.get("allowed_selection").is_none()
             && a.get("default_selection").is_none()
@@ -409,7 +387,7 @@ impl Catalog {
                 .get(owner)
                 .is_none_or(|p| p.discover.is_empty() && p.discover_connections.is_empty());
         let mut public_guides = BTreeMap::new();
-        let members = if fixed {
+        let members = if pinned_only {
             let pins = run["oi_bindings"]
                 .as_array()
                 .map(Vec::as_slice)
@@ -418,7 +396,7 @@ impl Catalog {
             array(&tools)
                 .filter(|t| {
                     contains(
-                        &session["selection"],
+                        &run["selection"],
                         &t["capability_ref"],
                         &t["binding"]["member"],
                     )
@@ -464,13 +442,13 @@ impl Catalog {
         })
     }
 
-    fn inventory(&self, run: &Value, session: &Value) -> R<Inventory> {
+    fn inventory(&self, run: &Value) -> R<Inventory> {
         let Visibility {
             agent: a,
             available,
             members: visible,
             ..
-        } = self.visible_members(run, session, false)?;
+        } = self.visible_members(run, false)?;
         let states = self.tool_overrides(&a)?;
         let mut identities = BTreeMap::new();
         for t in &visible {
@@ -531,37 +509,26 @@ impl Catalog {
         Ok(Inventory { rows, identities })
     }
 
-    pub(super) fn tool_inventory(&self, run: &Value, session: &Value) -> R<Vec<Value>> {
-        Ok(self.inventory(run, session)?.rows)
+    pub(super) fn tool_inventory(&self, run: &Value) -> R<Vec<Value>> {
+        Ok(self.inventory(run)?.rows)
     }
 
-    pub(crate) fn visible_on_host(
-        &self,
-        run: &Value,
-        session: &Value,
-        connection: &str,
-        host: &str,
-    ) -> R<Value> {
-        let mut inventory = self.inventory(run, session)?;
+    pub(crate) fn visible_on_host(&self, run: &Value, connection: &str, host: &str) -> R<Value> {
+        let mut inventory = self.inventory(run)?;
         inventory
             .rows
             .retain(|r| r["connection"] == connection && r["host"] == host);
         Ok(visible_scopes(&inventory.rows))
     }
 
-    pub(crate) fn discover_capabilities(
-        &self,
-        run: &Value,
-        session: &Value,
-        args: &Value,
-    ) -> R<Value> {
+    pub(crate) fn discover_capabilities(&self, run: &Value, args: &Value) -> R<Value> {
         let query = args["query"]
             .as_str()
             .unwrap_or_default()
             .trim()
             .to_lowercase();
-        let mut inventory = self.inventory(run, session)?;
-        let fixed = Self::fixed_access(run, session);
+        let mut inventory = self.inventory(run)?;
+        let branch = run["context_branch"].is_object();
         if let Some(miss) = filter_target(&mut inventory.rows, args) {
             return Ok(miss);
         }
@@ -569,7 +536,7 @@ impl Catalog {
             return Ok(json!({
                 "items":[],
                 "status":"no_visible_capabilities",
-                "next":if fixed { "No selected action is active in this Session. Ask the user to check the Session selection." } else { "No external action is visible to this Agent. Ask the administrator to verify OIS pairing, publication and usage grants, then refresh the directory. This does not mean no apps are installed. Never ask for a token in chat." }
+                "next":if branch { "No action is active in the delegated context." } else { "No external action is visible to this Agent. Ask the administrator to verify OIS pairing, publication and usage grants, then refresh the directory. This does not mean no apps are installed. Never ask for a token in chat." }
             }));
         }
         let rows: Vec<_> = inventory
@@ -598,7 +565,7 @@ impl Catalog {
         if rows.is_empty() {
             return Ok(json!({"items":[],"status":"no_matching_capability",
                 "visible":visible_scopes(&inventory.rows),
-                "next":if fixed { "No match among the selected actions. Check visible actions on the intended target. Do not substitute another target." } else { "No exact match. Review the existing capabilities for the intended target. Use remote_agent_inspect with resource=capability and view=discover with its app name for the exact actions. Only active actions can run. Use remote_agent_access to activate allow tools or request ask tools. Never request ban tools. Respect per-call approvals and target boundaries." }}));
+                "next":if branch { "No match among the selected actions. Check visible actions on the intended target. Do not substitute another target." } else { "No exact match. Review the existing capabilities for the intended target. Use remote_agent_inspect with resource=capability and view=discover with its app name for the exact actions. Only active actions can run. Use remote_agent_access to activate allow tools or request ask tools. Never request ban tools. Respect per-call approvals and target boundaries." }}));
         }
         let mut result = json!({"items":rows});
         if rows
@@ -609,7 +576,7 @@ impl Catalog {
                 "Already usable. If a signature is missing, search_tools by one exact model_name, then use that function. Do not acquire active actions."
             );
         }
-        if !fixed
+        if !branch
             && rows
                 .iter()
                 .any(|r| array(&r["actions"]).any(|a| a["status"] == "ask"))
@@ -621,18 +588,9 @@ impl Catalog {
         Ok(result)
     }
 
-    pub(crate) fn describe_hosts(
-        &self,
-        run: &Value,
-        session: &Value,
-        directory: &mut Vec<Value>,
-        first: bool,
-    ) {
-        if Self::fixed_access(run, session) {
-            if run["context_branch"].is_object() {
-                directory.retain(|t| t["id"] != "remote_agent.access");
-            }
-            Self::restrict_access(directory);
+    pub(crate) fn describe_hosts(&self, run: &Value, directory: &mut Vec<Value>, first: bool) {
+        if run["context_branch"].is_object() {
+            directory.retain(|t| t["id"] != "remote_agent.access");
             return;
         }
         if !first {
@@ -644,7 +602,7 @@ impl Catalog {
         else {
             return;
         };
-        let Ok(inventory) = self.inventory(run, session) else {
+        let Ok(inventory) = self.inventory(run) else {
             return;
         };
         let mut hosts = BTreeSet::new();
@@ -719,30 +677,6 @@ impl Catalog {
             .unwrap_or(Value::Null))
     }
 
-    pub(crate) fn effective_session(run: &Value, session: &Value) -> R<Value> {
-        let access = &run["capability_access"];
-        let mut scoped = session.clone();
-        if access.is_object() {
-            if session["id"] != run["session_id"]
-                || session["agent_id"] != run["agent_id"]
-                || access["base"] != session["selection"]
-                || access["version"] != session["_selection_version"]
-            {
-                return Err("forbidden: Session scope changed".into());
-            }
-            scoped["selection"] = run["selection"].clone();
-        } else if modes::full(&run["agent_snapshot"])
-            && !Self::fixed_access(run, session)
-            && run["selection"].is_array()
-            && run["agent_id"] == session["agent_id"]
-        {
-            // Full mode follows new publications at Run admission. A Session
-            // may still store the preceding implicit selection.
-            scoped["selection"] = run["selection"].clone();
-        }
-        Ok(scoped)
-    }
-
     // On-demand routes never get a local executor shortcut. This also applies
     // to the member callback of a Code Mode program.
     pub(crate) fn mounted_member(run: &Value, t: &Value) -> bool {
@@ -779,23 +713,20 @@ impl Catalog {
     ) -> R<(Value, Value, Value)> {
         let owner = string(run, "owner")?;
         let mut agent = self.get_agent(owner, false, string(run, "agent_id")?)?;
-        if Self::fixed_access(run, session)
+        if run["context_branch"].is_object()
             || session["agent_id"] != run["agent_id"]
             || session["id"] != run["session_id"]
             || call["entry"] != "direct"
         {
-            return Err("forbidden: call alone in a Session following Agent defaults".into());
+            return Err("forbidden: call alone in the originating conversation".into());
         }
-        let mut scoped = Self::effective_session(run, session)?;
-        if scoped["selection"] != run["selection"] {
-            return Err("conflict: Session selection changed".into());
-        }
+        let mut scoped = json!({"selection":run["selection"]});
         if !scoped["selection"].is_array() {
             scoped["selection"] = json!([])
         }
         let args = &call["arguments"];
         let key = string(args, "ref")?;
-        let inv = self.inventory(run, session)?;
+        let inv = self.inventory(run)?;
         let row = inv
             .rows
             .iter()
@@ -803,7 +734,7 @@ impl Catalog {
             .ok_or("unknown or unavailable capability")?;
         let mut access = run["capability_access"].clone();
         if !access.is_object() {
-            access = json!({"run_id":run["id"],"base":session["selection"],"version":session["_selection_version"],"agent_revision":agent["revision"],"policy":self.policy_id(owner),"grants":[]});
+            access = json!({"run_id":run["id"],"agent_revision":agent["revision"],"policy":self.policy_id(owner),"grants":[]});
         }
         let mut names = vec![];
         let mut identities = vec![];

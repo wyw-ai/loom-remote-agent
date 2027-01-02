@@ -148,7 +148,7 @@ fn initial_apps_pin_one_account_and_leave_explicit_and_existing_agents_alone() {
 }
 
 #[test]
-fn chat_uses_current_defaults_at_admission_without_rewriting_work_or_active_runs()
+fn chat_and_existing_work_sessions_share_agent_tools_without_rewriting_active_runs()
 -> crate::store::Result<()> {
     let (home, c) = oi_fixture();
     let db =
@@ -176,7 +176,7 @@ fn chat_uses_current_defaults_at_admission_without_rewriting_work_or_active_runs
         assert!(db.chat_admit(&binding, "group", &p, &mut next, Some(message), None)?);
         Ok(())
     };
-    let work = db.create_session("qa", json!({"agent_id":"worker","selection":[]}))?;
+    let work = db.create_session("qa", json!({"agent_id":"worker"}))?;
     send("first")?;
     let first = db.claim("reader", 120)?.unwrap();
     let sid = first.run["session_id"].as_str().unwrap();
@@ -188,7 +188,7 @@ fn chat_uses_current_defaults_at_admission_without_rewriting_work_or_active_runs
     let second = db.claim("reader", 120)?.unwrap();
     assert_eq!(second.run["session_id"], sid);
     assert_eq!(second.run["selection"], read);
-    assert_eq!(db.get("qa", "session", sid)?["selection"], read);
+    assert!(db.get("qa", "session", sid)?.get("selection").is_none());
     let pins = &second.run["oi_bindings"];
     assert_eq!(pins.as_array().unwrap().len(), 1);
     assert_eq!(pins[0]["id"], "office.docs.read");
@@ -205,7 +205,13 @@ fn chat_uses_current_defaults_at_admission_without_rewriting_work_or_active_runs
     )?;
     let ordinary = db.claim("reader", 120)?.unwrap();
     assert_eq!(ordinary.run["id"], d["run_id"]);
-    assert_eq!(ordinary.run["selection"], json!([]));
+    assert_eq!(ordinary.run["selection"], read);
+    assert_eq!(&ordinary.run["oi_bindings"], pins);
+    assert!(
+        db.get("qa", "session", work["id"].as_str().unwrap())?
+            .get("selection")
+            .is_none()
+    );
     db.finish(&ordinary, "completed", json!({}))?;
     set(&json!([]));
     let (live, _) = c.run_tools("qa", false, "worker", &second.run).unwrap();
@@ -224,7 +230,59 @@ fn chat_uses_current_defaults_at_admission_without_rewriting_work_or_active_runs
 }
 
 #[test]
-fn agent_and_session_choose_members_without_ambient_access() {
+fn existing_matters_follow_agent_grants_and_revocation() -> crate::store::Result<()> {
+    let (home, c) = oi_fixture();
+    let db =
+        crate::store::Store::open(home.path().join("state/loom.db"))?.with_catalog(c.clone())?;
+    c.create_agent("qa", true, json!({"id":"worker","work_mode":"matter"}))
+        .unwrap();
+    let rows = c.capabilities_for("qa", true, "worker", true).unwrap();
+    let docs = array(&rows).find(|r| r["app"] == "docs").unwrap()["ref"].clone();
+    let read = json!([{"ref":docs,"actions":["read"]}]);
+    let mut heads = vec![];
+    for mid in ["project-a", "project-b"] {
+        let matter = db.bind_matter(
+            "qa",
+            "worker",
+            &json!({"matter_id":mid,"title":mid,"goal":"Read pending input"}),
+        )?;
+        heads.push((mid, matter["session_id"].clone()));
+    }
+    assert_ne!(heads[0].1, heads[1].1);
+    for choices in [json!([]), read, json!([])] {
+        c.patch_agent(
+            "qa",
+            true,
+            "worker",
+            json!({
+                "allowed_selection":choices,"default_selection":choices
+            }),
+        )
+        .unwrap();
+        for (mid, sid) in &heads {
+            let event = db.post_event(
+                "qa",
+                json!({"type":"message","source":"user","content":"continue"}),
+                None,
+            )?;
+            db.post_matter_input("qa", "worker", mid, &json!({"event_id":event["id"]}), None)?;
+            db.deliver_waiting_matters(None)?;
+            let work = db.claim("reader", 120)?.unwrap();
+            assert_eq!(&work.run["session_id"], sid);
+            assert_eq!(work.run["selection"], choices);
+            let (tools, _) = c.run_tools("qa", false, "worker", &work.run).unwrap();
+            assert_eq!(
+                array(&tools).any(|t| t["id"] == "office.docs.read"),
+                choices != json!([])
+            );
+            db.finish(&work, "completed", json!({}))?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn agent_selects_members_without_ambient_access() {
     let (_home, c) = oi_fixture();
     let agent = c.create_agent("qa", true, json!({"id":"worker"})).unwrap();
     assert!(c.capabilities_for("qa", false, "worker", true).is_err());
@@ -250,10 +308,7 @@ fn agent_and_session_choose_members_without_ambient_access() {
         c.patch_agent("qa", false, "worker", json!({"allowed_selection":allowed}))
             .is_err()
     );
-    assert!(
-        c.prepare_selection(&agent, None, &json!({"selection":defaults}))
-            .is_err()
-    );
+    assert_eq!(c.freeze_selection(&agent).unwrap()["selection"], json!([]));
     let a = c
         .patch_agent(
             "qa",
@@ -266,27 +321,22 @@ fn agent_and_session_choose_members_without_ambient_access() {
     let item = array(&rows).find(|r| r["ref"] == browser).unwrap();
     assert_eq!(item["whole"], false);
     assert_eq!(item["actions"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        c.prepare_selection(&a, None, &json!({})).unwrap()["selection"],
-        defaults
-    );
-    assert_eq!(
-        c.prepare_selection(&a, None, &json!({"selection":[]}))
-            .unwrap()["selection"],
-        json!([])
-    );
+    assert_eq!(c.freeze_selection(&a).unwrap()["selection"], defaults);
     for input in [
-        json!({"selection":[{"ref":browser}]}),
-        json!({"selection":[{"ref":browser,"actions":["read","write"]}]}),
-        json!({"selection":[{"ref":docs,"actions":["read","read"]}]}),
-        json!({"selection":[{"ref":docs,"actions":[]}]}),
-        json!({"selection":[{"ref":docs},{"ref":docs}]}),
-        json!({"selection":[{"ref":"office.docs"}]}),
+        json!({"default_selection":[{"ref":browser}]}),
+        json!({"default_selection":[{"ref":browser,"actions":["read","write"]}]}),
+        json!({"default_selection":[{"ref":docs,"actions":["read","read"]}]}),
+        json!({"default_selection":[{"ref":docs,"actions":[]}]}),
+        json!({"default_selection":[{"ref":docs},{"ref":docs}]}),
+        json!({"default_selection":[{"ref":"office.docs"}]}),
         json!({"services":[]}),
         json!({"workspaces":[]}),
         json!({"workspace":null}),
     ] {
-        assert!(c.prepare_selection(&a, None, &input).is_err(), "{input}");
+        assert!(
+            c.patch_agent("qa", true, "worker", input.clone()).is_err(),
+            "{input}"
+        );
     }
     assert!(
         c.patch_agent(
@@ -305,11 +355,19 @@ fn agent_and_session_choose_members_without_ambient_access() {
     ] {
         assert!(c.patch_agent("qa", true, "worker", old_binding).is_err());
     }
-    let new = c
-        .prepare_selection(&a, None, &json!({"selection":allowed}))
+    let expanded = c
+        .patch_agent("qa", true, "worker", json!({"default_selection":allowed}))
         .unwrap();
     let forged = json!({"selection":[{"ref":docs,"actions":["invented"]}]});
-    assert!(c.prepare_selection(&a, Some(&new), &forged).is_err());
+    assert!(
+        c.patch_agent(
+            "qa",
+            true,
+            "worker",
+            json!({"default_selection":forged["selection"]})
+        )
+        .is_err()
+    );
     assert!(
         c.patch_agent(
             "qa",
@@ -319,7 +377,7 @@ fn agent_and_session_choose_members_without_ambient_access() {
         )
         .is_err()
     );
-    let old = c.freeze_selection(&a, &new).unwrap();
+    let old = c.freeze_selection(&expanded).unwrap();
     let contains = |snapshot: &Value, name: &str| {
         let (dir, _) = c.run_tools("qa", false, "worker", snapshot).unwrap();
         array(&dir).any(|t| t["id"] == name)
@@ -331,19 +389,12 @@ fn agent_and_session_choose_members_without_ambient_access() {
             "qa",
             true,
             "worker",
-            json!({"allowed_selection":[{"ref":docs}]}),
+            json!({"allowed_selection":[{"ref":docs}],"default_selection":defaults}),
         )
         .unwrap();
     assert!(!contains(&old, "office.browser.read"));
     assert!(contains(&old, "office.docs.write"));
-    assert_eq!(
-        c.prepare_selection(&next, Some(&new), &json!({})).unwrap(),
-        new
-    );
-    assert!(c.prepare_selection(&next, None, &new).is_err());
-    let updated = c
-        .prepare_selection(&next, Some(&new), &json!({"selection":defaults}))
-        .unwrap();
+    let updated = c.freeze_selection(&next).unwrap();
     assert!(!contains(&updated, "office.docs.read"));
     assert!(contains(&updated, "office.docs.write"));
 }
@@ -368,12 +419,7 @@ fn publisher_approval_survives_restored_runs_and_code_delegation() {
             json!({"allowed_selection":selected,"default_selection":selected}),
         )
         .unwrap();
-    let frozen = c
-        .freeze_selection(
-            &agent,
-            &c.prepare_selection(&agent, None, &json!({})).unwrap(),
-        )
-        .unwrap();
+    let frozen = c.freeze_selection(&agent).unwrap();
     let (before, _) = c.run_tools("qa", false, "operator", &frozen).unwrap();
     let original = c.authorize("qa", false, "operator", id, &before).unwrap();
     let ep: crate::store::native::Endpoint =
@@ -441,7 +487,7 @@ fn empty_connection_discovery_is_available_without_pairing_or_a_workspace() {
     assert!(!array(&tools).any(|t| t["id"] == "device_apps" || t["source"] == "oi"));
     let run = json!({"id":"r","session_id":"s","agent_id":"blank","owner":"qa","selection":[],"oi_bindings":[]});
     let state = c
-        .discover_capabilities(&run, &json!({}), &json!({"query":"deployment"}))
+        .discover_capabilities(&run, &json!({"query":"deployment"}))
         .unwrap();
     assert_eq!(state["status"], "no_visible_capabilities");
     assert_eq!(state["items"], json!([]));
@@ -449,7 +495,7 @@ fn empty_connection_discovery_is_available_without_pairing_or_a_workspace() {
 }
 
 #[test]
-fn fixed_session_discovers_only_active_pins_even_when_selection_matches_defaults() {
+fn agent_discovery_is_shared_but_delegated_context_stays_within_run_pins() {
     let (_home, mut c) = oi_fixture();
     c.create_agent("qa", true, json!({"id":"worker"})).unwrap();
     let rows = c.capabilities_for("qa", true, "worker", true).unwrap();
@@ -472,24 +518,21 @@ fn fixed_session_discovers_only_active_pins_even_when_selection_matches_defaults
         serde_json::from_value(json!({"qa":{"discover":[{"ref":docs,"actions":["write"]}]}}))
             .unwrap(),
     );
-    let defaults = json!({"id":"s","agent_id":"worker","selection":selection});
-    let mut run = c.freeze_selection(&agent, &defaults).unwrap();
+    let mut run = c.freeze_selection(&agent).unwrap();
     merge(
         &mut run,
         &json!({"owner":"qa","id":"r","session_id":"s","agent_id":"worker"}),
     );
-    let broad = c
-        .discover_capabilities(&run, &defaults, &json!({}))
-        .unwrap();
+    let broad = c.discover_capabilities(&run, &json!({})).unwrap();
     for status in ["allow", "ask"] {
         assert!(
             array(&broad["items"]).any(|r| array(&r["actions"]).any(|a| a["status"] == status))
         );
     }
 
-    let mut fixed = defaults.clone();
-    fixed["_selection_version"] = json!("explicit");
-    let narrow = c.discover_capabilities(&run, &fixed, &json!({})).unwrap();
+    assert!(array(&broad["items"]).any(|r| r["ref"] == browser));
+    run["context_branch"] = json!({"id":"limited"});
+    let narrow = c.discover_capabilities(&run, &json!({})).unwrap();
     assert_eq!(array(&narrow["items"]).count(), 1);
     let row = &narrow["items"][0];
     assert_eq!(row["ref"], docs);
@@ -498,7 +541,7 @@ fn fixed_session_discovers_only_active_pins_even_when_selection_matches_defaults
     assert_eq!(row["actions"][0]["status"], "allow");
     assert_eq!(row["actions"][0]["active"], true);
     let miss = c
-        .discover_capabilities(&run, &fixed, &json!({"query":"browser"}))
+        .discover_capabilities(&run, &json!({"query":"browser"}))
         .unwrap();
     assert_eq!(miss["status"], "no_matching_capability");
     assert_eq!(miss["visible"]["items"][0]["ref"], docs);
@@ -506,44 +549,20 @@ fn fixed_session_discovers_only_active_pins_even_when_selection_matches_defaults
         assert!(!miss.to_string().contains(forbidden));
     }
 
-    let check_fixed = |directory: &Value| {
-        let access: Vec<_> = array(directory)
-            .filter(|t| Catalog::access_tool(t))
-            .collect();
-        assert_eq!(access.len(), 2);
-        assert!(access.iter().any(|t| t["id"] == "remote_agent.inspect"));
-        assert!(access.iter().any(|t| t["id"] == "remote_agent.access"));
-        for tool in access {
-            let help = tool["description"].as_str().unwrap();
-            assert!(help.contains("fixed selection"));
-            assert!(help.contains("builtin"));
-            assert!(!help.contains("request_access"));
-            assert!(!help.contains("select_capabilities"));
-        }
-    };
-    let (tools, _) = c.run_tools("qa", false, "worker", &defaults).unwrap();
-    assert_eq!(array(&tools).filter(|t| Catalog::access_tool(t)).count(), 2);
-    let mut persisted = tools.as_array().unwrap().clone();
-    c.describe_hosts(&run, &fixed, &mut persisted, false);
-    check_fixed(&Value::Array(persisted));
-    check_fixed(&c.run_tools("qa", false, "worker", &fixed).unwrap().0);
-    check_fixed(
-        &c.preview_selection(&agent, Some(&fixed), &json!({}))
-            .unwrap(),
+    let mut directory = c
+        .run_tools("qa", false, "worker", &run)
+        .unwrap()
+        .0
+        .as_array()
+        .unwrap()
+        .clone();
+    c.describe_hosts(&run, &mut directory, false);
+    assert!(!directory.iter().any(|t| t["id"] == "remote_agent.access"));
+    run["oi_bindings"] = json!([]);
+    assert_eq!(
+        c.discover_capabilities(&run, &json!({})).unwrap()["status"],
+        "no_visible_capabilities"
     );
-    check_fixed(
-        &c.preview_selection(&agent, None, &json!({"selection":[]}))
-            .unwrap(),
-    );
-
-    // A live edit cannot reveal a new route under an old Run, or revive a removed one.
-    for changed in [json!([]), json!([{"ref":browser}])] {
-        fixed["selection"] = changed;
-        let empty = c.discover_capabilities(&run, &fixed, &json!({})).unwrap();
-        assert_eq!(empty["status"], "no_visible_capabilities");
-        assert_eq!(empty["items"], json!([]));
-        assert!(!empty.to_string().contains("pairing"));
-    }
 }
 
 #[test]
@@ -554,7 +573,7 @@ fn asking_for_several_tools_returns_a_choice_without_granting_any() {
     let docs = array(&rows).find(|r| r["app"] == "docs").unwrap()["ref"].clone();
     c.first_use =
         Arc::new(serde_json::from_value(json!({"qa":{"discover":[{"ref":docs}]}})).unwrap());
-    let session = json!({"id":"s","agent_id":"first","selection":[]});
+    let session = json!({"id":"s","agent_id":"first"});
     let run = json!({"id":"r","session_id":"s","agent_id":"first","owner":"qa","selection":[],"oi_bindings":[]});
     let call = json!({"id":"c","entry":"direct","directory":[],"tool_id":"remote_agent.access",
         "arguments":{"ref":docs,"actions":["read","write"],"reason":"edit document"}});
@@ -578,9 +597,9 @@ fn access_discovery_and_temporary_routes_follow_the_run_only() {
         )
         .unwrap(),
     );
-    let session = json!({"id":"s","agent_id":"first","selection":[]});
+    let session = json!({"id":"s","agent_id":"first"});
     let run = json!({"id":"r","session_id":"s","agent_id":"first","owner":"qa","selection":[],"oi_bindings":[]});
-    let v = c.discover_capabilities(&run, &session, &json!({})).unwrap();
+    let v = c.discover_capabilities(&run, &json!({})).unwrap();
     assert_eq!(array(&v["items"]).count(), 1);
     assert_eq!(v["items"][0]["ref"], docs);
     let acts = &v["items"][0]["actions"];
@@ -602,9 +621,8 @@ fn access_discovery_and_temporary_routes_follow_the_run_only() {
         merge(&mut attempt["arguments"], &invalid);
         assert!(c.access_plan(&run, &session, &attempt).is_err());
     }
-    let mut fixed = session.clone();
-    fixed["_selection_version"] = "explicit".into();
-    assert!(c.access_plan(&run, &fixed, &call).is_err());
+    let wrong = json!({"id":"other","agent_id":"first"});
+    assert!(c.access_plan(&run, &wrong, &call).is_err());
     let (review, selection, _) = c.access_plan(&run, &session, &call).unwrap();
     assert_eq!(review["needs_admin"], true);
     assert_eq!(review["members"], json!(["write"]));
@@ -635,7 +653,7 @@ fn access_discovery_and_temporary_routes_follow_the_run_only() {
     assert_eq!(receipt["status"], "allow");
     assert_eq!(receipt["active"], true);
     assert!(c.access_plan(&run, &session, &repeated).is_err());
-    assert!(Catalog::effective_session(&active, &fixed).is_err());
+    assert!(c.access_plan(&active, &wrong, &repeated).is_err());
     assert_eq!(actor, c.get_agent("qa", false, "first").unwrap());
     for (key, bad) in [
         ("id", json!("another-run")),
@@ -727,7 +745,7 @@ fn embedded_owner_keeps_the_host_tool_ceiling_and_its_own_provisioning() {
 }
 
 #[test]
-fn full_follows_publications_respects_fixed_selections_and_keeps_custom_choices() {
+fn full_follows_publications_and_keeps_custom_choices() {
     let (_home, c) = oi_fixture();
     for forged in [
         json!({"id":"rogue","capability_mode":"full"}),
@@ -754,21 +772,13 @@ fn full_follows_publications_respects_fixed_selections_and_keeps_custom_choices(
         c.patch_agent("qa", false, "worker", json!({"description":"operator"}))
             .is_ok()
     );
-    let mut session = json!({"id":"s","agent_id":"worker","selection":[]});
-    let snapshot = c.freeze_selection(&full, &session).unwrap();
+    let snapshot = c.freeze_selection(&full).unwrap();
     let contains = |record: &Value, id: &str| array(&record["oi_bindings"]).any(|t| t["id"] == id);
     assert!(contains(&snapshot, "office.docs.read"));
     assert!(!contains(&snapshot, "office.manage.read"));
     assert_eq!(
         snapshot["selection"],
         c.agent_details("qa", false, "worker").unwrap()["effective_default_selection"]
-    );
-    let mut admission = snapshot.clone();
-    admission["agent_id"] = "worker".into();
-    admission["agent_snapshot"] = full.clone();
-    assert_eq!(
-        Catalog::effective_session(&admission, &session).unwrap()["selection"],
-        snapshot["selection"]
     );
     let mut doc = c.get("tool", "office.docs.read").unwrap();
     doc["id"] = "office.docs.new".into();
@@ -783,12 +793,9 @@ fn full_follows_publications_respects_fixed_selections_and_keeps_custom_choices(
     c.save("toolset", "office.docs", set, None, None).unwrap();
     assert!(!contains(&snapshot, "office.docs.new"));
     assert!(contains(
-        &c.freeze_selection(&full, &session).unwrap(),
+        &c.freeze_selection(&full).unwrap(),
         "office.docs.new"
     ));
-    session["_selection_version"] = "explicit".into();
-    let fixed = c.freeze_selection(&full, &session).unwrap();
-    assert_eq!(fixed["oi_bindings"], json!([]));
     let custom = c
         .patch_agent("qa", true, "worker", json!({"capability_mode":"custom"}))
         .unwrap();
@@ -912,12 +919,7 @@ fn peer_discovers_only_the_connected_action_and_ban_invalidates_a_live_directory
     assert_eq!(peers.len(), 1);
     assert_eq!(peers[0]["actions"], json!(["read"]));
     assert_eq!(peers[0]["status"], "ask");
-    let frozen = c
-        .freeze_selection(
-            &worker,
-            &c.prepare_selection(&worker, None, &json!({})).unwrap(),
-        )
-        .unwrap();
+    let frozen = c.freeze_selection(&worker).unwrap();
     let (snapshot, _) = c.run_tools("qa", false, "worker", &frozen).unwrap();
     c.authorize("qa", false, "worker", id, &snapshot).unwrap();
     let store = crate::store::Store::open(home.path().join("state/loom.db"))
@@ -925,9 +927,8 @@ fn peer_discovers_only_the_connected_action_and_ban_invalidates_a_live_directory
         .with_catalog(c.clone())
         .unwrap();
     let peer = c.get_agent("qa", false, "peer").unwrap();
-    let manual = json!({"selection":selected});
     let peer_read = peers[0]["id"].as_str().unwrap();
-    assert!(c.prepare_selection(&peer, None, &manual).is_err());
+    assert!(!array(&c.selected_tools(&peer).unwrap()).any(|t| t["id"] == id));
     store
         .decide_access("qa", "peer", peer_read, "allow", &json!({}), "allow-read")
         .unwrap();
@@ -936,9 +937,7 @@ fn peer_discovers_only_the_connected_action_and_ban_invalidates_a_live_directory
     assert_eq!(docs_row["whole"], false);
     assert_eq!(docs_row["actions"].as_array().unwrap().len(), 1);
     assert_eq!(docs_row["actions"][0]["id"], "read");
-    let pinned = c
-        .freeze_selection(&peer, &c.prepare_selection(&peer, None, &manual).unwrap())
-        .unwrap();
+    let pinned = c.freeze_selection(&peer).unwrap();
     let (manual_dir, _) = c.run_tools("qa", false, "peer", &pinned).unwrap();
     let granted = c.authorize("qa", false, "peer", id, &manual_dir).unwrap();
     assert_ne!(granted["requires_approval"], true);
@@ -952,7 +951,7 @@ fn peer_discovers_only_the_connected_action_and_ban_invalidates_a_live_directory
     store
         .decide_access("qa", "peer", peer_read, "ask", &json!({}), "ask-read")
         .unwrap();
-    assert!(c.prepare_selection(&peer, None, &manual).is_err());
+    assert!(!array(&c.selected_tools(&peer).unwrap()).any(|t| t["id"] == id));
     assert!(c.authorize("qa", false, "peer", id, &manual_dir).is_err());
     assert!(
         !c.delegation_directory("qa", "peer", &manual_dir, &pinned)
@@ -984,10 +983,7 @@ fn peer_discovers_only_the_connected_action_and_ban_invalidates_a_live_directory
         !array(&c.capabilities_for("qa", false, "worker", false).unwrap())
             .any(|row| row["ref"] == docs)
     );
-    assert!(c.prepare_selection(&worker, None, &manual).is_err());
-    assert!(
-        !array(&c.preview_selection(&worker, None, &json!({})).unwrap()).any(|t| t["id"] == id)
-    );
+    assert!(!array(&c.selected_tools(&worker).unwrap()).any(|t| t["id"] == id));
     assert!(!array(&c.run_tools("qa", false, "worker", &frozen).unwrap().0).any(|t| t["id"] == id));
     assert!(
         !c.delegation_directory("qa", "worker", &snapshot, &frozen)

@@ -80,25 +80,6 @@ pub(super) fn clear_lease(c: &Connection, rid: &str, ready: bool) -> Result<()> 
     Ok(())
 }
 
-/// New directed conversations start with the Agent's normal resource selection.
-pub(super) fn session_draft(
-    catalog: Option<&crate::catalog::Catalog>,
-    owner: &str,
-    agent_id: &str,
-) -> Result<Value> {
-    let mut draft = json!({"agent_id":agent_id});
-    if let Some(catalog) = catalog {
-        let agent = catalog
-            .get_agent(owner, false, agent_id)
-            .map_err(StoreError::Invalid)?;
-        let choices = catalog
-            .prepare_selection(&agent, None, &draft)
-            .map_err(StoreError::Invalid)?;
-        draft["selection"] = choices["selection"].clone();
-    }
-    Ok(draft)
-}
-
 impl Store {
     // Agent dispatch, Session dispatch and host wakeups share the same admission transaction.
     pub(super) fn deliver_to_session(
@@ -373,7 +354,7 @@ pub(super) fn apply_delivery(
     let session = match asked_session {
         Some(s) => Some(load(c, owner, "session", s)?),
         None if action == "start_run" => {
-            let draft = session_draft(catalog, owner, field(target, "agent_id")?)?;
+            let draft = json!({"agent_id":field(target, "agent_id")?});
             Some(create_session_in(c, owner, draft)?)
         }
         None => None,
@@ -433,16 +414,21 @@ pub(super) fn apply_delivery(
             } else {
                 None
             };
-            let session = session.as_ref().expect("session required for a Run");
-            let inherited = super::chat::sync_defaults(c, owner, session, &snapshot)?;
-            let session = inherited.as_ref().unwrap_or(session);
             // This write transaction fences concurrent Agent and catalog changes.
             // Only the exposed identities and aliases are pinned, never credentials.
             let mut selection = match catalog {
                 Some(catalog) => catalog
-                    .freeze_selection(&snapshot, session)
+                    .freeze_selection(&snapshot)
                     .map_err(StoreError::Invalid)?,
-                None => json!({"workspaces":crate::catalog::selectors(session)}),
+                None => {
+                    let defaults = snapshot
+                        .get("default_selection")
+                        .cloned()
+                        .unwrap_or_else(|| json!([]));
+                    let mut frozen = json!({"selection":defaults});
+                    frozen["workspaces"] = json!(crate::catalog::selectors(&frozen));
+                    frozen
+                }
             };
             let contract = &body["delivery_contract"];
             if !contract["target"].is_null() && !contract["target"].is_string() {
@@ -476,7 +462,7 @@ pub(super) fn apply_delivery(
                 Some(s),
                 json!({
                     "session_id":s,"agent_id":agent,"agent_snapshot":snapshot,"agent_revision":snapshot["revision"],"workspace":selection["workspace"],
-                    "workspaces":selection["workspaces"],"selection":session["selection"],
+                    "workspaces":selection["workspaces"],"selection":selection["selection"],
                     "oi_bindings":selection["oi_bindings"],"workspace_diagnostic":selection["workspace_diagnostic"],
                     "system_prompt_event_id":prompt_event,
                     "delivery_id":did,"status":"queued","version":1,"step":0,"input":event,"inputs":[event],

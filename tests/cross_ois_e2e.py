@@ -342,8 +342,8 @@ def check(args, root, stack):
     selected = [{"ref": row["ref"], "actions": ["read_file"]} for row in candidates
                 if row["instance_ref"] in {svc["instance_ref"], nearby["instance_ref"]}]
     assert len(selected) == 2
-    admin("PATCH", "agents/reader", {"allowed_selection": selected})
-    sid = ra.api("POST", "sessions", {"agent_id": "reader", "selection": selected})["id"]
+    admin("PATCH", "agents/reader", {"allowed_selection": selected, "default_selection": selected})
+    sid = ra.api("POST", "sessions", {"agent_id": "reader"})["id"]
     for approved in (True, False):
         if not approved:
             ra.stop()
@@ -423,11 +423,10 @@ def verify_mixed_routes(ra, admin, model, origin, token, actions, paired_marker,
 
     choices = eventually(selection)
     allowed = list(choices.values())
-    admin("PATCH", "agents/mixed-reader", {"allowed_selection": allowed, "default_selection": allowed})
-    # This Agent can also reach another OIS by default. The explicit Session
-    # must not suggest its instance as selectable or requestable.
+    # All three routes are authorized, but only the two defaults are active.
     selected = [choices[paired], choices[nearby]]
-    sid = ra.api("POST", "sessions", {"agent_id": "mixed-reader", "selection": selected})["id"]
+    admin("PATCH", "agents/mixed-reader", {"allowed_selection": allowed, "default_selection": selected})
+    sid = ra.api("POST", "sessions", {"agent_id": "mixed-reader"})["id"]
     key = "filesystem_read_file"
     targets = ["executor/filesystem", "paired/filesystem"]
     code = """assert(tools.describe('filesystem_read_file')==nil)
@@ -436,7 +435,7 @@ def verify_mixed_routes(ra, admin, model, origin, token, actions, paired_marker,
               return tools.call('filesystem_list_directory',{path='.'})"""
     model.offers = []
     model.mixed = [
-        ("remote_agent_inspect", {"resource":"capability", "view":"discover", "query": "not-in-this-session"}),
+        ("remote_agent_inspect", {"resource":"capability", "view":"discover", "query": "missing-application"}),
         ("search_tools", {"query": key}),
         (key, {"path": "sample.txt"}),
         # Filesystem rejects embedded NUL. Generate one in the actual Lua
@@ -461,9 +460,10 @@ def verify_mixed_routes(ra, admin, model, origin, token, actions, paired_marker,
     missed = next(c for c in calls if c["tool_id"] == "remote_agent.inspect")["result"]
     assert missed["status"] == "no_matching_capability" and "installation" not in missed
     visible = missed["visible"]["items"]
-    assert {r["ref"] for r in visible} == {r["ref"] for r in selected}, details
-    assert all(a["status"] == "allow" and a["active"] for r in visible for a in r["actions"])
-    assert "remote_agent_access" not in str(missed)
+    assert {r["ref"] for r in visible} == {r["ref"] for r in allowed}, details
+    active = {r["ref"] for r in selected}
+    assert all(a["status"] == "allow" and a["active"] == (r["ref"] in active)
+               for r in visible for a in r["actions"])
     params = model.offers[2][key]["parameters"]
     assert params["properties"]["target"]["enum"] == targets and "target" in params["required"]
     found = next(c for c in calls if c["tool_id"] == "search_tools")["result"]
@@ -560,8 +560,8 @@ def verify_published_program(ra, model, url, token, dependency, first, second):
     candidates = ra.api("GET", "agents/pair-reader/capabilities?all=true", token="admin-token")
     chosen = next(row for row in candidates if row["instance_ref"] == programs["instance_ref"])
     selected = [{"ref": chosen["ref"], "actions": ["read_pair"]}]
-    ra.api("PATCH", "agents/pair-reader", {"allowed_selection": selected}, token="admin-token")
-    sid = ra.api("POST", "sessions", {"agent_id": "pair-reader", "selection": selected})["id"]
+    ra.api("PATCH", "agents/pair-reader", {"allowed_selection": selected, "default_selection": selected}, token="admin-token")
+    sid = ra.api("POST", "sessions", {"agent_id": "pair-reader"})["id"]
     model.program = True
     rid = ra.send(sid, "read published pair")["run_id"]
     run = ra.wait(rid, timeout=50)
@@ -620,12 +620,7 @@ def verify_published_program(ra, model, url, token, dependency, first, second):
     print("Earlier Run retains the first revision, new Run uses revision 2", rid2)
     author("unpublish_program", {"id": "read_pair"})
     eventually(lambda: not sync())
-    preview = ra.api(
-        "POST",
-        "agents/pair-reader/tools/preview",
-        {"session_id": sid},
-        token="admin-token",
-    )
+    preview = ra.api("GET", "agents/pair-reader/tools", token="admin-token")
     assert "code_mode_read_pair" not in str(preview)
     model.program = False
     print(

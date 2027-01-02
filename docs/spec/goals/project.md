@@ -33,7 +33,7 @@ Loom Remote Agent 管理 Agent、它正在进行的对话与推理，以及下�
 
 | 问题 | 负责方与职责 |
 | --- | --- |
-| 模型这一轮看到什么？ | Remote Agent 管理 Agent 定义、Session、Run、系统指令、消息、事件和压缩记录。它将内置入口与从 OI 取得的工具契约合并，结合 Agent 的可用范围与 Session 选择装配 Toolset，将工具描述和已有结果编入模型输入。 |
+| 模型这一轮看到什么？ | Remote Agent 管理 Agent 定义、Session、Run、系统指令、消息、事件和压缩记录。它将内置入口与从 OI 取得的工具契约合并，在每次运行时按当前 Agent 配置装配 Toolset，将工具描述和已有结果编入模型输入。 |
 | 模型请求调用工具后怎么办？ | Remote Agent 登记 ToolCall，保存工具身份、参数、授权范围与调用标识。内置工具按宿主权限处理，外部调用通过 OI 提交。它按回执推进、等待或结束 Run，并负责把结果或结果引用放回正确的对话。恢复外部调用时沿原请求向 OI 核对已知状态。 |
 | 操作实际在哪里、怎么执行？ | OI 按已就绪、登记获准的实例声明发布 Action 与 Event，在自身或获授权的受控端执行，也可接入第三方工具。OIS 核验通用授权、登记与绑定。Workspace OIApp 管理项目和实例映射，RA 插件按契约装配工具。凭据、文件系统、进程、命令、沙箱和执行侧恢复由执行端管理。Agent 可另获授权[远程装包](../reference/oi-http-workspaces.md#package-manager)，RA 不承担安装分发。 |
 | 外部应用如何管理或交办？ | RA 通过内嵌 OIC SDK 登记获准开放的 Action。OIS 按授权向调用方提供相应的实例操作。RA 复核操作和目标，处理资源变更或可靠收件。`dispatch` 可交给目标选会话，也可指向获准的已有会话。 |
@@ -68,7 +68,7 @@ RA 的发行程序可部署 OI 与 RA，也可只部署 RA 并复用独立 OIS�
 ## 如何验收这个目标
 
 - 断开 OI，在模型可用时仍能创建 Agent、继续纯文本对话并回看历史。请求需要 OI 的操作时，能查到不可用原因，Remote Agent 所在机器上没有发生该操作。
-- 同一 Agent 在同一 Session 同时选择 Linux 和 Windows 工作区，按[双 Host 验收](oi-http-workspaces.md#environment-targets)用相同工具名区分目标，核对两处同名文件和浏览器操作的实际来源。移除一项后，下一 Run 只使用保留的工作区。旧 Run 仍能查到原来的来源与回执。调整选择不要求升级 RA 或更换 Agent。
+- 为同一 Agent 配置 Linux 和 Windows 工作区，在已有 Session、新建 Session 和 Matter 分别验证，按[双 Host 验收](oi-http-workspaces.md#environment-targets)用相同工具名区分目标，核对两处同名文件和浏览器操作的实际来源。移除一项后，下一 Run 只使用保留的工作区。旧 Run 仍能查到原来的来源与回执。调整选择不要求升级 RA 或更换 Agent。
 - 用原生调用和 Code Mode 分别调用同一 Action。两次均能从 Run 的 ToolCall 追到 OI 的实际调用及回执。回执重投只使对应的 Run 步骤推进一次。
 
 <a id="evidence-tests"></a>

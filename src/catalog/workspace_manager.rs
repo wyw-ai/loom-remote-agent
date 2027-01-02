@@ -16,7 +16,7 @@ impl Catalog {
         if let Some(rows) = result.get_mut("workspaces").and_then(Value::as_array_mut) {
             let mut by_ref: BTreeMap<String, Vec<Value>> = BTreeMap::new();
             for session in array(sessions) {
-                for w in oi_workspace::selectors(session) {
+                for w in array(&session["workspaces"]) {
                     if w["instance"] == instance
                         && let Some(key) = w["workspace_ref"].as_str()
                     {
@@ -121,7 +121,7 @@ impl Catalog {
                     .or_insert_with(|| entry(host));
                 let used: Vec<_> = array(sessions)
                     .filter(|s| {
-                        oi_workspace::selectors(s).iter().any(|w| {
+                        array(&s["workspaces"]).any(|w| {
                             w["instance"] == instance
                                 && oi_workspace::matches_ref(p, &w["workspace_ref"])
                         })

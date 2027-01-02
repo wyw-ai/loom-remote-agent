@@ -28,7 +28,7 @@
 - 普通 Agent 默认有会话笔记读写、历史和事件查询、提问、唤醒及七个管理入口。文档服务可见时有 `oi.docs`。宿主上限与 `basic_tools_disabled` 优先，原有显式关闭项保持关闭。
 - 管理自己的会话、查看同属 Agent 简介、交办和跟踪自己的任务按原范围使用。对其他 Agent 的管理能力用 `ref=admin` 区分，按对应工具分别申请。例如预览并创建一个助手需管理级 `remote_agent.preview` 和 `remote_agent.apply`。授予其中一个不会把申请者改为全量。内置扩展工具使用 `ref=builtin`。
 - 接入方只获得接入时实际授予的工具。同一所有者下、未另获放行的其他普通 Agent 可以发现合格的外部工具，按需申请。不会将共享工作区、管理实例、跨所有者资源或程序执行身份直接复制给其他 Agent。
-- 普通会话即使[固定外部工具选择](oi-http-workspaces.md#bootstrap-capability)或显式选空，仍可用 `inspect` 的 `view=access` 查看本地工具权限，通过 `remote_agent_access` 申请和处理 `ref=builtin`、`ref=admin` 的决定。外部选择不扩大。上下文分支不提供授权办理入口。
+- 无论从哪个会话或 Matter 发起，`inspect` 的 `view=access` 均查询该 Agent 的工具权限。`remote_agent_access` 可申请和处理本地与外部工具的决定。已放行的工具在其他会话下次运行时同样生效。上下文分支不提供授权办理入口。
 - 工具目录按宿主、OIS、设备身份和站点的发布策略过滤。禁止后不会中断已送出的调用，后续调用重新核验。
 
 ## Agent 调用

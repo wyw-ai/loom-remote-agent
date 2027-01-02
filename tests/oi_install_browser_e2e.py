@@ -75,8 +75,8 @@ class Fixture(BaseHTTPRequestHandler):
                         + ")"
                     },
                 )
-        # Finish the install turn. A fixed Session cannot activate a new
-        # publication until the client explicitly selects it.
+        # End the install turn. A second existing Session now uses the
+        # approved browser via the same Agent's defaults.
         elif n == 4:
             step = ("search_tools", {"query": "browser"})
         elif n == 5 and "browser_open_tab" in content:
@@ -320,9 +320,9 @@ def run(args, folder, stack):
 
     device = eventually(manager)
     selection = [{"ref": device["ref"], "actions": ["plan_install", "install_app"]}]
-    admin("PATCH", "agents/primary", {"allowed_selection": selection, "default_selection": []})
+    admin("PATCH", "agents/primary", {"allowed_selection": selection, "default_selection": selection})
     other = ra.api("POST", "sessions", {"agent_id": "primary"})["id"]
-    sid = ra.api("POST", "sessions", {"agent_id": "primary", "selection": selection})["id"]
+    sid = ra.api("POST", "sessions", {"agent_id": "primary"})["id"]
     rid = ra.send(sid, "Install Browser and open GitHub")["run_id"]
     calls = lambda: ra.api("GET", f"runs/{rid}/tool-calls")
 
@@ -346,7 +346,7 @@ def run(args, folder, stack):
         first = ra
         ra = stack.enter_context(Instance(settings, home=folder / "pod-b"))
         assert first.home != ra.home and first.port != ra.port
-        assert ra.api("GET", "sessions/" + sid)["selection"] == selection
+        assert ra.api("GET", "agents/primary")["default_selection"] == selection
         assert (
             next(c for c in calls() if c["id"] == pending["id"])["install_review"]
             == review
@@ -403,18 +403,16 @@ def run(args, folder, stack):
     admin("POST", approval_path, decision, "confirm-browser")
     run = ra.wait(rid, timeout=160)
     assert run["status"] == "completed", (run.get("error"), summary())
-    assert ra.api("GET", "sessions/" + other)["selection"] == []
-    assert ra.api("GET", "agents/primary")["default_selection"] == []
-    original = ra.api("GET", "sessions/" + sid)
-    assert original["selection"] == selection
+    assert all("selection" not in ra.api("GET", "sessions/" + s) for s in (sid, other))
     install_calls = calls()
-    assert next(c for c in install_calls if c["id"] == pending["id"])["install_access"]["state"] == "not_selected"
+    assert next(c for c in install_calls if c["id"] == pending["id"])["install_access"]["state"] == "selected"
     browser = next(r for r in ra.api("GET", "agents/primary/capabilities")
                    if r["instance_ref"] == installed_ref)
     expanded = [*selection, {"ref": browser["ref"], "actions": EXPORTS["actions"]}]
-    ra.api("PATCH", "sessions/" + sid, {"selection": expanded, "expected_revision": original["revision"]})
-    navigation_run = ra.send(sid, "Open GitHub in the selected browser")["run_id"]
-    assert ra.wait(navigation_run, timeout=160)["status"] == "completed"
+    assert ra.api("GET", "agents/primary")["default_selection"] == expanded
+    navigation_run = ra.send(other, "Open GitHub in the selected browser")["run_id"]
+    navigation_result = ra.wait(navigation_run, timeout=160)
+    assert navigation_result["status"] == "completed" and navigation_result["selection"] == expanded
     navigation_calls = ra.api("GET", f"runs/{navigation_run}/tool-calls")
     answer = model.requests[-1]["messages"][-1]["content"]
     assert GITHUB in answer and "tab_id" in answer and "chrome-error:" not in answer, (
@@ -462,19 +460,11 @@ def run(args, folder, stack):
             "Lost approval response: one install, one browser tab and one durable outcome.",
             flush=True,
         )
-    print("Verified", HOST, sha, "fixed Session", sid, "Browser tab", GITHUB, flush=True)
+    print("Verified", HOST, sha, "Agent defaults across sessions", sid, other, "Browser tab", GITHUB, flush=True)
     if args.native:
-        preview = lambda: admin(
-            "POST", "agents/primary/tools/preview", {"session_id": sid}
-        )
-        assert "browser_open_tab" in str(preview())
-        # Narrow the Agent scope without changing publication or other sessions.
-        admin(
-            "PATCH",
-            "agents/primary",
-            {"allowed_selection": selection},
-        )
-        assert "browser_open_tab" not in str(preview())
+        assert "browser_open_tab" in str(admin("GET", "agents/primary/tools"))
+        admin("PATCH", "agents/primary", {"allowed_selection": selection, "default_selection": selection})
+        assert "browser_open_tab" not in str(admin("GET", "agents/primary/tools"))
         print("An existing Session cannot use a revoked Agent grant.", flush=True)
         # Stop the publishing instance; OIS must reject its old call envelope.
         subprocess.run(

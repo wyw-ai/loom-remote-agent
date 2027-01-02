@@ -302,10 +302,10 @@ class InternalTools(unittest.TestCase):
             self.assertFalse(peer.calls)
             # The management API must use the same identity and host-generated scope.
             api = "agents/blank/docs"
-            app.api("POST", api, {**read, "session_id": sid, "cursor": "next-page"})
+            app.api("POST", api, {**read, "cursor": "next-page"})
             self.assertEqual(peer.reads[-1]["cursor"], "next-page")
             self.assertEqual(peer.reads[-1]["scope"], [])
-            for request in [{"scope": []}, {"target": "absent"}]:
+            for request in [{"scope": []}, {"target": "absent"}, {"session_id": sid}]:
                 with self.assertRaises(HTTPError) as denied:
                     app.api("POST", api, request)
                 denied.exception.close()
@@ -348,9 +348,9 @@ class InternalTools(unittest.TestCase):
             call, = app.api("GET", f"runs/{rid}/tool-calls")
             self.assertEqual(call["result"]["items"][0]["text"], "Use app.yaml and worker.py.")
             api = "agents/custom/docs"
-            self.assertEqual(app.api("POST", api, {**read, "session_id": sid}), call["result"])
+            self.assertEqual(app.api("POST", api, read), call["result"])
             with self.assertRaises(HTTPError) as denied:
-                app.api("POST", api, {"session_id": sid, "target": "docs", "doc": "intro"})
+                app.api("POST", api, {"target": "docs", "doc": "intro"})
             self.assertEqual(denied.exception.code, 403)
             denied.exception.close()
             self.assertEqual(peer.reads, [{"app": "oi", "doc": "app-development", "scope": []}] * 2)
@@ -389,15 +389,15 @@ class InternalTools(unittest.TestCase):
             self.assertEqual(peer.reads[-1], {**read, "scope": [
                 {"instance_ref": "docs", "actions": [], "static_only": True}]})
             self.assertEqual(app.api("GET", "agents/newcomer/capabilities"), [])
-            fixed = app.api("POST", "sessions", {"agent_id": "newcomer", "selection": []})["id"]
-            app.api("POST", "agents/newcomer/docs", {"session_id": fixed})
-            self.assertEqual(peer.reads[-1]["scope"], [])
+            app.api("POST", "agents/newcomer/docs", {})
+            self.assertEqual(peer.reads[-1]["scope"], [
+                {"instance_ref": "docs", "actions": [], "static_only": True}])
             admin("PATCH", "agents/newcomer", {"allowed_selection": []})
             app.api("POST", "agents/newcomer/docs", {})
             self.assertEqual(peer.reads[-1]["scope"], [])
             self.assertFalse(peer.calls)
 
-    def test_oi_docs_static_visibility_dynamic_scope_and_session_revocation(self):
+    def test_oi_docs_static_visibility_dynamic_scope_and_agent_revocation(self):
         peer, _, env = self.start_peer(DocumentationPeer)
         peer.instances = {"docs": ["lookup", "publish"], "viewer": ["open"]}
         peer.reads = []
@@ -422,7 +422,8 @@ class InternalTools(unittest.TestCase):
             app.api("POST", api, {})
             self.assertEqual(peer.reads[-1]["scope"], [{"instance_ref": "docs", "actions": [],
                                                         "visible_actions": ["lookup"]}])
-            sid = app.api("POST", "sessions", {"agent_id": "reader", "selection": selected})["id"]
+            sid = app.api("POST", "sessions", {"agent_id": "reader"})["id"]
+            admin("PATCH", "agents/reader", {"default_selection": selected})
             peer.steps = [("oi_docs", {"app": "docs", "doc": "live", "target": "docs",
                                        "connection": key})]
             rid = app.send(sid, "Explain the fixture.")["run_id"]
@@ -434,8 +435,8 @@ class InternalTools(unittest.TestCase):
             self.assertNotIn("Restricted static", first)
             self.assertEqual(peer.reads[-1], {"app": "docs", "doc": "live", "target": "docs",
                 "scope": [{"instance_ref": "docs", "actions": ["lookup"], "visible_actions": ["lookup"]}]})
-            admin("PATCH", "agents/reader", {"allowed_selection": []})
-            app.api("POST", api, {"session_id": sid})
+            admin("PATCH", "agents/reader", {"allowed_selection": [], "default_selection": []})
+            app.api("POST", api, {})
             self.assertEqual(peer.reads[-1]["scope"], [])
             app.api("POST", "agents", {"id": "other"}, token="other-token")
             with self.assertRaises(HTTPError) as denied:
@@ -479,16 +480,16 @@ class InternalTools(unittest.TestCase):
                 self.fail("unknown HTTP outcome was recorded as terminal or lost its OI call ID")
             self.assertEqual(len(peer.calls), 3)
 
-    def test_fixed_session_keeps_management_without_activating_an_unselected_action(self):
+    def test_agent_can_activate_allowed_action_for_one_run_without_changing_defaults(self):
         peer, _, env = self.start_peer()
         peer.instances = {"docs": ["lookup", "publish"]}
         with Instance(env) as app:
             _, admin = self.connection(app)
             selected = self.choices(admin, "reader")["docs"]
             allowed = {**selected, "actions": ["lookup", "publish"]}
-            admin("PATCH", "agents/reader", {"allowed_selection": [allowed], "default_selection": []})
-            fixed = [{**selected, "actions": ["lookup"]}]
-            sid = app.api("POST", "sessions", {"agent_id": "reader", "selection": fixed})["id"]
+            defaults = [{**selected, "actions": ["lookup"]}]
+            admin("PATCH", "agents/reader", {"allowed_selection": [allowed], "default_selection": defaults})
+            sid = app.api("POST", "sessions", {"agent_id": "reader"})["id"]
             acquire = {**selected, "actions": ["publish"], "reason": "publish the draft"}
             rid = app.send(sid, "use " + json.dumps(["remote_agent_access", acquire]))["run_id"]
             self.assertEqual(app.wait(rid)["status"], "completed")
@@ -496,10 +497,13 @@ class InternalTools(unittest.TestCase):
             self.assertIn("remote_agent_inspect", names)
             self.assertIn("remote_agent_access", names)
             call, = app.api("GET", f"runs/{rid}/tool-calls")
-            # Local permissions remain available, but the pinned external set cannot grow.
             self.assertEqual(call["tool_id"], "remote_agent.access")
-            self.assertEqual(call["status"], "failed")
-            self.assertEqual(app.api("GET", "sessions/" + sid)["selection"], fixed)
+            self.assertEqual(call["status"], "completed")
+            self.assertEqual(app.api("GET", "runs/" + rid)["selection"], [allowed])
+            self.assertNotIn("selection", app.api("GET", "sessions/" + sid))
+            self.assertEqual(app.api("GET", "agents/reader")["default_selection"], defaults)
+            following = app.send(sid, 'use ["search_tools", {"query":"docs_publish"}]')["run_id"]
+            self.assertEqual(app.wait(following)["selection"], defaults)
             permissions = admin("GET", "agents/reader/access")["items"]
             self.assertFalse(any(row.get("pending") for row in permissions))
             self.assertFalse(peer.calls)
@@ -517,7 +521,7 @@ class InternalTools(unittest.TestCase):
             choices = self.choices(admin, "newcomer")
             admin("PATCH", "agents/newcomer", {"allowed_selection":[], "default_selection":[]})
             self.assertFalse(app.api("GET","agents/newcomer/capabilities"))
-            sid = app.api("POST", "sessions", {"agent_id":"newcomer"})["id"]
+            sid, other = [app.api("POST", "sessions", {"agent_id":"newcomer"})["id"] for _ in range(2)]
             peer.steps = [
                 ("remote_agent_access", {**choices["docs"],"actions":["lookup"],"reason":"check one item"}),
             ]
@@ -572,9 +576,9 @@ class InternalTools(unittest.TestCase):
             published, = calls[-1]["result"]["items"]
             self.assertEqual(published["app"], "viewer")
             self.assertEqual(published["actions"][0]["status"], "ask")
-            # The approved tool can be mounted in another session. A different
-            # member still needs consent. No second review on execution.
-            sid = app.api("POST", "sessions", {"agent_id":"newcomer"})["id"]
+            # Approval reaches an existing session without a second access call.
+            # A different action on the same instance still needs consent.
+            sid = other
             peer.steps = []
             peer.search_only = True
             rid = app.send(sid, 'use ["remote_agent_inspect",{"resource":"capability","view":"discover","query":"docs"}]')["run_id"]
@@ -583,15 +587,16 @@ class InternalTools(unittest.TestCase):
             row, = discovered["result"]["items"]
             self.assertEqual({a["id"]:a["status"] for a in row["actions"]},
                              {"lookup":"allow", "publish":"ask"})
+            self.assertEqual({a["id"]:a["active"] for a in row["actions"]},
+                             {"lookup":True, "publish":False})
             peer.models.clear()
-            peer.steps = [("docs_lookup", {"n":9})]
-            lookup = {**choices["docs"], "actions":["lookup"]}
-            rid = app.send(sid, "use " + json.dumps(["remote_agent_access", lookup]))["run_id"]
-            self.assertEqual(app.wait(rid)["status"], "completed")
-            mounted, action = app.api("GET", f"runs/{rid}/tool-calls")
+            rid = app.send(sid, 'use ["docs_lookup", {"n":9}]')["run_id"]
+            run = app.wait(rid)
+            self.assertEqual(run["status"], "completed")
+            self.assertEqual(run["selection"], [{**choices["docs"], "actions":["lookup"]}])
+            action, = app.api("GET", f"runs/{rid}/tool-calls")
             self.assertTrue(action["tool_id"].endswith(".lookup"))
             self.assertNotIn("approval_decision", action)
-            self.assertNotIn("approval_decision", mounted)
             self.assertEqual([call[1]["arguments"] for call in peer.calls], [{"n":7}, {"n":9}])
 
     def test_run_activation_keeps_new_app_signatures_when_the_fourth_action_is_selected(self):
@@ -656,7 +661,7 @@ class InternalTools(unittest.TestCase):
                 self.assertEqual(signatures[:3], [set(), {"docs_lookup", "docs_publish", "docs_review"},
                                                {"docs_lookup", "docs_publish", "docs_review", "docs_update"}])
                 self.assertEqual([call[1]["arguments"] for call in peer.calls], [arguments])
-                self.assertEqual(app.api("GET", f"sessions/{sid}")["selection"], [])
+                self.assertNotIn("selection", app.api("GET", f"sessions/{sid}"))
 
     def test_discovery_requires_configured_connection_and_honors_narrower_rule(self):
         peer, _, env = self.start_peer()
@@ -755,9 +760,10 @@ class InternalTools(unittest.TestCase):
             admin("PATCH", "agents/both", {"allowed_selection":list(choices.values())})
             options = app.api("GET", "agents/both/workspaces")
             self.assertEqual({o["workspace_ref"] for o in options}, {"one", "two"})
-            sessions = [app.api("POST", "sessions", {"agent_id": "both",
-                         "selection": [choices["project-"+project],choices["docs"]]})["id"]
-                        for project in ("one", "two")]
+            sessions = [app.api("POST", "sessions", {"agent_id": "both"})["id"] for _ in range(2)]
+
+            def select(project):
+                admin("PATCH", "agents/both", {"default_selection": [choices["project-" + project], choices["docs"]]})
 
             def invoke(session, name, arguments):
                 rid = app.send(session, "use " + json.dumps([name, arguments]))["run_id"]
@@ -772,6 +778,7 @@ class InternalTools(unittest.TestCase):
                 self.assertEqual(call["binding"]["instance_ref"], expected)
                 self.assertEqual(call["oi_call_id"], "oi-" + expected)
 
+            select("one")
             assert_project(invoke(sessions[0], "exec_command", {"cmd": "pwd"}), "project-one")
             direct = {tool["function"]["name"] for tool in peer.models[0]["tools"]}
             self.assertTrue(set(actions) <= direct)
@@ -782,6 +789,7 @@ class InternalTools(unittest.TestCase):
                             if m["role"] == "system" and "Environment" in m["content"])
 
             self.assertIn("mac/one", workspace_hint(peer.models[0]))
+            select("two")
             second_start = len(peer.models)
             assert_project(invoke(sessions[1], "read_file", {"path":"result.txt"}), "project-two")
             def schemas(req):
@@ -791,7 +799,7 @@ class InternalTools(unittest.TestCase):
             self.assertEqual(first["read_file"]["properties"]["target"]["enum"], ["mac/one"])
             self.assertEqual(second["read_file"]["properties"]["target"]["enum"], ["mac/two"])
             self.assertIn("mac/two", workspace_hint(peer.models[second_start]))
-            assert_project(invoke(sessions[0], "list_skills", {}), "project-one")
+            assert_project(invoke(sessions[0], "list_skills", {}), "project-two")
 
             direct_call, = invoke(sessions[1], "docs_lookup", {})
             if "code_exec" in direct:
@@ -812,13 +820,13 @@ class InternalTools(unittest.TestCase):
             self.assertEqual(len(peer.calls), before)
             entered, release = threading.Event(), threading.Event()
             peer.model_gate = (entered, release)
+            select("one")
             with ThreadPoolExecutor(max_workers=1) as pool:
                 active = pool.submit(invoke, sessions[0], "read_file", {"path": "result.txt"})
                 try:
                     self.assertTrue(entered.wait(8), "first workspace model call was not reached")
-                    path = "sessions/" + sessions[0]
-                    app.api("PATCH", path, {"expected_revision":app.api("GET",path)["revision"],
-                            "selection":[choices["project-two"]]})
+                    remaining = [choices["project-two"], choices["docs"]]
+                    admin("PATCH", "agents/both", {"allowed_selection": remaining, "default_selection": remaining})
                 finally:
                     release.set()
                 denied, = active.result(timeout=30)

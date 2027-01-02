@@ -81,6 +81,7 @@ async function serve(route) {
   }
   if (dest==='sessions' && req.method()==='POST') {
     const session={...req.postDataJSON(),owner:'qa',title:'新的工作记录'};
+    assert.ok(!('selection' in session));
     workSessions.push(session);
     return send(session);
   }
@@ -162,6 +163,8 @@ async function test(page) {
   await page.locator('.agent-directory').waitFor();
   offline=false;
   await page.goto('about:blank');
+  // The previous page was the independent composer and read its Agent directory.
+  const previousToolReads = events.filter(e=>e.action==='agentTools').length;
   await page.goto(base+'#view=inbox');
   await page.locator('.lc-directory').waitFor();
   const recents=page.locator('#agent-list');
@@ -214,7 +217,7 @@ async function test(page) {
     await editor.getByRole('button',{name:'保存',exact:true}).click();
     await editor.waitFor({state:'hidden'});
   };
-  assert.ok(!events.some(e=>e.action==='agentTools'),'Opening Chat must not load every Agent tool list');
+  assert.equal(events.filter(e=>e.action==='agentTools').length,previousToolReads,'Opening Chat must not load every Agent tool list');
   await button('@小明').click();
   await msg.fill('请和小红讨论一下今天的发布计划。');
   await msg.press('Enter');

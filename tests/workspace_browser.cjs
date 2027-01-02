@@ -22,7 +22,7 @@ const agent = {owner:'qa',name:'工作助手',id:'desktop',revision:1,capability
   tools:[{toolset:'other'}],allowed_selection:[{ref:'alpha'}], default_selection:[{ref:'alpha'}]};
 const settings = {auto_workspaces:false,revision:'r3',admitted_workspaces:['alpha']};
 const manager = {instance:'office',instance_ref:'manager',host:'mac',ready:true,actions};
-let projects = [initial], session, lastPreview;
+let projects = [initial], session;
 const requests = [], errors = [];
 const access = [
   {id:'done',status:'allow',name:'背包',ref:'inventory',actions:['take']},
@@ -142,22 +142,27 @@ async function serve(route) {
       actions:p.actions.map(name => ({id:p.alias + '-' + name,name}))})).concat(instances);
     return respond(options.filter(row => all || agent.allowed_selection.some(i=>i.ref === row.ref)));
   }
-  if (dest === 'agents/desktop/tools/preview') {lastPreview = body;return respond([]);}
+  if (dest.endsWith('/tools/preview')) errors.push('unexpected tool preview: ' + dest);
+  if (dest === 'agents/desktop/tools') {
+    assert.equal(request.method(), 'GET');
+    assert.equal(new URL(request.url()).search, '');
+    const active = agent.effective_default_selection ?? agent.default_selection;
+    return respond(catalog().filter(p => active.some(item => item.ref === p.workspace_ref))
+      .flatMap(p => ['read_file', 'list_files'].map(id => ({
+        id, source:'oi', target:p.host + '/' + p.alias, binding:{workspace:p},
+      }))));
+  }
   if (dest === 'catalog/toolsets') return respond([{id:'loom.daily', source:'builtin', members:['read_note']}]);
   if (dest === 'catalog/tools') return respond([{id:'read_note', source:'builtin', description:'读取会话笔记'}]);
   if (dest === 'sessions' && request.method() === 'POST') {
     requests.push({action:'create_session',body});
-    session = {...body,owner:'qa',revision:1,selection:body.selection ?? agent.default_selection};
+    session = {...body,owner:'qa',revision:1};
     return respond(session);
   }
   if (dest === 'sessions') return respond(session ? [session] : []);
-  if (session && dest === 'sessions/' + session.id) {
-    if (request.method() === 'PATCH') {
-      requests.push({action:'patch_session',body});
-      Object.assign(session,body);
-    }
-    return respond(session);
-  }
+  if (dest.startsWith('sessions/') && request.method() === 'PATCH')
+    errors.push('unexpected Session write: ' + dest);
+  if (session && dest === 'sessions/' + session.id) return respond(session);
   return respond([]);
 }
 
@@ -353,12 +358,16 @@ async function test(p) {
   await button('保存',dialog).click();
   await dialog.waitFor({state:'hidden'});
   assert.equal(agent.capability_mode,'full');
-  agent.effective_default_selection = [{ref:'alpha'}];
+  agent.effective_default_selection = [{ref:'beta'}];
+  agent.allowed_selection.push({ref:'beta'});
   await button('外部能力').click();
-  assert.ok(await box('alpha','select').isChecked());
-  assert.ok(await box('alpha','select').isDisabled());
+  assert.ok(await box('beta','default').isChecked());
+  assert.ok(await box('beta','default').isDisabled());
+  assert.ok(!await box('alpha','default').isChecked());
   await button('切换到自定义', dialog).click();
   await dialog.locator('.cap-row[data-ref=alpha]').waitFor();
+  assert.ok(await box('alpha','default').isChecked());
+  await box('beta').uncheck();
   await button('保存',dialog).click();
   await dialog.waitFor({state:'hidden'});
   assert.equal(agent.capability_mode,'custom');
@@ -412,124 +421,39 @@ async function test(p) {
   assert.deepEqual(agent.default_selection,[...projectsSelected,{ref:'mac-a-search'},{ref:'mac-a-docs'}]);
 
   await button('与 Agent 对话').click();
-  const picker = p.locator('.composer-area #workspace-select');
-  assert.equal(await p.locator('#sidebar #workspace-picker').count(),0);
-  await picker.filter({hasText:'新会话已选'}).waitFor();
-  await picker.filter({hasText:'mac / Loom One'}).waitFor();
-  assert.match(await picker.getAttribute('aria-label'), /mac-a\/docs/);
-  const chosen = key => choices.locator('.cap-row[data-ref="' + key + '"] > .cap-line input');
-  await capture('draft-picker');
-  const choices = p.locator('#new-session-dialog');
-  const createWithDefaults = async () => {
+  const targets = p.locator('#agent-workspaces');
+  const create = async () => {
     const created = p.waitForResponse(r => r.url().endsWith('/api/sessions') && r.request().method() === 'POST');
     await p.locator('.agent-new-session').click();
-    await choices.getByRole('heading',{name:'新建会话'}).waitFor();
-    assert.equal(await choices.locator('.cap-row > .cap-line input:checked').count(),4);
-    await button('创建', choices).click();
     const response = await created;
     assert.ok(response.ok());
-    const body = response.request().postDataJSON();
-    assert.equal(body.agent_id,agent.id);
-    assert.ok(!('selection' in body));
-    assert.ok(await choices.isHidden());
+    assert.deepEqual(response.request().postDataJSON(), {id:session.id,agent_id:agent.id});
+    assert.ok(!('selection' in await response.json()));
     await p.waitForURL(url => url.hash.includes(session.id));
     await p.locator('#prompt:enabled').waitFor();
-    assert.deepEqual(session.selection,agent.default_selection);
+    assert.equal(await p.locator('#workspace-select, #new-session-dialog').count(),0);
   };
-  await createWithDefaults();
-  await picker.click();
-  await choices.getByRole('heading',{name:'本会话的外部能力'}).waitFor();
-  await p.locator('#new-session-create:enabled').waitFor();
-  assert.equal(await choices.locator('.cap-row > .cap-line input:checked').count(),4);
-  assert.ok(!await chosen('mac-b-apps').isChecked());
-  await button('清空', choices).click();
-  assert.equal(await choices.locator('.cap-row > .cap-line input:checked').count(),0);
-  await button('恢复默认', choices).click();
-  await chosen('mac-b-apps').click();
-  await p.setViewportSize({width:390,height:800});
-  await capture('session-resources');
-  await assertFitsHorizontally(p, '#new-session-dialog', '#new-session-dialog .session-setup');
-  await assertCenteredRow(p, '#new-session-dialog .dialog-heading', ['#new-session-title', '#new-session-close']);
-  await assertCenteredRow(p, '#new-session-dialog .dialog-actions', ['#new-session-cancel', '#new-session-create']);
-  const enabled = p.waitForResponse(r => r.url().endsWith('/sessions/' + session.id) && r.request().method() === 'PATCH');
-  await button('保存',choices).click();
-  const saved = await enabled;
-  assert.ok(saved.ok());
-  assert.deepEqual(saved.request().postDataJSON(),{expected_revision:1,selection:[...agent.default_selection,{ref:'mac-b-apps'}]});
-  assert.deepEqual(session.selection,[...agent.default_selection,{ref:'mac-b-apps'}]);
-  await picker.filter({hasText:'本会话已选'}).waitFor();
-  assert.equal(await picker.locator('#workspace-names').innerText(),'mac / Loom One');
-  assert.equal(await picker.locator('#workspace-extra').innerText(),'+4');
-  assert.match(await picker.getAttribute('aria-label'),/mac\/one.*mac\/oi/);
+  await targets.filter({hasText:'mac/one、mac/oi'}).waitFor();
+  await create();
+  assert.equal(await targets.innerText(),'Agent 工作区 · mac/one、mac/oi');
+  assert.match(await targets.getAttribute('title'),/mac \/ Loom One.*mac \/ Loom OI/);
   for (const width of [320,390,1280]) {
     await p.setViewportSize({width,height:800});
-    const input = await p.locator('#composer').boundingBox(), box = await picker.boundingBox();
-    assert.ok(box.y >= input.y + input.height && box.x >= 0 && box.x + box.width <= width);
-    await assertFitsHorizontally(p, '#composer', '#workspace-select');
+    await assertFitsHorizontally(p, '#composer', '#agent-workspaces');
     await assertCenteredRow(p, '.composer-actions', ['#attach-image', '#goal-toggle', '#send']);
-    await assertCenteredRow(p, '#workspace-select', [
-      '#workspace-scope', '#workspace-projects svg', '#workspace-names', '#workspace-action',
-    ]);
-    if (width === 1280) {
-      assert.equal(await picker.locator('#workspace-names').innerText(),'mac / Loom One、mac / Loom OI');
-      assert.equal(await picker.locator('#workspace-extra').innerText(),'+3');
-    }
-    await capture('chat-picker-' + width);
+    await capture('chat-targets-' + width);
   }
-  await p.setViewportSize({width:390,height:800});
-  // A temporarily offline, already selected workspace doesn't prevent the
-  // user from revoking management independently of the workspace selection.
-  projects[1].status = 'stopped';
-  await picker.click();
-  await choices.getByRole('heading',{name:'本会话的外部能力'}).waitFor();
-  await choices.locator('.cap-stale > .cap-line input:checked').waitFor();
-  await chosen('mac-b-apps').click();
-  const changed = p.waitForResponse(r => r.url().endsWith('/sessions/' + session.id) && r.request().method() === 'PATCH');
-  await button('保存',choices).click();
-  await changed;
-  assert.deepEqual(requests.filter(r => r.action === 'patch_session').at(-1).body,{expected_revision:1,selection:agent.default_selection});
-  assert.deepEqual(session.selection,agent.default_selection);
-  await picker.filter({hasText:'1 项不可用'}).waitFor();
-  projects[1].status = 'ready';
-  await picker.click();
-  await chosen('alpha').uncheck();
-  await chosen('beta').uncheck();
-  const preview = p.waitForResponse(r => r.url().endsWith('/tools/preview') && r.request().postDataJSON().session_id === session.id);
-  await button('保存',choices).click();
-  await preview;
-  assert.deepEqual(session.selection,[{ref:'mac-a-search'},{ref:'mac-a-docs'}]);
-  assert.deepEqual(lastPreview,{session_id:session.id});
-  await picker.filter({hasText:'mac-a / search'}).waitFor();
-  await picker.click();
-  await button('清空',choices).click();
-  await button('保存',choices).click();
-  await picker.filter({hasText:'本会话未选外部能力'}).waitFor();
-  assert.deepEqual(session.selection,[]);
-  assert.deepEqual(agent.default_selection,[...projectsSelected,{ref:'mac-a-search'},{ref:'mac-a-docs'}]);
-  await picker.click();
-  await button('恢复默认',choices).click();
-  await button('取消',choices).click();
-  assert.deepEqual(session.selection,[]);
-  await capture('empty-picker');
-
-  // A new conversation starts with the Agent presets. Switching back to
-  // the cleared conversation must restore its own selection.
-  const cleared = session.id;
-  await p.setViewportSize({width:1280,height:800});
-  await createWithDefaults();
-  await picker.filter({hasText:'mac / Loom One'}).waitFor();
-  assert.notEqual(session.id,cleared);
-  assert.deepEqual(session.selection,agent.default_selection);
-  await p.locator('#session-list .session-button').last().click();
-  await p.waitForURL(url => url.hash.includes(cleared));
-  await picker.filter({hasText:'本会话未选外部能力'}).waitFor();
+  const first = session.id;
+  await create();
+  assert.notEqual(session.id, first);
+  await p.locator('#session-list .session-button:not(.native-entry)').last().click();
+  await p.waitForURL(url => url.hash.includes(first));
+  await targets.filter({hasText:'mac/one、mac/oi'}).waitFor();
 
   // Change the Agent's scope in place, without switching the active Session.
   await p.setViewportSize({width:1280,height:940});
   const draft = '本会话的草稿';
   await p.locator('#prompt').fill(draft);
-  const patchCount = () => requests.filter(r => r.action === 'patch_session').length;
-  const sessionWrites = patchCount();
   await button('Agent 设置 · 工作助手').click();
   const tab = name => dialog.getByRole('tab',{name,exact:true});
   await tab('工具管理').click();
@@ -546,59 +470,28 @@ async function test(p) {
   assert.deepEqual(agent.allowed_selection,[{ref:'alpha'},{ref:'mac-b-apps'},{ref:'mac-a-docs'}]);
   assert.deepEqual(agent.grants.toolsets,['other']);
   assert.deepEqual(agent.tools.map(t=>t.toolset),['other','loom.daily']);
-  assert.ok(p.url().includes(cleared));
+  assert.ok(p.url().includes(first));
   assert.equal(await p.locator('#prompt').inputValue(),draft);
-  await picker.filter({hasText:'本会话未选外部能力'}).waitFor();
-  // A stale default must interrupt creation, with the missing project still
-  // checked. Correct the Agent defaults without losing the original draft.
-  const creationCount = () => requests.filter(r => r.action === 'create_session').length;
-  const beforeStale = creationCount();
+  await targets.filter({hasText:/mac\/one$/}).waitFor();
+  // Switching conversations always reads the updated Agent directory.
+  await p.locator('#session-list .session-button:not(.native-entry)').first().click();
+  await p.waitForURL(url => url.hash.includes(session.id));
+  assert.equal(await targets.innerText(), 'Agent 工作区 · mac/one');
+  // An unavailable project does not prevent creating or editing a Session.
   projects[0].status = 'stopped';
-  await p.locator('.agent-new-session').click();
-  await choices.locator('.cap-stale > .cap-line input:checked').waitFor();
-  assert.ok(await p.locator('#new-session-create').isDisabled());
-  assert.equal(creationCount(),beforeStale);
-  assert.equal(await choices.getByLabel(/Loom OI|search/).count(),0);
-  assert.equal(await choices.locator('.cap-row > .cap-line input:checked').count(),2);
-  await capture('agent-defaults');
-  projects[0].status = 'ready';
-  await p.locator('#session-agent-access').click();
-  await box('beta').check();
-  await box('alpha','default').uncheck();
-  await box('mac-a-search').check();
-  await box('mac-a-search','default').check();
-  await button('保存',dialog).click();
-  await dialog.waitFor({state:'hidden'});
-  assert.equal(await choices.locator('.cap-row > .cap-line input:checked').count(),2);
-  assert.ok(!await chosen('alpha').isChecked());
-  assert.ok(!await chosen('beta').isChecked());
-  assert.ok(await chosen('mac-a-search').isChecked());
-  assert.ok(await chosen('mac-a-docs').isChecked());
-  await chosen('beta').check();
-  await p.locator('#session-agent-access').click();
-  await box('mac-a-docs','default').uncheck();
-  await button('保存',dialog).click();
-  await dialog.waitFor({state:'hidden'});
-  assert.ok(await chosen('beta').isChecked());
-  assert.ok(await chosen('mac-a-docs').isChecked());
-  await button('恢复默认',choices).click();
-  assert.deepEqual(agent.default_selection,[{ref:'mac-a-search'}]);
-  assert.equal(await choices.locator('.cap-row > .cap-line input:checked').count(),1);
-  await button('取消',choices).click();
-  assert.equal(creationCount(),beforeStale);
+  await create();
+  await targets.waitFor({state:'hidden'});
   await p.setViewportSize({width:390,height:800});
-  await picker.click();
-  await p.locator('#session-agent-access').click();
-  await permission('beta').waitFor();
+  await p.locator('#thread-avatar-button').click();
+  await tab('外部能力').click();
+  await dialog.locator('.cap-stale[data-ref=alpha]').waitFor();
+  assert.ok(await box('alpha','default').isChecked());
+  assert.match(await dialog.locator('.cap-guide').first().innerText(),/已有和新建的会话、事项/);
   assert.ok(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth));
   await capture('agent-scope-mobile');
   await p.keyboard.press('Escape');
   await dialog.waitFor({state:'hidden'});
-  assert.ok(await choices.isVisible());
-  assert.equal(await choices.locator('.cap-row > .cap-line input:checked').count(),0);
-  await button('取消',choices).click();
-  assert.equal(patchCount(),sessionWrites);
-  assert.equal(await p.locator('#prompt').inputValue(), draft);
+  projects[0].status = 'ready';
   await p.setViewportSize({width:1280,height:800});
 
   await p.goto(base + '/webui/#view=workspaces');
@@ -632,7 +525,8 @@ async function testDeviceInvitation(p, capture) {
       if (patches.length === 1) target.revision++; // Another operator edited this Agent.
       if (body.expected_revision !== target.revision)
         return r.fulfill({status:409,json:{error:'revision mismatch'}});
-      target.allowed_selection = body.allowed_selection;
+      if (body.allowed_selection) target.allowed_selection = body.allowed_selection;
+      if (body.default_selection) target.default_selection = body.default_selection;
       target.revision++;
     }
     return r.fulfill({json:target});
@@ -724,50 +618,54 @@ async function testDeviceInvitation(p, capture) {
   await assertFitsHorizontally(p,'#desk-panel','#desk-content','.device-join','.device-agent');
   await p.setViewportSize({width:1280,height:800});
   await capture('device-ready');
-  const start = p.locator('#device-new-session'), dialog = p.locator('#new-session-dialog');
+  const start = p.locator('#device-new-session');
+  const create = async () => {
+    const created = p.waitForResponse(r => r.url().endsWith('/api/sessions') && r.request().method() === 'POST');
+    await start.click();
+    const body = (await created).request().postDataJSON();
+    assert.deepEqual(body,{id:session.id,agent_id:target.id});
+    await p.waitForURL(url => url.hash.includes(body.id));
+    await p.locator('#prompt:enabled').waitFor();
+  };
+  assert.match(await status.innerText(), /已有和新建的会话、事项/);
   await start.click();
   await p.locator('#device-status[data-state=error]').filter({hasText:'Agent 已在别处更新'}).waitFor();
-  assert.ok(await dialog.isHidden());
-  await start.click();
-  const project = dialog.locator('.cap-row[data-ref=project-win] > .cap-line input');
-  await project.waitFor();
+  assert.deepEqual(session, original);
+  await create();
   const allowed_selection = [...defaults,{ref:'qa-search'},{ref:remote.ref}];
-  assert.deepEqual(patches,[{expected_revision:1,allowed_selection},{expected_revision:2,allowed_selection}]);
-  assert.deepEqual(target.default_selection,defaults);
+  const default_selection = [...defaults,{ref:remote.ref}];
+  assert.deepEqual(patches,[{expected_revision:1,allowed_selection,default_selection},
+    {expected_revision:2,allowed_selection,default_selection}]);
+  assert.deepEqual(target.default_selection,default_selection);
   assert.deepEqual(agent,previous);
-  assert.deepEqual(session,original);
-  const option = dialog.locator('.cap-row').filter({hasText:'设备 · 6965'});
-  assert.equal(await option.locator('strong').innerText(),'设备 · 6965 / 云端开发');
-  assert.equal(await option.getAttribute('data-host'),host);
-  assert.ok(!(await dialog.innerText()).includes(host));
   await capture('device-session');
-  assert.ok(!await project.isChecked());
-  await p.locator('#new-session-cancel').click();
-  await status.filter({hasText:'随行助手 已获授权'}).waitFor();
-  await targetSelect.selectOption(agent.id);
-  assert.doesNotMatch(await status.innerText(), /随行助手/);
-  await targetSelect.selectOption(target.id);
-  // A separately edited, partial grant for this project must stay partial.
+
+  // Activating an existing partial grant must preserve the action limit.
   const partial = {ref:remote.ref, actions:['read']};
   target.allowed_selection = [...defaults, {ref:'qa-search'}, partial];
-  await start.click();
-  await project.waitFor();
-  assert.equal(patches.length,2);
-  await p.locator('#new-session-cancel').click();
-  await p.locator('#desk-chat').click();
-  await p.waitForURL(url => url.hash.includes(original.id));
-  await p.locator('.agent-new-session[data-agent-id=assistant]').click();
-  await project.waitFor();
-  assert.ok(!await project.isChecked());
-  await project.click();
-  assert.ok(await project.evaluate(input => input.indeterminate));
-  const created = p.waitForResponse(r => r.url().endsWith('/api/sessions') && r.request().method() === 'POST');
-  await p.locator('#new-session-create').click();
-  const body = (await created).request().postDataJSON();
-  assert.equal(body.agent_id,target.id);
-  assert.deepEqual(body.selection,[...defaults,partial]);
-  await p.waitForURL(url => url.hash.includes(body.id));
-  console.log('PASS account device invitation without Agent, expiry, scoped grants, revision conflict and explicit workspace choice');
+  target.default_selection = defaults;
+  await p.goto(base + '/webui/#view=workspaces');
+  await add.click();
+  await status.waitFor();
+  await targetSelect.selectOption(target.id);
+  await create();
+  assert.equal(patches.length,3);
+  assert.deepEqual(patches.at(-1),{expected_revision:3,default_selection:[...defaults,partial]});
+  assert.deepEqual(target.allowed_selection.at(-1),partial);
+  // A full Agent can explicitly enable shared workspaces without persisting
+  // unrelated dynamically granted projects.
+  target.capability_mode = 'full';
+  target.effective_default_selection = [...defaults, {ref:'qa-search'}];
+  delete target.allowed_selection;
+  target.default_selection = defaults;
+  await p.goto(base + '/webui/#view=workspaces');
+  await add.click();
+  await status.waitFor();
+  await targetSelect.selectOption(target.id);
+  await create();
+  assert.deepEqual(patches.at(-1),{expected_revision:4,default_selection});
+  assert.equal(target.allowed_selection,undefined);
+  console.log('PASS account device invitation without Agent, expiry, revision conflict and scoped Agent grants');
 }
 (async () => {
   const browser = await chromium.launch({executablePath:process.env.LOOM_BROWSER_EXECUTABLE || undefined});
@@ -776,6 +674,6 @@ async function testDeviceInvitation(p, capture) {
     page.setDefaultTimeout(5000);
     page.on('pageerror',e => errors.push(e.message));
     await test(page);
-    console.log('PASS workspace lifecycle, idempotent retry, Agent policy, Host restrictions, multi-select defaults and explicit Session changes');
+    console.log('PASS workspace lifecycle, idempotent retry, Agent policy, Host restrictions, shared Agent tools and workspace targets across Sessions');
   } finally { await browser.close(); }
 })().catch(e=>{console.error(e,errors);process.exitCode=1;});

@@ -495,7 +495,7 @@ window.createLoomDesk = function createLoomDesk(client) {
       '这个 Agent 当前没有获授的工具',
     );
   }
-  function documentation(agent, session) {
+  function documentation(agent) {
     const path = 'agents/' + eid(agent) + '/docs';
     const form = node('form', 'desk-controls');
     const connection = node('select');
@@ -561,7 +561,7 @@ window.createLoomDesk = function createLoomDesk(client) {
         list.inert = true;
         status.textContent = '正在读取…';
         try {
-          const result = await activeRead(path, {method:'POST', body:{...params, cursor, session_id:session}});
+          const result = await activeRead(path, {method:'POST', body:{...params, cursor}});
           if (!view.isConnected) return;
           if (result.next && !params.connection) {
             const sources = new Set(result.items.map(item => item.connection));
@@ -591,7 +591,7 @@ window.createLoomDesk = function createLoomDesk(client) {
     }
     form.addEventListener('submit', event => { event.preventDefault(); search(); });
     connection.addEventListener('change', search);
-    const section = group(session ? 'OI 文档 · 当前会话' : 'OI 文档 · Agent 默认范围', form, output);
+    const section = group('OI 文档 · Agent 当前范围', form, output);
     section.classList.add('oi-docs');
     return section;
   }
@@ -616,7 +616,7 @@ window.createLoomDesk = function createLoomDesk(client) {
         options: Object.entries(window.LoomCapabilityModes)
           .filter(([id]) => id !== 'full' || identity.admin)
           .map(([id, [label]]) => [id, label]),
-        hint: identity.admin ? '标准能力可按需申请工具，放行后所有会话通用。全部能力可管理当前 RA。自定义可在创建后逐项选择。' :
+        hint: identity.admin ? '标准能力可按需申请工具，放行后所有会话和事项通用。全部能力可管理当前 RA。自定义可在创建后逐项选择。' :
           '标准能力适合日常工作。自定义可在创建后逐项选择。',
       }),
       field('portrait', '形象', {
@@ -697,7 +697,7 @@ window.createLoomDesk = function createLoomDesk(client) {
     });
     if (fromChat) {
       const footer = byId('desk-form').querySelector(':scope > .desk-controls');
-      footer.prepend(node('small','lc-impact','适用于该 Agent 的所有聊天'));
+      footer.prepend(node('small','lc-impact','适用于该 Agent 的所有聊天、会话和事项'));
       signal.addEventListener('abort', dismiss, {once:true,signal:controller.signal});
     }
   }
@@ -984,7 +984,7 @@ window.createLoomDesk = function createLoomDesk(client) {
       field('workspace_management', '启用工作区管理', settings.workspace_management !== false, 'checkbox',
         {hint:'管理操作需要 OIS 单独授权。关闭管理不会停止远端实例。'}),
       field('auto_workspaces', '自动接入新发现的工作区', settings.auto_workspaces !== false, 'checkbox',
-        {hint:'新项目会出现在选择器，已有会话的选择保持不变。'}),
+        {hint:'新项目会出现在 Agent 的「外部能力」中。'}),
       field('refresh_interval_secs', '刷新间隔（秒）', settings.refresh_interval_secs || 5, 'number'),
       field('workspace_aliases', '工作区目标别名', settings.workspace_aliases || {}, 'json',
         {advanced:true, hint:'按 workspace_ref 设置路由别名。同一设备的工作区和应用应使用不同别名，例如 pc/loom 中的 loom。'}),
@@ -1868,7 +1868,7 @@ window.createLoomDesk = function createLoomDesk(client) {
       host: unique(review.host_name, review.host),
       resource: unique(review.name, review.target) || review.ref || '',
       actions: actions.join('、'),
-      effect: '放行后该 Agent 在所有会话中都可使用此工具。拒绝仅限本次。',
+      effect: '放行后该 Agent 在所有会话和事项中都可使用此工具。拒绝仅限本次。',
     };
   }
   async function toolView(id) {
@@ -1903,7 +1903,7 @@ window.createLoomDesk = function createLoomDesk(client) {
     const artifacts = review?.packages?.map(p =>
       [p.name + ' ' + p.version, p.source, 'SHA-256 ' + p.sha256].filter(Boolean).join('\n')).join('\n');
     const impact = review?.needs_admin ?
-      '安装并核实发布后，仅将列出的操作授予此 Agent，并选入发起会话。其他会话与默认设置不变。' :
+      '安装并核实发布后，仅将列出的操作授予此 Agent。已有和新建的会话、事项均可使用。' :
       '安装后，仅在当前已授权的范围内接入已发布的操作。';
     function approval(allow) {
       const op = client.uid();
@@ -1912,7 +1912,7 @@ window.createLoomDesk = function createLoomDesk(client) {
       if (review) fields.push(
         field('host', '目标设备', review.host + ' · ' + review.instance, 'text', {disabled:true}),
         field('packages', '安装包与摘要', artifacts, 'textarea', {disabled:true}),
-        field('scope', '使用范围', review.agent_id + ' / ' + review.session_id, 'text', {disabled:true}),
+        field('scope', '授权给 Agent', review.agent_id, 'text', {disabled:true}),
         field('actions', '发布的操作', [proposed, review.tool_names?.join('、')].filter(Boolean).join('\n') || '仅安装包', 'textarea', {disabled:true, hint:impact}),
       );
       fields.push(field('arguments', '本次调用参数', c.arguments || {}, 'json', {disabled:true}));
@@ -1958,7 +1958,7 @@ window.createLoomDesk = function createLoomDesk(client) {
         ['工具名称', review?.tool_names?.join('、')],
         ['授权给', review?.agent_id],
         ['发起会话', review?.session_id],
-        ['接入结果', c.install_access?.state === 'selected' ? '已选入发起会话' : c.install_access?.reason],
+        ['接入结果', c.install_access?.state === 'selected' ? '已为 Agent 启用' : c.install_access?.reason],
         ['审批人', adminReview ? '管理员' : undefined],
         ['拒绝理由', c.approval_decision?.reason],
         ['作业', c.job_id],
@@ -2186,7 +2186,7 @@ window.createLoomDesk = function createLoomDesk(client) {
         s.parent_session_id && link('父会话', 'session', s.parent_session_id),
       ),
       externalAction('预览模型上下文', () => call(path + '/context/previews', 'POST', {})),
-      s.owner === identity.owner && documentation(s.agent_id, id),
+      s.owner === identity.owner && documentation(s.agent_id),
       group('会话用量', window.LoomUsage.sessionFacts(usage)),
       group('运行', runRows(runs,usage)),
       group('会话笔记', search, results, readout),

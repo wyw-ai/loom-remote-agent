@@ -69,9 +69,10 @@ class SkillRefresh(unittest.TestCase):
                         for p in choices}
 
     def begin(self, *projects):
-        sid = self.ra.api("POST", "sessions", {
-            "agent_id": "reader", "selection": [self.choices[p] for p in projects],
-        })["id"]
+        self.ra.api("PATCH", "agents/reader", {
+            "default_selection": [self.choices[p] for p in projects],
+        }, "admin-token")
+        sid = self.ra.api("POST", "sessions", {"agent_id": "reader"})["id"]
         return sid, self.ra.send(sid, "refresh skills")["run_id"]
 
     def test_same_run_reloads_only_selected_skill_metadata(self):
@@ -137,7 +138,7 @@ class SkillRefresh(unittest.TestCase):
         def respond(payload):
             if payload["messages"][-1]["role"] == "tool":
                 return answer("done")
-            self.ra.api("PATCH", "agents/reader", {"allowed_selection": []}, "admin-token")
+            self.ra.api("PATCH", "agents/reader", {"allowed_selection": [], "default_selection": []}, "admin-token")
             return tool("refresh_context", {"scopes": ["skills"]})
 
         self.model.respond = respond

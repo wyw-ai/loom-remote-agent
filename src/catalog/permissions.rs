@@ -90,7 +90,7 @@ impl Catalog {
         let mut out = self.local_permissions(&a, &self.tool_overrides(&a)?);
         if !local_only && self.access_enabled(&a) {
             let run = json!({"owner":owner,"agent_id":aid});
-            for group in self.tool_inventory(&run, &json!({}))? {
+            for group in self.tool_inventory(&run)? {
                 for action in array(&group["actions"]) {
                     out.push(json!({"ref":group["ref"],"name":group["name"],"host_name":group["host_name"],"actions":[action["id"]],"status":action["status"],"pending":false}));
                 }

@@ -72,15 +72,17 @@ async function run() {
     const published=await grants('assistant');
     assert.equal(published.length,1);
     assert.ok(published[0].actions.length);
-    for (const explicit of [false,true]) {
-      const response=await page.request.post(base+'/api/sessions',{
-        headers:{Authorization:'Bearer '+token},
-        data:{agent_id:'assistant',selection:explicit ? [{ref:published[0].ref,actions:published[0].actions.map(a=>a.id)}] : []}
-      });
-      assert.equal(response.ok(),true);
-      const session=await response.json();
-      assert.equal(session.selection.some(row=>row.ref===published[0].ref),explicit);
-    }
+    const saved=await page.request.get(base+'/api/agents/assistant',{headers:{Authorization:'Bearer '+token}});
+    assert.ok(saved.ok());
+    const agentConfig=await saved.json();
+    const active=(agentConfig.effective_default_selection ?? agentConfig.default_selection ?? [])
+      .find(row=>row.ref===published[0].ref);
+    assert.ok(active && published[0].actions.every(a=>!active.actions || active.actions.includes(a.id)));
+    const response=await page.request.post(base+'/api/sessions',{
+      headers:{Authorization:'Bearer '+token}, data:{agent_id:'assistant'}
+    });
+    assert.equal(response.ok(),true);
+    assert.ok(!('selection' in await response.json()));
     assert.equal((await grants('other')).length,0);
     await page.locator('#desk-nav [data-section=devices]').click();
     await button(panel,'检查更新').click();

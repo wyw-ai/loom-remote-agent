@@ -6,7 +6,7 @@
 | --- | --- |
 | Agent | 承担工作的主体。每个 Agent 有独立 spec，定义稳定 ID、名称、简介、基础 system prompt、默认模型及备选，并引用 Tool 或 Toolset。同一 Agent 可参与不同会话。 |
 | Agent 工作模式 | 新建默认按事项（`matter`）工作，由 Agent 在同一场合区分多件事。按会话（`session`）工作时由调用方选择或沿用会话。切换工作方式不改变工具授权、模型、既有历史和承办关系。[跨入口接待](../reference/matter-routing.md) |
-| Agent 能力模式 | `standard` 使用初始配置，`custom` 使用显式选择，`full` 管理同所有者的资源并跟随授权目录。模式与 Session 手动选择分别保存。[能力范围](../reference/agent-management.md#self) |
+| Agent 能力模式 | `standard` 使用初始配置，`custom` 使用显式选择，`full` 管理同所有者的资源并跟随授权目录。同一 Agent 的所有 Matter 和 Session 共用其工具配置。[能力范围](../reference/agent-management.md#self) |
 | 工具权限 | 同一所有者下，每个 Agent 对每件具体工具有放行、待询问或禁止三种状态之一。权限跨会话保存，独立于当前 Run 是否已加载该工具。待处理申请只记录本次询问。外部操作区分实际实例和动作，不能按同名工具互换。[工具权限](../reference/agent-access.md) |
 | Agent 自我管理 | RA 从当前 Run 绑定主体和唯一目标，按所有者允许的字段调整自己的定义。与对外管理共用资源修订。[自我管理契约](../reference/agent-management.md#self) |
 | `remote-agent` OIApp | RA 的查看、获取能力、预览、提交、交办、控制和跟踪七个操作。本地 Agent 内置同一契约，跨部署只发布获准的成员。操作目标、资源归属与授权由 RA 核验。[成员清单](../reference/agent-management.md#actions) |
@@ -42,7 +42,7 @@
 | --- | --- |
 | App 实例 | OI 维护。包用于分发和分组，同包可在同一 Host 或不同 Host 启动多个实例。RA 按获授实例及成员选用。 |
 | Workspace | Host 上的 Workspace App 维护稳定项目身份、目录策略和成员绑定。一个管理实例可维护多个项目。RA 选择的是项目范围内的执行能力。 |
-| 选择 | RA 在 Agent 上保存允许范围与默认选择，在 Session 上保存本次选择。按应用和按设备只改变分组顺序。选择的对象始终是具体实例或项目，可缩小到 Action。 |
+| 选择 | RA 在 Agent 上保存允许范围与默认选择，在 Run 上记录当次实际绑定的工具和目标。按应用和按设备只改变分组顺序。选择的对象始终是具体实例或项目，可缩小到 Action。 |
 | Env | RA 从本轮工具目录中提取当前可操作的 OI 目标，供模型核对位置。无独立 ID、增删改接口或权限，同一份目录可跨多台设备和多套 OIS。 |
 | target | 某项操作的目标别名。模型可见，真实执行依赖宿主保存的来源、权限、资源绑定及修订。 |
 

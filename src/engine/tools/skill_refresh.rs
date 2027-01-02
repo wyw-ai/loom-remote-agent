@@ -103,10 +103,9 @@ pub(super) async fn execute(
     app: &App,
     work: &Work,
     call: &Value,
-    session: &Value,
     selection: &Value,
 ) -> Result<Value> {
-    let projects = crate::catalog::selectors(session);
+    let projects = crate::catalog::selectors(selection);
     let owner = s(&work.run, "owner")?;
     let agent = s(&work.run, "agent_id")?;
     let parent = s(call, "id")?;

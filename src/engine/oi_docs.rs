@@ -4,19 +4,8 @@ use crate::catalog::{
     oi_docs::{Index, NAME, Request},
 };
 
-fn index(app: &App, run: &Value, session: &Value, dir: &[Value], args: &Value) -> R<Index> {
-    app.catalog
-        .document_index(run, session, dir, args["host"].as_str())
-}
-
-fn session(app: &App, run: &Value) -> R<Value> {
-    app.db
-        .get(
-            run["owner"].as_str().ok_or("missing owner")?,
-            "session",
-            run["session_id"].as_str().ok_or("missing Session")?,
-        )
-        .map_err(|e| e.to_string())
+fn index(app: &App, run: &Value, dir: &[Value], args: &Value) -> R<Index> {
+    app.catalog.document_index(run, dir, args["host"].as_str())
 }
 
 pub(super) fn suggest(app: &App, run: &Value, dir: &[Value], args: &Value) -> Option<Value> {
@@ -28,7 +17,7 @@ pub(super) fn suggest(app: &App, run: &Value, dir: &[Value], args: &Value) -> Op
     {
         return None;
     }
-    let index = index(app, run, &session(app, run).ok()?, dir, args).ok()?;
+    let index = index(app, run, dir, args).ok()?;
     let hint = index.suggestions(args);
     (!hint["topics"].as_array()?.is_empty()).then_some(hint)
 }
@@ -136,7 +125,7 @@ pub(super) fn describe(app: &App, run: &Value, dir: &[Value], tools: &mut [Value
 }
 
 pub(super) async fn invoke(app: &App, run: &Value, dir: &[Value], args: &Value) -> Result<Value> {
-    let current = || index(app, run, &session(app, run)?, dir, args)?.request(args);
+    let current = || index(app, run, dir, args)?.request(args);
     let request = current().map_err(anyhow::Error::msg)?;
     request
         .execute(&app.catalog, current)
@@ -144,33 +133,16 @@ pub(super) async fn invoke(app: &App, run: &Value, dir: &[Value], args: &Value) 
         .map_err(anyhow::Error::msg)
 }
 
-// UI calls carry no Run grants. Resolve the Agent defaults or the named
-// Session on the server. Never accept a directory or scope from the client.
-pub(crate) async fn browse(app: &App, owner: &str, agent_id: &str, mut args: Value) -> R<Value> {
-    let sid = args
-        .as_object_mut()
-        .ok_or("invalid: docs request")?
-        .remove("session_id");
+// The UI reads the Agent's catalog; it cannot supply its own scope.
+pub(crate) async fn browse(app: &App, owner: &str, agent_id: &str, args: Value) -> R<Value> {
     let current = || -> R<Request> {
         let agent = app.catalog.get_agent(owner, false, agent_id)?;
-        let session = if let Some(id) = &sid {
-            let session = app
-                .db
-                .get(owner, "session", id.as_str().ok_or("invalid: session_id")?)
-                .map_err(|e| e.to_string())?;
-            if session["agent_id"] != agent_id {
-                return Err("forbidden: wrong Session".into());
-            }
-            session
-        } else {
-            json!({"agent_id":agent_id,"selection":agent["default_selection"]})
-        };
-        let mut run = app.catalog.freeze_selection(&agent, &session)?;
+        let mut run = app.catalog.freeze_selection(&agent)?;
         run["owner"] = json!(owner);
         run["agent_id"] = json!(agent_id);
         run["agent_snapshot"] = agent;
         let (dir, _) = app.catalog.run_tools(owner, false, agent_id, &run)?;
-        index(app, &run, &session, &objects(&dir), &args)?.request(&args)
+        index(app, &run, &objects(&dir), &args)?.request(&args)
     };
     current()?.execute(&app.catalog, current).await
 }

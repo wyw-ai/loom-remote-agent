@@ -156,9 +156,7 @@ class InstallRefresh(unittest.TestCase):
         self.instance = projects[0]["instance"]
         self.admit()
         self.other = app.api("POST", "sessions", {"agent_id": "primary"})["id"]
-        self.sid = app.api("POST", "sessions", {
-            "agent_id": "primary", "selection": [self.manager]
-        })["id"]
+        self.sid = app.api("POST", "sessions", {"agent_id": "primary"})["id"]
 
     def choices(self):
         rows = self.app.api("GET", "agents/primary/capabilities?all=true", token="admin-token")
@@ -171,13 +169,11 @@ class InstallRefresh(unittest.TestCase):
         if "browser" in choices:
             choices["browser"]["actions"] = ACTION_NAMES
         return self.app.api("PATCH", "agents/primary", {
-            "allowed_selection": list(choices.values()), "default_selection": []
+            "allowed_selection": list(choices.values()), "default_selection": [self.manager]
         }, "admin-token")["allowed_selection"]
 
-    def select(self, sid, choices):
-        path = "sessions/" + sid
-        revision = self.app.api("GET", path)["revision"]
-        self.app.api("PATCH", path, {"selection": choices, "expected_revision": revision})
+    def select(self, choices):
+        self.app.api("PATCH", "agents/primary", {"default_selection": choices}, "admin-token")
         return "refresh_context", {"scopes": ["tools"]}
 
     def review(self, allow=True, change=None):
@@ -210,14 +206,7 @@ class InstallRefresh(unittest.TestCase):
         self.assertEqual(run["status"], "completed", run.get("error"))
         return run, app.api("GET", f"runs/{rid}/tool-calls")
 
-    def test_fixed_session_requires_manual_selection_after_install(self):
-        def select_installed():
-            current = self.app.api("GET", "sessions/" + self.sid)
-            self.assertEqual(current["selection"], [self.manager])
-            browser = dict(self.choices()["browser"], actions=ACTION_NAMES)
-            return self.select(self.sid, [self.manager, browser])
-
-        self.peer.steps[2] = select_installed
+    def test_approved_install_updates_agent_defaults_for_existing_sessions(self):
         run, calls = self.review()
         self.assertEqual(
             [req["action"] for req in self.peer.calls],
@@ -242,8 +231,8 @@ class InstallRefresh(unittest.TestCase):
         self.assertIn("tab-1", self.peer.models[-1]["messages"][-1]["content"])
         self.assertGreater(run["tool_directory_revision"], 0)
         installed = next(c for c in calls if c["tool_id"].endswith(".install_app"))
-        self.assertEqual(installed["install_access"]["state"], "not_selected")
-        self.assertIn("fixed selection", installed["install_access"]["next"])
+        self.assertEqual(installed["install_access"]["state"], "selected")
+        self.assertEqual(installed["install_access"]["next"], "refresh_context")
         self.assertTrue(
             all(m["tools"] == self.peer.models[0]["tools"] for m in self.peer.models)
         )
@@ -254,9 +243,11 @@ class InstallRefresh(unittest.TestCase):
         a = self.app.api("GET", "agents/primary")
         browser = dict(self.choices()["browser"], actions=ACTION_NAMES)
         self.assertIn(browser, a["allowed_selection"])
-        self.assertEqual(a["default_selection"], [])
-        self.assertEqual(self.app.api("GET", "sessions/" + self.other)["selection"], [])
-        self.assertIn(browser, self.app.api("GET", "sessions/" + self.sid)["selection"])
+        self.assertEqual(a["default_selection"], [self.manager, browser])
+        self.assertIn(browser, run["selection"])
+        self.assertNotIn("selection", self.app.api("GET", "sessions/" + self.sid))
+        next_run = self.app.wait(self.app.send(self.other, "hello")["run_id"])
+        self.assertEqual(next_run["selection"], a["default_selection"])
 
     def test_run_refresh_joins_newer_catalog_publication(self):
         self.app.api("PATCH", "settings/" + self.instance, {"auto_sync_instances": False}, "admin-token")
@@ -283,12 +274,10 @@ class InstallRefresh(unittest.TestCase):
         self.assertEqual(searched["result"]["items"][0]["name"], "oic_plan_install")
 
     def test_first_and_last_oi_selection_keep_native_schemas_and_search(self):
-        def select(choices):
-            return self.select(self.other, choices)
-
+        self.select([])
         find = ("search_tools", {"query": "plan_install"})
         self.peer.steps = [
-            find, lambda: select([self.manager]), find, lambda: select([]), find
+            find, lambda: self.select([self.manager]), find, lambda: self.select([]), find
         ]
         rid = self.app.send(self.other, "refresh the first selected App")["run_id"]
         run = self.app.wait(rid, timeout=15)
@@ -306,12 +295,12 @@ class InstallRefresh(unittest.TestCase):
         names = {t["function"]["name"] for t in initial}
         self.assertTrue({"refresh_context", "search_tools"} <= names)
         self.assertNotIn("refresh_tools", names)
-        # Selecting OI updates Code Mode guidance. An explicit selection
-        # (including []) fixes the external scope but keeps behavior rules.
+        # Changing defaults leaves access management available.
         final = {t["function"]["name"]: t["function"] for t in self.peer.models[-1]["tools"]}
         for tool in ("remote_agent_access", "remote_agent_inspect"):
-            self.assertIn("fixed selection", final[tool]["description"])
-        self.assertIn("ban|allow|ask", final["remote_agent_access"]["description"])
+            self.assertIn(tool, final)
+        for operation in ("ban", "allow", "ask", "acquire"):
+            self.assertIn(operation, final["remote_agent_access"]["description"])
         for model in self.peer.models:
             actual = model["tools"]
             self.assertEqual({t["function"]["name"] for t in actual}, names)
@@ -323,13 +312,9 @@ class InstallRefresh(unittest.TestCase):
 
     def test_reselect_workspace_preserves_only_still_authorized_direct_tools(self):
         home = self.home
-        sid = self.app.api(
-            "POST", "sessions", {"agent_id": "primary", "selection": [home]}
-        )["id"]
+        self.select([home])
+        sid = self.app.api("POST", "sessions", {"agent_id": "primary"})["id"]
         read = ("read_file", {"path": "file.txt"})
-
-        def select(workspaces):
-            return self.select(sid, workspaces)
 
         def restrict():
             self.app.api(
@@ -338,10 +323,10 @@ class InstallRefresh(unittest.TestCase):
             return read
 
         self.peer.steps = [
-            lambda: select([]), read,
-            lambda: select([home]), read,
+            lambda: self.select([]), read,
+            lambda: self.select([home]), read,
             restrict,  # Enforce live revocation even before the next refresh.
-            lambda: select([]), lambda: select([home]), read,
+            lambda: self.select([]), lambda: self.select([home]), read,
             ("search_tools", {"query": "read_file"}),
         ]
         rid = self.app.send(sid, "reselect the workspace")["run_id"]
@@ -371,17 +356,15 @@ class InstallRefresh(unittest.TestCase):
         home = self.home
         self.admit()
         other = self.choices()["project-desk-other"]
-        sid = self.app.api("POST", "sessions", {"agent_id": "primary", "selection": [home]})["id"]
-
-        def select(choices):
-            return self.select(sid, choices)
+        self.select([home])
+        sid = self.app.api("POST", "sessions", {"agent_id": "primary"})["id"]
 
         self.peer.steps = [
             ("read_file", {"path": "x"}),
-            lambda: select([home, other]),
+            lambda: self.select([home, other]),
             ("read_file", {"path": "x"}),
             ("read_file", {"path": "x", "target": "desk/other"}),
-            lambda: select([other]),
+            lambda: self.select([other]),
             ("read_file", {"path": "x"}),
             ("read_file", {"path": "x", "target": "local/home"}),
             ("read_file", {"path": "x", "target": "desk/other"}),
@@ -410,7 +393,7 @@ class InstallRefresh(unittest.TestCase):
         self.app.api("POST", f"plugins/{self.instance}/refresh", {}, "admin-token")
         granted = self.admit()
         browser = dict(self.choices()["browser"], actions=ACTION_NAMES)
-        self.select(self.sid, [self.manager, browser])
+        self.select([self.manager, browser])
         rid = self.app.send(self.sid, "install Browser")["run_id"]
         run = self.app.wait(rid, ("waiting", "failed", "completed"), timeout=15)
         self.assertEqual(run["status"], "completed", run.get("error"))
@@ -424,7 +407,7 @@ class InstallRefresh(unittest.TestCase):
             [r["action"] for r in self.peer.calls],
             ["plan_install", "install_app", "create_session", "open_tab"],
         )
-        self.assertEqual(self.app.api("GET", "sessions/" + self.other)["selection"], [])
+        self.assertEqual(self.app.api("GET", "agents/primary")["default_selection"], [self.manager, browser])
         self.assertEqual(self.app.api("GET", "agents/primary")["allowed_selection"], granted)
 
     def test_changed_agent_invalidates_old_approval(self):
@@ -434,14 +417,14 @@ class InstallRefresh(unittest.TestCase):
             )
         )
         self.assertEqual([r["action"] for r in self.peer.calls], ["plan_install"])
-        self.assertEqual(self.app.api("GET", "sessions/" + self.sid)["selection"], [self.manager])
+        self.assertEqual(self.app.api("GET", "agents/primary")["default_selection"], [self.manager])
 
     def test_substituted_instance_never_activated(self):
         self.peer.browser_source = "other-instance"
         _, calls = self.review()
         install = next(c for c in calls if c["tool_id"].endswith(".install_app"))
         self.assertEqual(install["install_access"]["state"], "not_selected")
-        self.assertEqual(self.app.api("GET", "sessions/" + self.sid)["selection"], [self.manager])
+        self.assertEqual(self.app.api("GET", "agents/primary")["default_selection"], [self.manager])
         self.assertEqual(
             [req["action"] for req in self.peer.calls], ["plan_install", "install_app"]
         )
@@ -449,7 +432,7 @@ class InstallRefresh(unittest.TestCase):
     def test_deny_never_installs(self):
         self.review(allow=False)
         self.assertEqual([req["action"] for req in self.peer.calls], ["plan_install"])
-        self.assertEqual(self.app.api("GET", "sessions/" + self.sid)["selection"], [self.manager])
+        self.assertEqual(self.app.api("GET", "agents/primary")["default_selection"], [self.manager])
 
 
 if __name__ == "__main__":

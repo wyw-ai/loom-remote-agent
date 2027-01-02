@@ -37,16 +37,14 @@ pub(super) async fn execute(app: &App, work: &Work, call: &Value) -> Result<Valu
         let owner = s(run, "owner")?;
         let sid = s(run, "session_id")?;
         let session = app.db.get(owner, "session", sid)?;
-        let scoped = crate::catalog::Catalog::effective_session(run, &session)
-            .map_err(anyhow::Error::msg)?;
         let (selection, mut receipt) = if scopes.contains(&"tools") {
             app.catalog
-                .sync_selected_oi(&scoped)
+                .sync_selected_oi(run)
                 .await
                 .map_err(anyhow::Error::msg)?;
             let (selection, receipt) = app
                 .catalog
-                .reselect_oi(run, &session, &objects(&call["directory"]))
+                .reselect_oi(run, &objects(&call["directory"]))
                 .map_err(anyhow::Error::msg)?;
             (Some(selection), receipt)
         } else {
@@ -55,8 +53,7 @@ pub(super) async fn execute(app: &App, work: &Work, call: &Value) -> Result<Valu
         receipt["scopes"] = json!(scopes);
         if scopes.contains(&"skills") {
             let skills =
-                skill_refresh::execute(app, work, call, &scoped, selection.as_ref().unwrap_or(run))
-                    .await?;
+                skill_refresh::execute(app, work, call, selection.as_ref().unwrap_or(run)).await?;
             if skills.get("waiting_for").is_some() {
                 return Ok(skills);
             }

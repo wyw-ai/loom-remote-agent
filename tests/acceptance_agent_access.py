@@ -67,7 +67,7 @@ class EventAccess(unittest.TestCase):
             return " ".join(m["content"] for m in self.provider.calls[-1]["messages"]
                             if m["role"] == "system")
         self.assertIn(label, system())
-        sid = self.api("POST", "sessions", {"agent_id": "helper", "selection": []})["id"]
+        sid = self.api("POST", "sessions", {"agent_id": "helper"})["id"]
         self.turn("What can you do?", session=sid)
         self.assertIn(label, system())
         self.api("POST", "agents", {"id": "other"})
@@ -172,11 +172,9 @@ class EventAccess(unittest.TestCase):
         self.assertEqual(self.state()["status"], "allow")
         self.assertEqual(self.state("remote_agent.control")["status"], "ask")
 
-    def test_pinned_session_accepts_builtin_decisions_in_the_original_chat(self):
-        # POST with explicit selection sets the private _selection_version marker.
-        # The public revision includes that marker and must not change on approval.
-        pinned = self.api("POST", "sessions", {"agent_id": "helper", "selection": []})
-        chat = {"session": pinned["id"], "source": "wechat", "room": "group-1"}
+    def test_builtin_decisions_in_the_original_chat_do_not_change_the_session(self):
+        session = self.api("POST", "sessions", {"agent_id": "helper"})
+        chat = {"session": session["id"], "source": "wechat", "room": "group-1"}
         member = "harness.docs"
         self.assertEqual(self.state(member, "builtin")["status"], "ask")
         acquire = tool("remote_agent_access", {
@@ -199,22 +197,21 @@ class EventAccess(unittest.TestCase):
         self.assertEqual(state["status"], "allow")
         self.assertFalse(state["pending"])
         self.assertIn(member, {t["id"] for t in self.api("GET", "agents/helper/tools")})
-        after = self.api("GET", "sessions/" + pinned["id"])
-        self.assertEqual(after["selection"], [])
-        self.assertEqual(after["revision"], pinned["revision"])
+        after = self.api("GET", "sessions/" + session["id"])
+        self.assertNotIn("selection", after)
+        self.assertEqual(after["revision"], session["revision"])
 
-    def test_pinned_session_still_refuses_external_expansion(self):
-        pinned = self.api("POST", "sessions", {"agent_id": "helper", "selection": []})
+    def test_unknown_external_action_does_not_open_a_permission_request(self):
+        session = self.api("POST", "sessions", {"agent_id": "helper"})
         attempt = tool("remote_agent_access", {
             "operation": "acquire", "ref": "office:docs", "actions": ["read"],
             "reason": "Read external documents",
         })
-        self.assertEqual(self.turn("Read external documents", attempt, session=pinned["id"],
+        self.assertEqual(self.turn("Read external documents", attempt, session=session["id"],
                                    source="wechat"), ["failed"])
-        self.assertRegex(str(self.last_calls[0]["error"]), r"(?i)fixed|pinned|selection|defaults")
-        after = self.api("GET", "sessions/" + pinned["id"])
-        self.assertEqual(after["selection"], [])
-        self.assertEqual(after["revision"], pinned["revision"])
+        after = self.api("GET", "sessions/" + session["id"])
+        self.assertNotIn("selection", after)
+        self.assertEqual(after["revision"], session["revision"])
         rows = self.api("GET", "agents/helper/access", token="admin-token")["items"]
         self.assertFalse(any(row["pending"] for row in rows))
 

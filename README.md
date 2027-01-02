@@ -45,21 +45,21 @@ cargo run --locked
 
 接入 GitHub 公开仓库无需登录 GitHub。需要访问私有仓库时，在管理页打开[已连接账号](http://127.0.0.1:7331/webui/#view=accounts)，按提示登录有权限的账号。服务器需先[配置个人连接](docs/spec/reference/contracts.md#github-account)。Agent 仍需通过 OI 获准使用对应实例。断开个人连接不影响独立授权的自动化任务。
 
-点击左侧 Agent 名称旁的滑杆按钮或聊天顶部头像，打开「Agent 设置」。可以跨页修改名称、头像、描述、系统提示词、模型与运行轮数、工具绑定、工作区与服务，最后一次保存。只有改动的字段会提交，取消不会修改配置或清空聊天草稿。
+点击左侧 Agent 名称旁的滑杆按钮或聊天顶部头像，打开「Agent 设置」。可以跨页修改名称、头像、描述、系统提示词、模型与运行轮数、工具绑定、外部能力，最后一次保存。只有改动的字段会提交，取消不会修改配置或清空聊天草稿。
 
 在「系统提示词」中，清空自定义内容会明确留空，「恢复默认」会重新使用宿主的默认提示词。所有者可预览历史版本，载入编辑框后仍需保存。在「工具管理」中，可按工具集或单个工具搜索和勾选。「已绑定」显示当前选择，「已生效」显示已保存配置下实际可用的工具。仅绑定工具不会增加授权。
 
-「工作区与服务」也可从会话选择框的「设置 Agent 范围与默认项」直接打开。管理员用「允许」限定该 Agent 的会话可选的工作区和服务。Agent 所有者用「默认」设置新会话自动使用的项目。更改默认项不会改写已有会话，撤销授权会立即限制后续调用。工作区管理权限需要单独授权，并在具体会话中启用。
+在「Agent 设置 → 外部能力」中，用「允许」限定可用范围，用「默认」设置每次运行自动加载的项目和操作。未默认加载的已获准工具可按需调用。工作区管理操作也在这里配置。
 
-点击 Agent 右侧的「+」，或在尚无会话时直接发送消息、点击「运行」，都会自动使用该 Agent 的默认项。默认项为空时可直接对话。只有已选项目不可用或读取失败时，才会提示重新选择或重试。
+同一 Agent 的新旧会话、Matter 和聊天共用一份配置。修改后，下次运行自动生效，无需重建会话或逐个调整。撤权立即限制后续调用。
 
-点击聊天输入框下方的工作区与服务即可多选或全部清空。首条消息发出前保存的选择优先于默认项。已有会话的调整默认从下一次运行生效，不影响其他会话或 Agent 默认设置。在途 Run 可调用 [`refresh_context`](docs/spec/reference/agent-management.md#refresh-context) 并指定 `scopes: ["tools"]`，从下次模型请求起使用新的签名和目标。
+运行中可调用 [`refresh_context`](docs/spec/reference/agent-management.md#refresh-context) 并指定 `scopes: ["tools"]` 重新读取 Agent 配置。历史运行保留当时的工具和目标，便于追溯。
 
 模型用同一个 `read_file` 读不同项目。调用 `search_tools({"query":"environment"})` 查看可用目标。只有一个明确目标时可以省略 `target`，多个目标时按目录指定，如 `{"target":"desk-a/loom","path":"README.md"}`。同名应用也按[工具名和目标](docs/spec/reference/oi-http-workspaces.md#tool-exposure)区分。同一项目的 Shell、文件和项目 Skill 共享项目根，进程的实际权限由 OI 侧的操作系统账户或容器控制。详见[工作区目标和验收](docs/spec/goals/oi-http-workspaces.md)。
 
 本机随装方式见 [本机工作区](deploy/local-workspace/README.md)。预配置的 RA 使用 `LOOM_OI_LOCAL_URL`、`LOOM_OI_LOCAL_INSTANCE_ID` 和 `LOOM_OI_LOCAL_WORKSPACE_TOKEN` 在启动时连接指定的回环 OIS。多个管理员账号共用一个 RA 时，另设 `LOOM_OI_LOCAL_OWNER` 指定工作区所属账号。令牌只保存在服务器端。RA 本身不启动 Shell，也不直接读写项目目录。
 
-若工作区列表为空，检查 Host 是否在线、执行 Service 是否有可用成员，以及当前账号和 Agent 的授权范围。排查历史单选数据见[迁移说明](docs/spec/reference/oi-http-workspaces.md#legacy-selection)。
+若工作区列表为空，检查 Host 是否在线、执行 Service 是否有可用成员，以及当前账号和 Agent 的授权范围。旧会话的工具选择在升级时清除，不会给 Agent 追加权限。详见[迁移说明](docs/spec/reference/oi-http-workspaces.md#legacy-selection)。
 
 新建 Agent 时默认使用线条猫的二次元头像。新建和「Agent 设置 → 基本信息」里都可以从线条猫、线条狗、线条羊和线条狮子中选择，每个形象都有带帽领的二次元头像和纯头像的豆豆眼版本。切换动物会同步预览全身立绘，切换画风只换头像。保存后侧栏、会话和管理总览会显示同一头像。旧头像和未设置头像的 Agent 会固定显示一款新头像，浏览时不会改写配置。
 
@@ -71,7 +71,7 @@ cargo run --locked
 
 左下角的齿轮打开管理页。总览展示当前账号的运行状态和最近会话，管理导航按身份提供 Agent、插件、工具和调度入口。打开管理页后，可随时回到原会话继续编辑草稿或查看回复。「搜索」（Ctrl K，macOS 上为 ⌘ K）可跳到资源、会话或 OI 接入。官方 WebUI 的插件版本对应入口与资源清单。仅修改已有前端资源内容时随镜像发布，不变更插件版本。变更插件契约时按[发布规则](docs/spec/goals/webui.md#webui-release)显式切换。
 
-新装站点在唯一可信管理员名下生成全量 Loom。常规新建的 Agent 默认使用标准能力，可维护自写指令和交办任务。在设置中选择标准、自定义或全量，查看实际授权和会话选择。当前部署使用同一套[七个管理动作](docs/spec/reference/agent-management.md#actions)，无需先连接 OIS。要让其他应用或另一套 RA 管理本站，可按范围发布 `remote-agent` OIApp。[绘图助手与验收](docs/spec/goals/agent-management.md) · [已有数据迁移](docs/spec/reference/agent-management.md#migration)
+新装站点在唯一可信管理员名下生成全量 Loom。常规新建的 Agent 默认使用标准能力，可维护自写指令和交办任务。在设置中选择标准、自定义或全量，查看实际授权和默认工具。当前部署使用同一套[七个管理动作](docs/spec/reference/agent-management.md#actions)，无需先连接 OIS。要让其他应用或另一套 RA 管理本站，可按范围发布 `remote-agent` OIApp。[绘图助手与验收](docs/spec/goals/agent-management.md) · [已有数据迁移](docs/spec/reference/agent-management.md#migration)
 
 新建和已有助手默认都能查会话、记笔记、安排唤醒、管理获准的资源。接入 OI 文档后也能查阅相应说明。管理员可逐项关闭基础工具。遇到缺少的能力时，助手用 `inspect` 查找，再用 `access` 申请。微信和游戏复用已有消息入口。用户在原对话答复，助手理解意愿，RA 按[工具权限规则](docs/spec/reference/agent-access.md)核对原会话和后续输入。
 
@@ -176,7 +176,7 @@ Run 在受理事务中把同一 Agent 当前的基础事件固定为 `Run.system
 
 通过 `delivery_contract` 发送的最终答复在首次投递前固定内容、目标和 Reply ID。`GET /api/replies/{id}` 可查尝试次数 `attempt` 和重试时的 `next_attempt_at`（Unix 秒）。HTTP 目标须列在 `LOOM_NOTIFICATION_TARGETS` 中。暂时无法确认时，`idempotent` 接收方按原键重试，`query_by_key` 接收方先查原键，仅在返回 404 时重发。其他接收方不会自动重发。
 
-也可把答复交给 Session 已选的 OI Service。以下示例中的工具 ID 取自实际目录，发送和查收必须属于同一 Service。创建 Run 时校验选择，投递前重新核对授权和绑定。管理、工作区和需审批的操作不能用作回信目标。
+也可把答复交给 Agent 启用的 OI Service。以下示例中的工具 ID 取自实际目录，发送和查收必须属于同一 Service。创建 Run 时校验选择，投递前重新核对授权和绑定。管理、工作区和需审批的操作不能用作回信目标。
 
 ```json
 {

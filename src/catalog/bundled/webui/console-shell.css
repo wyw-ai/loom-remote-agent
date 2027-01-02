@@ -148,27 +148,11 @@
 .in-desk .console-header-actions { display: flex; align-items: center; gap: 8px; margin-inline-start: auto; }
 .console-header-actions button, #session-details { min-height: 32px; padding: 5px 12px; white-space: nowrap; }
 
-/* Create dialogs share the same frame; only the content scrolls. */
-:is(#new-agent-dialog, #new-session-dialog) { width: min(480px, calc(100% - 28px)); padding: 0; }
-:is(#new-agent-dialog, #new-session-dialog) .dialog-heading { padding: 14px 16px 14px 24px; border-bottom: 1px solid var(--line); }
-#new-agent-title, #new-session-title { margin: 0; font-size: var(--text-lg); }
-:is(#new-agent-dialog, #new-session-dialog) .dialog-actions { justify-content: flex-end; margin: 0; padding: 16px 20px; border-top: 1px solid var(--line); }
-#new-session-dialog { width: min(580px, calc(100% - 28px)); }
-#new-session-dialog form { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: min(86dvh, 780px); }
-.session-setup {
-  display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 20px 24px;
-  overflow: auto; overscroll-behavior: contain; font-size: var(--text-sm);
-}
-.session-agent-row, #new-session-agent { display: flex; align-items: center; gap: 10px; }
-.session-agent-row { flex-wrap: wrap; justify-content: space-between; row-gap: 4px; }
-#new-session-agent { font-weight: 600; font-size: var(--text-base); overflow-wrap: anywhere; min-width: 0; }
-#session-agent-access { margin-inline: -8px; }
-#session-scope-note, #new-session-hint { margin: 0; color: var(--muted); line-height: 1.6; overflow-wrap: anywhere; }
-#new-session-hint:empty { display: none; }
-#new-session-hint.error { color: var(--danger); }
-.session-setup .desk-link { justify-self: start; }
-#new-session-workspace { display: grid; min-width: 0; gap: 12px; }
-
+/* New Agent dialog */
+#new-agent-dialog { width: min(480px, calc(100% - 28px)); padding: 0; }
+#new-agent-dialog .dialog-heading { padding: 14px 16px 14px 24px; border-bottom: 1px solid var(--line); }
+#new-agent-title { margin: 0; font-size: var(--text-lg); }
+#new-agent-dialog .dialog-actions { justify-content: flex-end; margin: 0; padding: 16px 20px; border-top: 1px solid var(--line); }
 @media (pointer: coarse) { .agent-heading .icon-button { width: 40px; height: 40px; } }
 @media (min-width: 721px) {
   .sidebar-folded .workspace { grid-template-columns: 0 minmax(0,1fr); }
@@ -188,9 +172,8 @@
   .thread-header { min-height: 66px; padding-inline: 12px; gap: 8px; }
   .thread-identity { max-width: calc(100% - 196px); }
   .console-header-actions button, #session-details { padding-inline: 10px; }
-  .session-setup { padding: 16px; }
-  :is(#new-agent-dialog, #new-session-dialog) .dialog-heading { padding: 12px 12px 12px 18px; }
-  :is(#new-agent-dialog, #new-session-dialog) .dialog-actions { padding: 12px 16px; }
+  #new-agent-dialog .dialog-heading { padding: 12px 12px 12px 18px; }
+  #new-agent-dialog .dialog-actions { padding: 12px 16px; }
 }
 @media (max-width: 440px) {
   .in-desk :is(.desk-crumb, .bar-divider) { display: none; }

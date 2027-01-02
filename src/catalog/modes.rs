@@ -166,43 +166,67 @@ impl Catalog {
 
     pub(crate) fn agent_details(&self, owner: &str, admin: bool, key: &str) -> R<Value> {
         let mut agent = self.get_agent(owner, admin, key)?;
+        let effective = self.default_choices(&agent)?;
+        if full(&agent)
+            || effective != agent["default_selection"] && array(&effective).next().is_some()
+        {
+            agent["effective_default_selection"] = effective;
+        }
         if full(&agent) {
-            agent["effective_default_selection"] = self.default_choices(&agent)?;
             agent["effective_self_management"] = default_edit_policy("full");
         }
         Ok(agent)
     }
-    /// A full Agent can discover all permitted applications. Keep operator-only
-    /// selectors, Code Mode and remote management peers out of defaults, and
-    /// don't silently open another user's shared workspace.
+    /// Resolve startup tools from the Agent and current grants, never from a
+    /// Session. Only full mode follows new publications without an explicit choice.
     pub(super) fn default_choices(&self, agent: &Value) -> R<Value> {
-        let saved = agent
+        let mut choices = agent
             .get("default_selection")
             .cloned()
             .unwrap_or_else(|| json!([]));
-        if !full(agent) {
-            return Ok(saved);
+        let grants = self.tool_overrides(agent)?;
+        let auto = full(agent);
+        if !auto
+            && !grants.iter().any(|((key, _), state)| {
+                state == "allow" && !matches!(key.as_str(), "admin" | "builtin")
+            })
+        {
+            return Ok(choices);
         }
-        let rows = self.capability_rows(agent, false)?;
-        let mut choices = vec![];
-        for row in array(&rows) {
-            if row["management"] == true
-                || matches!(
-                    row["app"].as_str(),
-                    Some("code-mode" | "remote-agent" | "oic")
-                )
-            {
-                continue;
-            }
-            if row["kind"] == "workspace" && !access::private_workspace(row) {
-                if let Some(explicit) = array(&saved).find(|s| s["ref"] == row["ref"]) {
-                    choices.push(explicit.clone());
+        let saved = &agent["default_selection"];
+        if auto {
+            choices = json!([]);
+        }
+        // Live, authorized members only. In full mode management surfaces and
+        // shared workspaces still need an explicit Agent choice or grant.
+        for row in array(&self.capability_rows(agent, false)?) {
+            let key = string(row, "ref")?;
+            if auto {
+                let explicit = row["management"] == true
+                    || matches!(
+                        row["app"].as_str(),
+                        Some("code-mode" | "remote-agent" | "oic")
+                    )
+                    || row["kind"] == "workspace" && !access::private_workspace(row);
+                if !explicit {
+                    choices.as_array_mut().unwrap().push(json!({"ref":key}));
+                    continue;
                 }
-                continue;
+                if let Some(item) = array(saved).find(|s| s["ref"] == key) {
+                    choices.as_array_mut().unwrap().push(item.clone());
+                }
             }
-            choices.push(json!({"ref":row["ref"]}));
+            for op in array(&row["actions"]) {
+                let action = string(op, "id")?;
+                if grants
+                    .get(&(key.to_owned(), action.to_owned()))
+                    .is_some_and(|s| s == "allow")
+                {
+                    install::extend(&mut choices, key, action)?;
+                }
+            }
         }
-        Ok(Value::Array(choices))
+        Ok(choices)
     }
 
     /// A database marker covers upgrades, restarts and the deletion of the

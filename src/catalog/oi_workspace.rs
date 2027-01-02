@@ -740,8 +740,7 @@ impl Catalog {
         self.merge_pinned_oi(&self.get_agent(owner, admin, agent_id)?, pinned)
     }
 
-    /// A persisted Session remains conversational if its OI selection is lost.
-    /// Selecting a new Workspace or authorizing a call always uses the strict path.
+    /// A missing publication must not prevent the Agent from responding.
     pub fn run_tools(
         &self,
         owner: &str,
@@ -762,7 +761,11 @@ impl Catalog {
         let (mut tools, diagnostic) = if let Some(pins) = record["oi_bindings"].as_array() {
             self.restore_selection(&agent, pins, record["workspace_diagnostic"].as_str())
         } else {
-            self.project_selection(&agent, record, false)
+            self.project_selection(
+                &agent,
+                &json!({"selection": self.default_choices(&agent)?}),
+                false,
+            )
         }?;
         self.filter_policy(owner, agent_id, tools.as_array_mut().unwrap())?;
         Ok((tools, diagnostic))
@@ -1003,81 +1006,11 @@ impl Catalog {
             }
             self.validate_additions(a, defaults, &old["default_selection"], false)?;
             if array(defaults).next().is_some() && old["default_selection"] != *defaults {
-                let (tools, _) =
-                    self.project_selection(a, &json!({"selection":defaults}), false)?;
-                if array(&tools).any(|t| {
-                    t["binding"]["manager"] == true || t["binding"]["host_manager"] == true
-                }) {
-                    return Err("forbidden: management requires explicit Session opt-in".into());
-                }
+                // Validate target collisions before committing the Agent configuration.
+                self.project_selection(a, &json!({"selection": defaults}), false)?;
             }
         }
         Ok(())
-    }
-
-    pub fn prepare_selection(
-        &self,
-        agent: &Value,
-        previous: Option<&Value>,
-        input: &Value,
-    ) -> R<Value> {
-        if [
-            "workspaces",
-            "workspace",
-            "services",
-            "capability_access",
-            "_selection_version",
-            "allowed_selection",
-            "default_selection",
-        ]
-        .iter()
-        .any(|k| input.get(*k).is_some())
-        {
-            return Err("invalid: use selection for Session capabilities".into());
-        }
-        let selection = input
-            .get("selection")
-            .or_else(|| {
-                previous
-                    .filter(|p| !modes::full(agent) || Self::fixed_access(&Value::Null, p))
-                    .and_then(|p| p.get("selection"))
-            })
-            .cloned()
-            .map(Ok)
-            .unwrap_or_else(|| self.default_choices(agent))?;
-        validate_choices(&selection)?;
-        let old = previous.unwrap_or(&Value::Null);
-        // A stale default can lose individual actions without blocking chat.
-        // A user adding a new selection must pick currently allowed actions.
-        if input.get("selection").is_some() {
-            self.validate_additions(agent, &selection, &old["selection"], false)?;
-        }
-        let result = json!({"selection":selection});
-        if selection.as_array().is_some_and(|v| !v.is_empty()) {
-            self.project_selection(agent, &result, previous.is_none())?;
-        }
-        Ok(result)
-    }
-
-    pub fn preview_selection(
-        &self,
-        agent: &Value,
-        previous: Option<&Value>,
-        body: &Value,
-    ) -> R<Value> {
-        let selected = self.prepare_selection(agent, previous, body)?;
-        let (mut tools, _) = self.project_selection(agent, &selected, previous.is_none())?;
-        self.filter_policy(
-            string(agent, "owner")?,
-            string(agent, "id")?,
-            tools.as_array_mut().unwrap(),
-        )?;
-        if body.get("selection").is_some()
-            || previous.is_some_and(|s| Self::fixed_access(&Value::Null, s))
-        {
-            Self::restrict_access(tools.as_array_mut().unwrap());
-        }
-        Ok(tools)
     }
 
     pub(super) fn recheck_oi(&self, agent: &Value, old: &Value) -> R<Value> {
@@ -1150,9 +1083,6 @@ impl Catalog {
             return Err(errors.join("; "));
         }
         let mut result = deduplicate(result)?;
-        if Self::fixed_access(&Value::Null, record) {
-            Self::restrict_access(&mut result);
-        }
         require_targets(&mut result, !errors.is_empty());
         Ok((
             Value::Array(result),
@@ -1282,13 +1212,15 @@ mod tests {
         let selection =
             json!({"selection":[{"ref":catalog.capability_rows(&auto, false).unwrap()[0]["ref"]}]});
         let directory = |a: &Value, selected: &Value| {
-            catalog.preview_selection(a, None, selected).map(|tools| {
-                json!(
-                    array(&tools)
-                        .filter(|t| t["source"] == "oi")
-                        .collect::<Vec<_>>()
-                )
-            })
+            catalog
+                .project_selection(a, selected, true)
+                .map(|(tools, _)| {
+                    json!(
+                        array(&tools)
+                            .filter(|t| t["source"] == "oi")
+                            .collect::<Vec<_>>()
+                    )
+                })
         };
         assert_eq!(array(&directory(&auto, &selection).unwrap()).count(), 11);
         let mut explicit = json!({"id":"explicit","owner":"user"});
@@ -1323,9 +1255,12 @@ mod tests {
             .unwrap();
         let selected = json!({"selection":[{"ref":"office:digest:one"}]});
         let agent = catalog.get_agent("owner", false, "assistant").unwrap();
-        assert!(catalog.preview_selection(&agent, None, &selected).is_err());
+        assert!(catalog.project_selection(&agent, &selected, true).is_err());
+        let mut stale = agent.clone();
+        stale["default_selection"] = selected["selection"].clone();
+        let frozen = catalog.freeze_selection(&stale).unwrap();
         let (tools, reason) = catalog
-            .run_tools("owner", false, "assistant", &selected)
+            .run_tools("owner", false, "assistant", &frozen)
             .unwrap();
         assert!(reason.is_some());
         assert!(array(&tools).all(|t| t["source"] != "oi"));

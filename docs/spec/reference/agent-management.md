@@ -164,11 +164,13 @@ WebUI 修改任一段指令时默认勾选「同步到进行中的运行」。�
 
 <a id="selection"></a>
 
-## WebUI、HTTP 与会话选择
+## WebUI、HTTP 与 Agent 工具配置
 
 `POST /api/agents` 与 `PATCH /api/agents/{id}` 接受顶层 `capability_mode` 和 [`work_mode`](#work-mode)。切换全量保留原手动配置，切回自定义后恢复。全量详情附加只读的 `effective_default_selection` 和 `effective_self_management`，与原配置分开展示。重置为标准会重建工具、自改策略与初始装配，清除手动配置，不能同时提交自定义选择。
 
-`allowed_selection` 提供已配置的可选范围，实际使用还要核对[此 Agent 的工具权限](agent-access.md)。`default_selection` 供新会话和自动管理的聊天使用。已有工作会话以及显式选过的聊天保留其 `selection`，包括空数组。读取会话修订后以完整选择及 `expected_revision` 更新。冲突先重读，不能用筛选后的部分候选覆盖全集。撤权立即限制新派发，刷新目录不会扩大已有会话的选择。
+`allowed_selection` 限定允许的范围，`default_selection` 决定每次运行自动加载的工具。显式放行且当前可用的外部操作也随 Agent 加载。实际默认项有变化时，详情提供只读的 `effective_default_selection`。授权以[此 Agent 的工具权限](agent-access.md)和 OIS 当前发布为准。
+
+同一 Agent 的所有新旧 Session、Matter、原生单聊和 Chat 都在每次 Run 开始时读取同一份配置。会话创建、修改和分支接口不接受工具选择。更新在下一次 Run 或显式刷新工具时生效。撤权立即限制新派发。Run 保留已确定的工具与目标，历史快照不能授予访问权。
 
 “与 Agent 讨论”按目标筛选可用助手。查询 `GET /api/management-candidates` 时使用 `action=preview&resource=agent&operation=create` 或 `action=preview&resource=agent&operation=update&agent_id=…&field=…`。查询列表使用 `action=inspect&resource=agent`。草稿由用户确认后再发送。
 
@@ -199,7 +201,8 @@ WebUI 修改任一段指令时默认勾选「同步到进行中的运行」。�
 
 ## 已有数据
 
-- 首次升级按数据库标记迁移活跃定义和单机 HOME 的 Agent 声明。原 Agent 设为自定义，旧版未校验的同名元数据不产生授权，移除退役的自身工具绑定。保留 ID、来源、已授权字段、指令、模型、会话和显式选择。未开启自改的原 Agent 保持只读。新增加的基础工具在组装时按当前策略计算，不覆盖原有工具绑定、管理员禁用项或业务数据。
+- 升级时一次性移除历史会话上的工具选择及其修订标记，保留消息、关联关系和历史 Run。旧会话单独选择或清空的工具不会写回 Agent。
+- 首次升级按数据库标记迁移活跃定义和单机 HOME 的 Agent 声明。原 Agent 设为自定义，旧版未校验的同名元数据不产生授权，移除退役的自身工具绑定。保留 ID、来源、已授权字段、指令、模型、会话和 Agent 上的显式选择。未开启自改的原 Agent 保持只读。新增加的基础工具在组装时按当前策略计算，不覆盖原有工具绑定、管理员禁用项或业务数据。
 - 历史修订用于审计，恢复时剔除失效绑定。对于单机 HOME，待应用文件和已生效定义分别转换。无效文件留给操作者修复。项目工作区的同名文件不会改变 RA 配置。
 - 联合部署的旧发布策略需在切换前离线运行 [迁移脚本](../../../scripts/migrate_management.py)，先检查计划，备份并验证后应用。外部 OIS 由管理方同步修改发布范围。旧工具名、旧远程成员与逻辑文件维护服务没有运行时转发。
 

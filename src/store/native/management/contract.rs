@@ -46,7 +46,7 @@ pub(crate) fn management_schema(action: &str, fixed: bool) -> anyhow::Result<Val
         ("preview", false) => (
             "resource operation",
             "target desired revision routing_cases",
-            "Plan a change, without applying it. For agent creation supply desired.name, optional description, model and capabilities (array of needs). For session creation target is the Agent. Review missing/choices before applying.",
+            "Plan a change, without applying it. For agent creation supply desired.name, optional description, model and capabilities (array of needs). For session creation target the Agent and optionally supply desired.title. To rename a session target the Session and supply only desired.title. Review missing/choices before applying.",
         ),
         ("apply", false) => (
             "plan_ref",

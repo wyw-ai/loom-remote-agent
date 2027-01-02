@@ -273,25 +273,6 @@ fn matches_workspace(tool: &Value, project: &Value) -> bool {
         && workspace["workspace_ref"] == project["workspace_ref"]
 }
 
-fn selected_in_session(tool: &Value, session: &Value) -> bool {
-    tool["source"] != "oi"
-        || session["selection"].as_array().is_some_and(|choices| {
-            choices.iter().any(|item| {
-                item["ref"].is_string()
-                    && item["ref"] == tool["capability_ref"]
-                    && item.get("actions").is_none_or(|actions| {
-                        actions
-                            .as_array()
-                            .is_some_and(|ops| ops.contains(&tool["binding"]["member"]))
-                    })
-            })
-        })
-}
-
-fn retain_session_choices(tools: &mut Vec<Value>, session: &Value) {
-    tools.retain(|tool| selected_in_session(tool, session));
-}
-
 fn result_budget(w: &Work, call: &Value) -> usize {
     let batch = call["batch_size"].as_u64().unwrap_or(1).max(1) as usize;
     let allowance = context::context_limit(&w.run["agent_snapshot"]) as usize / 8 / batch;
@@ -299,9 +280,6 @@ fn result_budget(w: &Work, call: &Value) -> usize {
 }
 
 fn search(app: &App, w: &Work, directory: &[Value], call: &Value) -> Result<Value> {
-    let current = app
-        .db
-        .get(s(&w.run, "owner")?, "session", s(&w.run, "session_id")?)?;
     let value = app
         .catalog
         .run_tools(s(&w.run, "owner")?, false, s(&w.run, "agent_id")?, &w.run)
@@ -326,11 +304,6 @@ fn search(app: &App, w: &Work, directory: &[Value], call: &Value) -> Result<Valu
                         })
                 });
             }
-            retain_session_choices(
-                tools,
-                &crate::catalog::Catalog::effective_session(&w.run, &current)
-                    .map_err(anyhow::Error::msg)?,
-            );
             let mut page = discovery::search_page(
                 directory,
                 tools,
@@ -547,15 +520,6 @@ async fn invoke(app: &App, w: &Work, dir: &[Value], call: &Value) -> Result<Valu
         if call["entry"]=="direct" && tool["source"]=="oi" && tool["binding"]["workspace"].is_object() && tool["direct"]!=true {
             bail!("direct access to this workspace tool is disabled")
         }
-        let app_direct = call["entry"]=="direct" && tool["source"]=="oi"
-            && dir.iter().any(|t| t["id"]==id && discovery::native_app(t));
-        if app_direct {
-            let current=app.db.get(owner,"session",sid)?;
-            let current=crate::catalog::Catalog::effective_session(&w.run,&current).map_err(anyhow::Error::msg)?;
-            if !selected_in_session(&tool, &current) {
-                bail!("forbidden: capability no longer selected in this session")
-            }
-        }
         let args=&call["arguments"];
         // Authorization uses the live grant. A work-mode change affects new
         // Runs and must not replace the signature offered to this model.
@@ -703,24 +667,6 @@ async fn invoke(app: &App, w: &Work, dir: &[Value], call: &Value) -> Result<Valu
 #[cfg(test)]
 mod alias_tests {
     use super::*;
-
-    #[test]
-    fn discovery_drops_revoked_project_and_action_refs() {
-        let tools = vec![
-            json!({"source":"oi","capability_ref":"x","binding":{"member":"read"}}),
-            json!({"source":"oi","capability_ref":"x","binding":{"member":"write"}}),
-            json!({"source":"oi","capability_ref":"y","binding":{"member":"read"}}),
-            json!({"source":"builtin"}),
-        ];
-        let mut current = tools.clone();
-        retain_session_choices(
-            &mut current,
-            &json!({"selection":[{"ref":"x","actions":["read"]}]}),
-        );
-        assert_eq!(current, vec![tools[0].clone(), tools[3].clone()]);
-        retain_session_choices(&mut current, &json!({"selection":[]}));
-        assert_eq!(current, vec![tools[3].clone()]);
-    }
 
     #[test]
     fn public_names_are_unambiguous_and_raw_ids_are_not_an_alternate_spelling() {

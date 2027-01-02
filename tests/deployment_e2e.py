@@ -147,8 +147,8 @@ def scenario(bundle, root):
 
         def manager(aid):
             choice = [{"ref": remote["ref"]}]
-            api("agents", {"id": aid, "allowed_selection": choice, "default_selection": []})
-            return api("sessions", {"agent_id": aid, "selection": choice})["id"]
+            api("agents", {"id": aid, "allowed_selection": choice, "default_selection": choice})
+            return api("sessions", {"agent_id": aid})["id"]
 
         sid = manager("manager")
 
@@ -314,7 +314,6 @@ def scenario(bundle, root):
             deploy.launch(args, stack)
             first = choices(1)
             reuse_oi()
-            revision = api("agents/assistant")["revision"]
             (manager,) = api("workspace-managers")
             prefix = (
                 "workspace-managers/"
@@ -339,21 +338,19 @@ def scenario(bundle, root):
                 first["local"] == projects["local"]
                 and first["local"] != projects["two"]
             )
-            parallel = api(
-                "sessions",
-                {"agent_id": "assistant", "selection": [{"ref": p["ref"]} for p in projects.values()]},
-            )
-            assert len(parallel["selection"]) == 2
-            for name, project in projects.items():
-                single = api(
-                    "sessions", {"agent_id": "assistant", "selection": [{"ref": project["ref"]}]}
-                )
+            both = [{"ref": p["ref"]} for p in projects.values()]
+            configured = api("agents/assistant", {"default_selection": both}, method="PATCH")
+            revision = configured["revision"]
+            parallel = api("sessions", {"agent_id": "assistant"})
+            assert "selection" not in parallel
+            for name in projects:
+                single = api("sessions", {"agent_id": "assistant"})
                 cmd = (
                     f"[IO.File]::WriteAllText((Join-Path $PWD 'proof.txt'), '{name}')"
                     if os.name == "nt"
                     else f"printf '{name}' > proof.txt"
                 )
-                result = invoke(single["id"], "exec_command", {"cmd": cmd})
+                result = invoke(single["id"], "exec_command", {"target": targets[name], "cmd": cmd})
                 assert result["exit_code"] == 0, result
             for name in reversed(projects):
                 assert (
@@ -372,9 +369,7 @@ def scenario(bundle, root):
                 {"workspace_id": projects["two"]["workspace_ref"]},
             )
             assert choices(1) == first
-            selected = api(
-                "agents/assistant/tools/preview", {"session_id": parallel["id"]}
-            )
+            selected = api("agents/assistant/tools")
             assert not any(t.get("target") == targets["two"] for t in selected)
             assert (
                 invoke(parallel["id"], "read_file", {"target": targets["local"], "path": "proof.txt"})["text"]

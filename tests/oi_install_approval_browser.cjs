@@ -17,9 +17,11 @@ const [base, session, call, sha] = process.argv.slice(2);
     await page.locator('#credential-save').click();
     await page.locator('#credential-dialog').waitFor({state: 'hidden'});
     await page.locator('#thread-avatar-button').click();
-    await page.getByRole('tab', {name:'工作区与服务'}).click();
+    await page.getByRole('tab', {name:'外部能力'}).click();
+    const manager = page.locator('.cap-row').filter({has:page.locator('[data-action=plan_install]')});
+    await manager.locator('.cap-details').click();
     for (const name of ['plan_install','install_app','list_apps']) {
-      const action = page.getByRole('checkbox',{name,exact:true});
+      const action = manager.locator('[data-action=' + name + '] input[data-col=default]');
       await action.waitFor();
       assert.equal(await action.isChecked(),name!=='list_apps');
     }
@@ -31,10 +33,11 @@ const [base, session, call, sha] = process.argv.slice(2);
     assert.ok((await value('packages')).includes(sha));
     assert.match(await value('actions'), /browser_create_session/);
     assert.match(await value('actions'), /browser_open_tab/);
-    assert.equal(await value('scope'), 'primary / ' + session);
+    assert.equal(await value('scope'), 'primary');
+    await page.locator('#desk-dialog').getByText(/会话、事项均可使用/).waitFor();
     await button('确认批准').waitFor();
     assert.deepEqual(errors, []);
-    console.log('Verified WebUI device action selection, package, digest and Agent/Session approval scope');
+    console.log('Verified WebUI device action selection, package, digest and Agent approval scope');
   } finally {
     await browser.close();
   }

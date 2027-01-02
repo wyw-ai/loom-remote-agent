@@ -119,7 +119,7 @@ def main():
         assert other_device["ref"] == device["ref"]
         assert not any(p["host"] == device["host"] for p in api("agents/other/workspaces"))
         try:
-            api("sessions",{"agent_id":"other","selection":[w]})
+            api("agents/other", {"default_selection": [w]}, "PATCH")
         except HTTPError as exc:
             assert exc.code == 403, exc.code
         else:
@@ -131,15 +131,15 @@ def main():
         choice = {"ref": w["ref"], "actions":[read]}
         api("agents/other", {"allowed_selection":[choice],"default_selection":[choice]}, "PATCH")
         second = api("sessions", {"agent_id":"other"})
-        assert second["selection"] == [choice]
+        assert "selection" not in second and api("agents/other")["default_selection"] == [choice]
         assert not api("agents/other").get("grants", {}).get("device_apps")
         assert api("agents/other/workspaces")[0]["actions"] == ["read_file"]
         assert proof in str(smoke.invoke(second["id"], "read_file", {"target":device["target"],"path":"probe.txt"})[0]["result"])
         api("agents/other", {"allowed_selection":[],"default_selection":[]}, "PATCH")
         assert api("agents/other/workspaces") == []
         assert any(row["ref"] == w["ref"] for row in api("agents/other/workspaces?all=true"))
-        assert api("sessions/"+old["id"]).get("selection")==old.get("selection")
-        assert w in api("sessions/"+sid)["selection"]
+        assert all("selection" not in api("sessions/" + s) for s in (old["id"], sid))
+        assert w in api("agents/assistant")["default_selection"]
         print("PASS shared account device, independent grant, read, revoke, session persistence and local limits")
         steps = [("read_file",{"target":device["target"],"path":"probe.txt"}),
                  ("code_exec",{"code":"return tools.call('read_file',{target=" + json.dumps(device["target"]) + ",path='probe.txt'}).structuredContent.text"})]
