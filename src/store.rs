@@ -18,6 +18,7 @@ mod dispatch;
 mod extensions;
 mod local_bus;
 mod local_management;
+mod login_authority;
 pub(crate) mod matter;
 mod models;
 pub(crate) mod native;
@@ -77,6 +78,7 @@ impl From<serde_json::Error> for StoreError {
 #[derive(Clone)]
 pub struct Store {
     db: Arc<Mutex<Connection>>,
+    instance: Arc<std::sync::OnceLock<String>>,
     // A per-process scan cursor is enough. Queue ownership and admission
     // continue to be transactional and shared across replicas.
     matter_cursor: Arc<Mutex<String>>,
@@ -496,6 +498,7 @@ impl Store {
         Ok(Self {
             journal,
             db: Arc::new(Mutex::new(c)),
+            instance: Arc::default(),
             matter_cursor: Arc::default(),
             catalog: None,
         })
@@ -512,7 +515,10 @@ impl Store {
         f(&c)
     }
     pub fn instance_id(&self) -> Result<String> {
-        self.tx(|c| {
+        if let Some(id) = self.instance.get() {
+            return Ok(id.clone());
+        }
+        let id: String = self.tx(|c| {
             c.execute(
                 "INSERT OR IGNORE INTO instance_settings(name,value) VALUES('instance_id',?)",
                 [Uuid::new_v4().to_string()],
@@ -522,7 +528,8 @@ impl Store {
                 [],
                 |r| r.get(0),
             )?)
-        })
+        })?;
+        Ok(self.instance.get_or_init(|| id).clone())
     }
     fn tx<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let mut c = self

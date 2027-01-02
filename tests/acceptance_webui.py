@@ -271,7 +271,7 @@ class WebUi(unittest.TestCase):
             loom.api("POST", "agents", {"id": "reader", "tools": []})
             fixed = {"remote_agent." + action for action in
                      ["inspect", "access", "preview", "apply", "dispatch", "control", "track"]}
-            fixed.update({"sessions.history", "events.search", "write_note", "search_notes",
+            fixed.update({"send_direct_message", "sessions.history", "events.search", "write_note", "search_notes",
                           "read_note", "ask_user", "set_wakeup"})
             self.assertEqual({t["id"] for t in loom.api("GET", "agents/reader/tools")}, fixed)
             options = loom.api("GET", "agents/reader/tool-options")

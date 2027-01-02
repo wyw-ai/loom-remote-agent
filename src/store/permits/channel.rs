@@ -26,7 +26,8 @@ pub(super) fn origin(c: &Connection, run: &Value) -> Result<Option<Value>> {
     {
         return Ok(Some(
             json!({"source": event["source"].as_str().unwrap_or("user"),
-            "conversation":run["session_id"],"event":eid,"message":eid,"single":true,"native":true}),
+            "conversation":run["session_id"],"event":eid,"message":eid,"single":true,"native":true,
+            "may_manage":login_authority::can_manage(c,field(run,"owner")?,&event)?}),
         ));
     }
     let m = &event["metadata"];

@@ -126,6 +126,9 @@ impl Store {
             if o["single"] != true {
                 return Err(conflict("wait for an unambiguous message"));
             }
+            if action != "acquire" && o["may_manage"] == false {
+                return Err(conflict("the sender cannot change Agent rules; ask an RA administrator"));
+            }
             o["session_id"] = run["session_id"].clone();
             let old = current(c, owner, agent, BEHAVIOR, text)?;
             let result = if action == "acquire" {

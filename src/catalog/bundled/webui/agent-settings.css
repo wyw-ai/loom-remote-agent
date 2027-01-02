@@ -223,6 +223,10 @@
 }
 .as-access-filters :is(input,select) { min-width: 0; font-size: var(--text-sm); }
 .as-access-filters [role=status] { grid-column: 1 / -1; max-height: 5em; overflow: auto; }
+.as-actor { font-size: var(--text-sm); min-width: 0; }
+.as-actor summary { cursor: pointer; width: fit-content; }
+.as-actor :is(small, code) { display: block; margin-block: .6em; overflow-wrap: anywhere; }
+.as-actor code { user-select: all; }
 .as-grants { gap: 0; }
 .as-grant {
   grid-template-columns: minmax(0,1fr) auto;

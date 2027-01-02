@@ -388,9 +388,19 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
     for (const [state,label] of states) filter.add(new Option(label, state));
     const filters = node('div','as-access-filters');
     filters.append(search,kind,filter,notice);
+    const identity = node('details','as-actor');
+    identity.hidden = true;
+    const reference = node('code');
+    const copy = button('复制身份', async () => {
+      try {
+        await navigator.clipboard.writeText(reference.textContent);
+        notice.textContent = '已复制 Agent 身份。';
+      } catch { notice.textContent = '请选中身份文本后复制。'; }
+    },'desk-button');
+    identity.append(node('summary','','Agent 身份'), node('small','','同一 Agent 在各个会话和事项中使用这个身份。人物关系与信任不会改变授权。'), reference, copy);
     bar.append(summary, refresh, add);
     box.append(bar, node('small', '', '行为由模型理解并遵循，工具由系统在调用时检查。更改立即生效，适用于此 Agent 的所有会话和事项。'),
-      composer, filters, list);
+      identity, composer, filters, list);
     let busy = false, entries = [];
     function setBusy(value) {
       busy = add.disabled = refresh.disabled = composer.inert = list.inert = value;
@@ -549,6 +559,8 @@ window.LoomAgentSettings = function({agent, actor, client, node, read, initial =
           request(path), request('access-requests?agent_id=' + encodeURIComponent(agent.id)),
         ]);
         if (signal.aborted) return;
+        identity.hidden = !(records.actor?.issuer && records.actor?.subject);
+        reference.textContent = identity.hidden ? '' : JSON.stringify(records.actor);
         entries = [];
         for (const call of calls) {
           if (call.agent_id !== agent.id || !call.id || call.access_review?.actions?.length !== 1 || !call.arguments) continue;

@@ -9,6 +9,8 @@ pub struct Identity {
     pub owner: String,
     pub subject: Option<String>,
     pub source_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     #[serde(default)]
     pub admin: bool,
     #[serde(default)]
@@ -74,6 +76,7 @@ pub struct Config {
     pub workers: usize,
     pub lease_seconds: i64,
     pub tokens: BTreeMap<String, Identity>,
+    pub loom_login: Option<crate::api::loom_login::Login>,
     pub models: BTreeMap<String, Provider>,
     pub default_model: Option<String>,
     pub max_rounds: Option<u64>,
@@ -205,6 +208,11 @@ impl Config {
         Ok(Self {
             home,
             bind,
+            loom_login: if matches!(role.as_str(), "api" | "all") {
+                crate::api::loom_login::Login::from_env(&tokens)?
+            } else {
+                None
+            },
             role,
             tokens,
             models,

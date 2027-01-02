@@ -69,6 +69,7 @@ fn open_app(home: &Path, endpoint: &str) -> App {
         role: "all".into(),
         workers: 1,
         lease_seconds: 10,
+        loom_login: None,
         tokens: BTreeMap::new(),
         models: BTreeMap::new(),
         default_model: Some("chat".into()),

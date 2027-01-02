@@ -32,6 +32,18 @@ impl Store {
         })
     }
 
+    // Only one callback may redeem a pending login, even across API replicas.
+    pub(crate) fn consume_loom_login(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        self.tx(|c| {
+            Ok(c.query_row(
+                "DELETE FROM webui_logins WHERE id=? AND expires>unixepoch() RETURNING binding",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?)
+        })
+    }
+
     pub(crate) fn revoke_webui_login(&self, id: &str) -> Result<()> {
         self.tx(|c| {
             c.execute("DELETE FROM webui_logins WHERE id=?", [id])?;

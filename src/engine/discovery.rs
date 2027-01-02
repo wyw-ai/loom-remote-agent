@@ -411,7 +411,7 @@ pub(super) fn host_schema(directory: &[Value]) -> Value {
         .remove("anyOf");
     provider["parameters"]["required"] = json!(["query"]);
     provider["parameters"]["properties"]["query"]["description"] =
-        json!("填一个组名、英文关键词或操作名，例如 work、memory 或 read_file。");
+        json!("填一个组名、英文关键词或操作名，例如 work、file 或 read_file。");
     provider["description"] = json!(description);
     provider["parameters"]["properties"]["limit"]["maximum"] = json!(MAX_HOST_RESULTS);
     provider["parameters"]["properties"]["limit"]["default"] = json!(MAX_HOST_RESULTS);

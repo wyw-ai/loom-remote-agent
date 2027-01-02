@@ -40,6 +40,7 @@ RA 的主干构建、DevOps 签收与滚动更新见[更新目标](goals/project
 | 改了系统指令、工具或 Skill，怎样让当前 Run 用到？ | [刷新范围与参数](reference/agent-management.md#refresh-context) · [请求边界与历史追溯](architecture/runtime.md#run-tool-refresh) |
 | Agent 如何在新设备装上应用并立即使用？ | [Windows 首次接入到 Browser 打开网页](goals/oi-http-workspaces.md#windows-bundle) · [授权与时序](architecture/oi-integration.md#install-and-use) · [刷新工具](reference/oi-http-workspaces.md#refresh-tools) |
 | RA 如何调用 OI，外部应用又怎样交办给 Agent？ | [目标架构与 OIC SDK 分工](architecture/oi-integration.md) · [存储与事务](architecture/oi-integration.md#storage) · [工具回执](architecture/oi-integration.md#outbound) · [Agent 入口收件](architecture/oi-integration.md#inbound) · [跨仓验收](goals/project.md#oi-interop) |
+| 如何登录 RA、识别当前用户和 Agent？ | [Loom 登录与本地授权](reference/loom-login.md) · [行为规则和信任](reference/agent-access.md) |
 | 如何辨认实际调用者、被代表方与最初发起者？ | [ActorRef 与 InvocationContext 目标契约](architecture/oi-integration.md#actor-identity) · [跨副本与撤权验收](goals/project.md#actor-tests) |
 | 谁执行 `code_exec`，组合跨 OIS 工具时由谁审批？怎样让另一个 Session 复用程序？ | [Code Mode 委托与程序发布](architecture/oi-integration.md#code-mode) · [联验](goals/project.md#code-mode-acceptance) |
 | 新 Agent 只有 OIS 接入信息，如何发现已有能力、补齐缺项并交给应用接管？ | [接入与自更新验收](goals/oi-http-workspaces.md#bootstrap-capability) · [职责分工](architecture/oi-integration.md#bootstrap-capability) · [目录与受托安装](reference/oi-http-workspaces.md#bootstrap-capability) · [跨 OIS 结果共享](architecture/oi-integration.md#paired-results) |

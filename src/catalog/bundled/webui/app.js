@@ -20,11 +20,18 @@
   const prompt = el('prompt');
   const dialog = el('credential-dialog');
   const remember = el('remember-device');
+  const loomLogin = el('loom-login');
+  const loomOption = el('loom-login-option');
   const logins = window.BroadcastChannel ? new BroadcastChannel('loom-webui-login') : null;
   if (!window.isSecureContext) {
     remember.checked = false;
     remember.disabled = true;
     remember.nextElementSibling.textContent = '使用 HTTPS 后可保持登录';
+  } else {
+    fetch('/api/loom-login/status', {mode:'same-origin', credentials:'omit', redirect:'error', cache:'no-store'})
+      .then(res => res.ok && res.json())
+      .then(status => { loomOption.hidden = status?.enabled !== true || status.origin !== location.origin; })
+      .catch(() => {}); // The standalone login remains available.
   }
   const messages = el('messages');
   const scroll = el('conversation-scroll');
@@ -230,7 +237,7 @@
     if (login?.restoring) cancelLogin();
     credentialsError();
     if (!dialog.open) dialog.showModal();
-    el('token-input').focus();
+    (loomOption.hidden ? el('token-input') : loomLogin).focus();
   }
 
   async function readLoginData(candidate, path) {
@@ -373,7 +380,15 @@
     el('composer-area').hidden = !account;
     el('new-agent').disabled = !!account?.creating;
     el('logout').hidden = !account;
-    el('connection-state').textContent = account ? account.identity.owner : '连接账户';
+    const who = account?.identity;
+    el('connection-state').textContent = who ? who.display_name || who.subject || who.owner : '连接账户';
+    const identity = el('credential-identity');
+    identity.hidden = !who;
+    identity.textContent = who ? [
+      '登录主体　' + (who.subject || who.owner) + ' · ' + (who.admin ? '管理员' : '用户'),
+      '所属账户　' + who.owner,
+      ...(who.actor ? [(who.loom_login ? 'Loom 主体　' : 'RA 主体　') + who.actor.subject, '发行方　' + who.actor.issuer] : []),
+    ].join('\n') : '';
     el('work-return').hidden = !ownsInbox() || (work ? workspace.agent.work_mode === 'matter' :
       workspace?.agent.work_mode !== 'matter' && !thread?.session.work_session);
     el('work-return').textContent = work ? '返回会话' : '返回单聊';
@@ -2677,6 +2692,7 @@
       const old = disconnectedDrafts;
       let chatDrafts;
       if (old && old.identity.owner === identity.owner && old.identity.subject === identity.subject
+          && old.identity.actor?.issuer === identity.actor?.issuer && old.identity.actor?.subject === identity.actor?.subject
           && old.identity.admin === identity.admin) {
         for (const field of ['drafts','emptyDrafts','workDrafts','reading','titles','lastSessions','pending','controls']) candidate[field]=old[field];
         chatDrafts=old.chatDrafts;
@@ -2717,6 +2733,12 @@
     if (current) disconnect();
     if (session && !dialog.open) await connectAccount({session});
   }
+
+  loomLogin.addEventListener('click', () => {
+    if (login || loomOption.hidden || el('logout').disabled) return;
+    try { sessionStorage.setItem('loom.login.return', account ? '' : location.hash); } catch {}
+    location.assign('/api/loom-login/start' + (remember.checked ? '' : '?remember=0'));
+  });
 
   el('credential-form').addEventListener('submit', event => {
     event.preventDefault();
@@ -2891,7 +2913,21 @@
   el('suggested-draft').addEventListener('click', acceptSuggestion);
   drawer(false);
   updateControls();
+  const loginResult = new URLSearchParams(location.search).get('loom_login');
+  if (loginResult) {
+    let fragment = '';
+    try {
+      fragment = sessionStorage.getItem('loom.login.return') || '';
+      sessionStorage.removeItem('loom.login.return');
+    } catch {}
+    history.replaceState(null, '', location.pathname + (fragment.startsWith('#') ? fragment : ''));
+  }
   restoreLogin().then(() => {
+    if (loginResult === 'ok' && account) logins?.postMessage('changed');
+    else if (loginResult) {
+      showCredentials();
+      credentialsError('Loom 登录未完成。请确认账号已获授权，浏览器允许使用 Cookie，然后重试。');
+    }
     if (!account && !login && !dialog.open && ['oi', 'accounts'].includes(new URLSearchParams(location.hash.slice(1)).get('view'))) showCredentials();
   });
 })();

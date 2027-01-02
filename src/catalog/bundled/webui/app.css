@@ -133,6 +133,11 @@ dialog::backdrop { background: var(--scrim); }
 }
 dialog h2 { margin: 16px 0 8px; font-size: 1.25rem; line-height: 1.4; font-weight: 600; }
 #credential-description, #credential-error { margin: 0; color: var(--muted); font-size: var(--text-sm); line-height: 1.65; }
+#credential-identity { margin-top: 12px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--soft); font-size: var(--text-sm); line-height: 1.7; white-space: pre-line; overflow-wrap: anywhere; }
+#loom-login { width: 100%; margin: 18px 0; min-height: var(--control-lg); }
+#loom-login-option span { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: var(--text-xs); }
+#loom-login-option span::before, #loom-login-option span::after { content: ""; height: 1px; background: var(--line); flex: 1; }
+#loom-login-option:not([hidden]) ~ .dialog-actions #credential-save { background: var(--soft); color: var(--ink); }
 #credential-form label { display: block; margin: 20px 0 8px; font-size: var(--text-sm); font-weight: 500; }
 #credential-form .remember-login { display: flex; gap: 8px; align-items: center; margin-top: 14px; font-weight: 400; color: var(--secondary); cursor: pointer; }
 #token-input, #new-agent-name { width: 100%; min-height: var(--control-lg); }

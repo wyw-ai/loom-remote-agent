@@ -34,7 +34,7 @@ async function tab(context, url = root) {
 async function noRawCredentials(page) {
   const leaked = await page.evaluate(() => {
     const visible = [document.cookie, JSON.stringify(localStorage), JSON.stringify(sessionStorage)];
-    return visible.some(value => value.includes('user-token') || value.includes('other-token'));
+    return visible.some(value => /user-token|other-token|mapped-token|fixture-secret/.test(value));
   });
   assert.equal(leaked, false, 'A Bearer token was exposed in browser storage');
 }
@@ -115,6 +115,38 @@ async function assertSignedOut(page) {
     await page.reload({ waitUntil: 'networkidle' });
     await assertSignedOut(page);
     console.log('PASS logout survives restart and opt-out limits login to the current page');
+  });
+
+  await withBrowser(async context => {
+    const page = await tab(context, deepLink);
+    const requests = [];
+    page.on('request', request => requests.push(request.url() + JSON.stringify(request.headers())));
+    await page.locator('#empty-action').click();
+    await page.locator('#remember-device').uncheck();
+    await page.locator('#loom-login').click();
+    await page.locator('#session-list .session-button[aria-current][title="Pinned session"]').waitFor();
+    assert.equal(page.url(), deepLink);
+    assert.equal(await page.locator('#connection-state').textContent(), 'Alice');
+    await page.locator('#connection-button').click();
+    const details = await page.locator('#credential-identity').textContent();
+    assert.ok(details.includes('alice-ra') && details.includes('qa') && details.includes(process.env.LOOM_BROWSER_ISSUER));
+    assert.ok(details.includes('用户') && !details.includes('管理员'));
+    assert.ok(requests.some(req => req.startsWith(process.env.LOOM_BROWSER_ISSUER + '/loom-login/authorize?')));
+    assert.ok(!requests.some(req => /mapped-token|fixture-secret|code_verifier/.test(req)));
+    // Chromium accepts Secure cookies on loopback HTTP. Playwright's URL
+    // filter excludes these, so inspect the isolated profile directly.
+    const cookies = await context.cookies();
+    assert.ok(!cookies.some(c => c.name === '__Host-loom-ra-login'));
+    const saved = cookies.find(c => c.name === '__Host-loom-webui');
+    assert.ok(saved?.httpOnly && saved.secure && saved.sameSite === 'Strict');
+    assert.equal(saved.expires, -1);
+    await noRawCredentials(page);
+    const sibling = await tab(context);
+    await sibling.locator(firstAgent).waitFor();
+    assert.equal(await sibling.locator('#connection-state').textContent(), 'Alice');
+    await page.locator('#logout').click();
+    await Promise.all([page, sibling].map(assertSignedOut));
+    console.log('PASS Loom cross-site login, deep link, mapped subject, browser session and logout');
   });
   assert.deepEqual(errors, []);
 })().catch(error => {

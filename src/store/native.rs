@@ -10,7 +10,7 @@ use crate::App;
 use anyhow::{Context, ensure};
 use loom_core::{
     journal::{Journal, Progress},
-    wire::{ActorRef, Envelope, InvocationContext, Peer},
+    wire::{Envelope, InvocationContext, Peer},
 };
 use loom_oic_sdk::{
     Publication,
@@ -63,9 +63,9 @@ pub(super) fn migrate_dispatch_routes(c: &Connection) -> Result<()> {
 // The deploying RA is the issuer. Owner and Agent are independent identifiers:
 // use canonical, unpadded components rather than concatenating display names.
 fn workspace_invocation(deployment: String, run: &Value) -> Result<InvocationContext> {
-    let subject = crate::catalog::workspace_subject(field(run, "owner")?, field(run, "agent_id")?);
     Ok(InvocationContext {
-        caller: ActorRef::new(deployment, subject).map_err(map_err)?,
+        caller: crate::identity::agent(deployment, field(run, "owner")?, field(run, "agent_id")?)
+            .map_err(map_err)?,
         on_behalf_of: None,
         initiator: None,
     })

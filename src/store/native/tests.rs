@@ -18,6 +18,7 @@ fn app(home: &Path) -> App {
         role: "all".into(),
         workers: 1,
         lease_seconds: 120,
+        loom_login: None,
         tokens: BTreeMap::new(),
         models: BTreeMap::new(),
         default_model: None,

@@ -1,6 +1,6 @@
 //! Remember a browser without persisting its original API credential.
 use super::*;
-use axum::http::header;
+use axum::http::{HeaderValue, header};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -18,7 +18,7 @@ fn marker(headers: &HeaderMap) -> Option<&str> {
     headers.get("x-loom-webui")?.to_str().ok()
 }
 
-fn cookie(headers: &HeaderMap) -> Option<&str> {
+pub(super) fn cookie_value<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -26,7 +26,7 @@ fn cookie(headers: &HeaderMap) -> Option<&str> {
         .flat_map(|s| s.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
         .find(|(name, value)| {
-            *name == COOKIE && value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+            *name == key && value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
         })
         .map(|(_, value)| value)
 }
@@ -35,10 +35,17 @@ fn session_id(secret: &str) -> String {
     format!("{:x}", Sha256::digest(secret))
 }
 
+pub(super) fn previous_id(headers: &HeaderMap) -> Option<String> {
+    cookie_value(headers, COOKIE).map(session_id)
+}
+
 // The cookie secret is never written to SQLite. Removing or changing the configured
 // credential (including its privileges) invalidates all of its remembered browsers.
-fn binding(secret: &str, token: &str, who: &Identity) -> [u8; 32] {
+fn binding(app: &App, secret: &str, token: &str, who: &Identity) -> [u8; 32] {
     let mut hash = Sha256::new();
+    if let Some(actor) = app.cfg.loom_login.as_ref().and_then(|l| l.actor(who)) {
+        hash.update(serde_json::to_vec(&actor).expect("serializable actor"));
+    }
     hash.update(secret);
     hash.update(serde_json::to_vec(who).expect("serializable identity"));
     hash.update(token);
@@ -49,10 +56,9 @@ fn resolve<'a>(app: &'a App, secret: &str, id: &str) -> Result<Option<&'a Identi
     let Some(saved) = app.db.webui_binding(id)? else {
         return Ok(None);
     };
-    let identity =
-        app.cfg.tokens.iter().find_map(|(token, who)| {
-            (binding(secret, token, who).as_slice() == saved).then_some(who)
-        });
+    let identity = app.cfg.tokens.iter().find_map(|(token, who)| {
+        (binding(app, secret, token, who).as_slice() == saved).then_some(who)
+    });
     if identity.is_none() && !crate::database::shared() {
         app.db.revoke_webui_login(id)?;
     }
@@ -63,7 +69,7 @@ pub(super) fn authenticate<'a>(
     app: &'a App,
     headers: &HeaderMap,
 ) -> Result<Option<&'a Identity>, ApiError> {
-    let (Some(id), Some(secret)) = (marker(headers), cookie(headers)) else {
+    let (Some(id), Some(secret)) = (marker(headers), cookie_value(headers, COOKIE)) else {
         return Ok(None);
     };
     // An old tab must not submit a draft under a different tab's new account.
@@ -71,6 +77,27 @@ pub(super) fn authenticate<'a>(
         return Ok(None);
     }
     resolve(app, secret, id)
+}
+
+fn session_cookie(secret: &str, age: Option<i64>) -> HeaderValue {
+    let max_age = age.map(|v| format!("; Max-Age={v}")).unwrap_or_default();
+    format!("{COOKIE}={secret}{max_age}; Path=/; HttpOnly; Secure; SameSite=Strict")
+        .parse()
+        .expect("hex session cookie")
+}
+
+pub(super) fn issue(
+    app: &App,
+    previous: Option<&str>,
+    token: &str,
+    who: &Identity,
+    remember: bool,
+) -> Result<(String, HeaderValue), ApiError> {
+    let secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let id = session_id(&secret);
+    app.db
+        .save_webui_login(previous, &id, &binding(app, &secret, token, who), TTL)?;
+    Ok((id, session_cookie(&secret, remember.then_some(TTL))))
 }
 
 pub(super) fn handle(app: &App, headers: &HeaderMap, method: Method) -> Result<Response, ApiError> {
@@ -84,7 +111,7 @@ pub(super) fn handle(app: &App, headers: &HeaderMap, method: Method) -> Result<R
     {
         return Err(ApiError(StatusCode::NOT_FOUND, "WebUI disabled".into()));
     }
-    let current = cookie(headers);
+    let current = cookie_value(headers, COOKIE);
     let previous = current.map(session_id);
     let (session, set_cookie) = match method {
         Method::GET if marker == "restore" => {
@@ -99,15 +126,8 @@ pub(super) fn handle(app: &App, headers: &HeaderMap, method: Method) -> Result<R
         Method::POST if marker == "connect" => {
             let (token, who) = bearer(app, headers)
                 .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "invalid bearer".into()))?;
-            let secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-            let id = session_id(&secret);
-            app.db.save_webui_login(
-                previous.as_deref(),
-                &id,
-                &binding(&secret, token, who),
-                TTL,
-            )?;
-            (Some(id), Some((secret, TTL)))
+            let (id, cookie) = issue(app, previous.as_deref(), token, who, true)?;
+            (Some(id), Some(cookie))
         }
         Method::DELETE => {
             if let Some(id) = previous {
@@ -116,20 +136,15 @@ pub(super) fn handle(app: &App, headers: &HeaderMap, method: Method) -> Result<R
                 }
                 app.db.revoke_webui_login(&id)?;
             }
-            (None, Some((String::new(), 0)))
+            (None, Some(session_cookie("", Some(0))))
         }
         _ => return Err(deny()),
     };
     let mut response = Json(json!({"session":session})).into_response();
     let h = response.headers_mut();
     h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-    if let Some((secret, age)) = set_cookie {
-        h.insert(
-            header::SET_COOKIE,
-            format!("{COOKIE}={secret}; Max-Age={age}; Path=/; HttpOnly; Secure; SameSite=Strict")
-                .parse()
-                .unwrap(),
-        );
+    if let Some(cookie) = set_cookie {
+        h.insert(header::SET_COOKIE, cookie);
     }
     Ok(response)
 }

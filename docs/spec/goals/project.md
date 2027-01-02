@@ -67,6 +67,12 @@ RA 的发行程序可部署 OI 与 RA，也可只部署 RA 并复用独立 OIS�
 
 ## 如何验收这个目标
 
+### 同一位用户与同一个 Agent
+
+用[同一登录服务](../reference/loom-login.md)进入 RA 和 DevOps，核对两边用户主体相同、本地授权各自生效。切换成另一个同名账号，未映射的应用不能登录。两个已登录的人在同一个 Session 提出相同的规则变更，只有管理员的明确指令能生效。普通人仍可继续起草、查询等已允许的任务。即使伪造消息内的角色和姓名，执行端仍以持久化输入核实。另开 Matter 时，Agent 仍是原来的 Agent。
+
+[登录测试](../../../tests/acceptance_loom_login.py)覆盖映射与回调。[分进程测试](../../../tests/acceptance_identity.py)让独立 Worker 处理当前发言人的行为规则与工具审批。Memory 可用时，通过实体与关系按需核对具体领域的信任依据，角色与规则判断不依赖 Memory 在线。用权限完全相同的两个普通账号，向同一个 Agent 提出相同请求，保持问题和角色不变，再对调过往经历。核对实际工具调用与判断是否跟随证据变化，不在测试消息或身份上下文中告知具体记忆工具。
+
 - 断开 OI，在模型可用时仍能创建 Agent、继续纯文本对话并回看历史。请求需要 OI 的操作时，能查到不可用原因，Remote Agent 所在机器上没有发生该操作。
 - 为同一 Agent 配置 Linux 和 Windows 工作区，在已有 Session、新建 Session 和 Matter 分别验证，按[双 Host 验收](oi-http-workspaces.md#environment-targets)用相同工具名区分目标，核对两处同名文件和浏览器操作的实际来源。移除一项后，下一 Run 只使用保留的工作区。旧 Run 仍能查到原来的来源与回执。调整选择不要求升级 RA 或更换 Agent。
 - 用原生调用和 Code Mode 分别调用同一 Action。两次均能从 Run 的 ToolCall 追到 OI 的实际调用及回执。回执重投只使对应的 Run 步骤推进一次。

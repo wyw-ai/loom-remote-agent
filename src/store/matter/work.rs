@@ -447,8 +447,21 @@ impl Store {
             self.receive_in(c, owner, agent, src, &sc, &e, body, rounds)
         })
     }
+    #[cfg(test)]
     pub(crate) fn post_work(
         &self,
+        owner: &str,
+        agent: &str,
+        body: &Value,
+        key: &str,
+        rounds: Option<u64>,
+    ) -> Result<Value> {
+        self.post_work_as(Value::Null, owner, agent, body, key, rounds)
+    }
+
+    pub(crate) fn post_work_as(
+        &self,
+        sender: Value,
         owner: &str,
         agent: &str,
         body: &Value,
@@ -474,6 +487,7 @@ impl Store {
             let event=if let Some(eid)=&prior{load(c,owner,"event",eid)?}else{
                 prompt::agent_for_run(c,owner,agent,None)?;
                 let mut input=json!({"type":"user.message","source":"user","content":content,"_behavior_input":true});
+                if !sender.is_null(){input["_loom_sender"]=sender;}
                 if body.get("reply_to").is_some(){input["reply_to"]=text(body,"reply_to",200)?.into();}
                 let e=create_event(c,owner,input)?;
                 remember(c,owner,&op,Some(key),body,field(&e,"id")?)?;

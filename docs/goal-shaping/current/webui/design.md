@@ -47,3 +47,7 @@
 OI 连接与工作区管理共用一份授权目录。连接页配置接入与授权，工作区页按 Host 管理项目和 App。Agent 设置允许范围与默认项，所有事项和会话统一使用。聊天页可查看工作区目标。目标[能力选择器](../../../spec/goals/webui.md#capability-picker)默认按应用，也可按设备分组，能搜索并选项目、具体实例或指定 Action。两种视图共用一次选择，预览和实际调用使用相同的来源与名称映射。[跨仓验收](../../../spec/goals/oi-http-workspaces.md#app-selection)
 
 [交互和验收](../../../spec/goals/webui.md) · [使用说明](../../../../README.md#浏览器工作台) · [入口与跨副本恢复](../../../spec/architecture/runtime.md#multi-pod)
+
+## 统一身份与授权边界
+
+登录页按配置提供 [Loom 登录](../../../spec/reference/loom-login.md)。让用户知道当前身份、所在应用和实际角色。保留本地入口和现有 Agent 规则页，无需维护额外的会话权限或联系人绑定表。

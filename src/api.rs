@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 mod github_account;
 mod interpret;
+pub(crate) mod loom_login;
 #[cfg(test)]
 mod model_routes_tests;
 pub(crate) mod oi_connect;
@@ -177,6 +178,9 @@ async fn handle(
     }
     if path == oi_connect::devices::DOWNLOAD && method == Method::GET {
         return oi_connect::devices::download().await;
+    }
+    if path.starts_with("/api/loom-login/") {
+        return loom_login::handle(&app, &uri, &headers, method).await;
     }
     if path == "/api/webui/session" {
         return webui_session::handle(&app, &headers, method);
@@ -401,7 +405,10 @@ async fn route(
             )?)
         }
         ("GET", ["identity"]) => Ok(
-            json!({"chat_enabled":!who.source && app.catalog.chat_gateway(o).is_some(),"owner":o,"subject":who.subject.as_deref().unwrap_or(o),"admin":who.admin,"approve":who.approve,"source":who.source}),
+            json!({"chat_enabled":!who.source && app.catalog.chat_gateway(o).is_some(),"owner":o,"subject":who.subject.as_deref().unwrap_or(o),
+                "actor":crate::identity::person(app,who)?,
+                "loom_login":app.cfg.loom_login.as_ref().and_then(|login|login.actor(who)).is_some(),
+                "display_name":who.display_name,"admin":who.admin,"approve":who.approve,"source":who.source}),
         ),
         ("GET", ["catalog", "packages"]) => {
             if !who.admin {
@@ -823,7 +830,8 @@ async fn route(
                     q.get("before").map(String::as_str),
                 )?);
             }
-            let result = db.post_work(
+            let result = db.post_work_as(
+                crate::identity::sender(app, who)?,
                 o,
                 agent,
                 &body,
@@ -957,6 +965,7 @@ async fn route(
             // Server-stamped, derived from credentials, never from rendered message text.
             body.as_object_mut().unwrap().remove("_trusted_origin");
             body.as_object_mut().unwrap().remove("_behavior_input");
+            body.as_object_mut().unwrap().remove("_loom_sender");
             if !who.source
                 && body["source"].as_str().is_none_or(|v| v == "user")
                 && body["type"]
@@ -966,6 +975,7 @@ async fn route(
                 && body["source_session_id"].is_null()
             {
                 body["_behavior_input"] = json!(true);
+                body["_loom_sender"] = crate::identity::sender(app, who)?;
             }
             if let Some(source) = body["source"].as_str()
                 && !matches!(source, "" | "user" | "loom" | "chat")

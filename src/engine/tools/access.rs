@@ -148,7 +148,12 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
         bail!("call access alone in the original session")
     }
     if args["description"].is_string() {
-        return Ok(behavior_receipt(app.db.behavior_action(run, args, cid)?));
+        let mut receipt = behavior_receipt(app.db.behavior_action(run, args, cid)?);
+        if receipt["pending"] == true && app.db.reply_context(run)?.requires_admin {
+            receipt["next"] =
+                json!("Wait for an RA administrator. Do not ask this sender to decide.");
+        }
+        return Ok(receipt);
     }
     let op = args["operation"].as_str().unwrap_or("acquire");
     let mut effective = call.clone();
@@ -206,6 +211,8 @@ pub(super) async fn execute(app: &App, w: &Work, call: &Value) -> Result<Value> 
             row.as_object_mut().unwrap().remove("id");
             row["next"] = json!(if row["pending"] != true {
                 "Permissions changed. Inspect the current status before proceeding."
+            } else if reply.requires_admin {
+                "Pending an RA administrator decision. Explain the request briefly. This sender cannot approve it. Do not retry or ask this sender to decide."
             } else if row["request_id"].is_null() {
                 "Already requested elsewhere. Do not ask again here."
             } else {

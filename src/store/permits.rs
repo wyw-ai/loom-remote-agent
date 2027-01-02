@@ -16,6 +16,7 @@ const KIND: &str = "tool_permission";
 pub(crate) struct ReplyContext {
     pub external: bool,
     pub has_input: bool,
+    pub requires_admin: bool,
     pub waiting_for_reply: bool,
     pub pending: Vec<Value>,
 }
@@ -306,7 +307,9 @@ impl Store {
         }
         items.extend(stored.iter().filter(|r| r["ref"] == BEHAVIOR).map(visible));
         items.sort_by_key(|v| v["pending"] != true);
-        Ok(json!({"items":items}))
+        let actor = crate::identity::agent(self.instance_id()?, owner, agent)
+            .map_err(|e| StoreError::Invalid(e.to_string()))?;
+        Ok(json!({"items":items,"actor":actor}))
     }
     pub(crate) fn decide_access(
         &self,
@@ -366,6 +369,7 @@ impl Store {
             Ok(ReplyContext {
                 external,
                 has_input: true,
+                requires_admin: o["may_manage"] == false,
                 waiting_for_reply: false,
                 pending,
             })
@@ -409,6 +413,11 @@ impl Store {
                 return Ok(serde_json::from_str(&v)?);
             }
             let o = origin(c, run)?.ok_or_else(|| conflict("no trusted original message"))?;
+            if o["may_manage"] == false {
+                return Err(conflict(
+                    "the sender cannot decide Agent rules; ask an RA administrator",
+                ));
+            }
             let mut row = if let Some(rid) = rid {
                 let entries = rows(c, owner, agent)?;
                 let mut matching = entries

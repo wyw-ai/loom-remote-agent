@@ -9,6 +9,7 @@ mod database;
 mod dispatch;
 mod engine;
 mod host_projection;
+mod identity;
 mod store;
 
 use anyhow::Result;
@@ -149,6 +150,9 @@ async fn main() -> Result<()> {
     let catalog = catalog::Catalog::open(&cfg.home)
         .map_err(anyhow::Error::msg)?
         .with_models(routes.keys().cloned());
+    if matches!(cfg.role.as_str(), "api" | "all") {
+        db.sync_login_authority(&cfg)?;
+    }
     let app = App {
         db: db.with_catalog(catalog.clone())?,
         catalog,

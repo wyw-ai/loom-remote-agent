@@ -29,6 +29,7 @@ pub(super) fn open_app(home: &Path, endpoint: &str) -> App {
         role: "worker".into(),
         workers: 1,
         lease_seconds: 10,
+        loom_login: None,
         tokens: BTreeMap::new(),
         models: BTreeMap::from([("fixture".into(), provider)]),
         default_model: Some("fixture".into()),

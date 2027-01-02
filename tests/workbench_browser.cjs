@@ -1252,6 +1252,10 @@ async function sidebarCreation(p) {
   await tab('行为规则');
   await agentScope.getByText(/项待处理 · 0 条行为 · \d+ 个工具/).waitFor();
   const permissionsPath = 'agents/' + agent.id + '/access';
+  const identityPanel = agentScope.locator('.as-actor');
+  await identityPanel.locator('summary').click();
+  assert.deepEqual(JSON.parse(await identityPanel.locator('code').textContent()), (await read(permissionsPath)).actor);
+  await identityPanel.locator('summary').click();
   const action = 'remote_agent.apply';
   const permission = async () => (await read(permissionsPath)).items
     .find(r => r.ref === 'admin' && r.actions[0] === action);

@@ -9,11 +9,12 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from harness import Instance
+from acceptance_loom_login import LoginFixture
 
 
 def run():
-    with Instance({"LOOM_ROLE": "api", "LOOM_EVENT_BUS": "local"}) as app:
+    with LoginFixture() as fixture:
+        app = fixture.app.start()
         app.api("POST", "agents", {"id": "first-agent", "work_mode": "session"})
         target = app.api("POST", "sessions", {"agent_id": "first-agent", "title": "Pinned session"})
         app.api("POST", "sessions", {"agent_id": "first-agent", "title": "Other session"})
@@ -26,6 +27,7 @@ def run():
                     "LOOM_BROWSER_BASE": app.base,
                     "LOOM_BROWSER_PROFILE": profile,
                     "LOOM_BROWSER_SESSION": target["id"],
+                    "LOOM_BROWSER_ISSUER": fixture.issuer,
                 },
                 check=True,
             )
